@@ -72,7 +72,6 @@
         "@ffmpeg/ffmpeg": "^0.12.15",
         "@ffmpeg/util": "^0.12.2",
         "@kawarp/core": "^1.1.1",
-        "@sentry/browser": "^10.70.0",
         "@types/wicg-file-system-access": "^2023.10.7",
         "@uimaxbai/am-lyrics": "1.11.2",
         "better-auth": "^1.6.26",

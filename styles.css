@@ -6140,8 +6140,7 @@ body.queue-drag-active * {
     transition: width 0.2s;
 }
 
-#download-notifications,
-#support-notifications {
+#download-notifications {
     position: fixed;
     bottom: calc(max(env(safe-area-inset-bottom), 0px) + 12px);
     right: 20px;
@@ -6152,8 +6151,7 @@ body.queue-drag-active * {
     gap: 0.5rem;
 }
 
-.download-task,
-.support-banner {
+.download-task {
     background: var(--card);
     border: 1px solid var(--border);
     border-radius: var(--radius);
@@ -6161,11 +6159,6 @@ body.queue-drag-active * {
     box-shadow: var(--shadow-lg);
     animation: slide-in 0.32s var(--ease-out);
     min-width: 300px;
-}
-
-.support-banner .btn-primary,
-.support-banner .btn-secondary {
-    border-radius: var(--radius);
 }
 
 .notification-message {

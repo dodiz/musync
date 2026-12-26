@@ -49,7 +49,7 @@ import { getVibrantColorFromImage } from './vibrant-color.js';
 import { syncManager } from './accounts/pocketbase.js';
 import { authManager } from './accounts/auth.js';
 import { AUTH_BASE_URL } from './accounts/config.js';
-import { loadDonateGoal, setupDonatePage } from './donations.js';
+import { setupDonatePage } from './donations.js';
 import { areListeningPartiesDisabled, partyManager } from './listening-party.js';
 import { Visualizer } from './visualizer.js';
 import { audioContextManager } from './audio-context.js';
@@ -223,8 +223,6 @@ export class UIRenderer {
                 await this.renderHomeEditorsPicks(true, 'home-editors-picks');
             }
         });
-
-        void loadDonateGoal();
     }
 
     static async initialize(api, player) {

@@ -78,7 +78,6 @@ export default defineConfig(({ mode }) => {
             exclude: ['pocketbase', '@ffmpeg/ffmpeg', '@ffmpeg/util'],
             include: [
                 'workbox-window',
-                '@sentry/browser',
                 '@capacitor/haptics',
                 'fuse.js',
                 // Pre-bundle everything tests pull in, so vitest doesn't reload mid-run on a cold cache.

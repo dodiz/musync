@@ -1,5 +1,4 @@
 //js/app.js
-import './sentry.js';
 import discordSvg from '../images/discord.svg?svg&size=22';
 import googleSvg from '../images/google.svg?svg&size=22';
 import githubSvg from '../images/github.svg?svg&size=22';
@@ -39,7 +38,6 @@ import { ThemeStore } from './themeStore.js';
 import './commandPalette.js';
 import { initModals } from './modal.js';
 import { initTracker } from './tracker.js';
-import { initAnalytics } from './analytics.js';
 import { parseJSPF, parseXSPF, parseXML, parseM3U, parseDynamicCSV, importToLibrary } from './playlist-importer.js';
 import { generateFullCSV, generateFullJSON } from './playlist-generator.js';
 import { modernSettings } from './ModernSettings.js';
@@ -96,24 +94,6 @@ if (typeof window !== 'undefined') {
             return 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
         },
     });
-
-    // analytics
-    const plausibleScript = document.createElement('script');
-    plausibleScript.async = true;
-    plausibleScript.src = 'https://plausible.canine.tools/js/pa-dCMvQpiD1-AJmi8o3xviO.js';
-    document.head.appendChild(plausibleScript);
-
-    window.plausible =
-        window.plausible ||
-        function () {
-            (window.plausible.q = window.plausible.q || []).push(arguments);
-        };
-    window.plausible.init =
-        window.plausible.init ||
-        function (i) {
-            window.plausible.o = i || {};
-        };
-    window.plausible.init();
 }
 
 // Lazy-loaded modules
@@ -423,9 +403,6 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // Haptic feedback on every click
     document.addEventListener('click', () => hapticLight(), { capture: true });
-
-    // Initialize analytics
-    initAnalytics();
 
     // Populate commit info
     {

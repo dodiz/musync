@@ -12,7 +12,6 @@ import {
     waveformSettings,
     silenceRemovalSettings,
     crossfadeSettings,
-    donationPromptSettings,
     replayGainSettings,
     downloadQualitySettings,
     losslessContainerSettings,
@@ -36,7 +35,6 @@ import {
     pwaUpdateSettings,
     contentBlockingSettings,
     musicProviderSettings,
-    analyticsSettings,
     modalSettings,
     binauralDspSettings,
     fullscreenCoverNoRoundSettings,
@@ -6519,17 +6517,6 @@ export async function initializeSettings(scrobbler, player, api, ui) {
         });
     }
 
-    const donationPromptToggle = document.getElementById('donation-prompts-toggle');
-    if (donationPromptToggle) {
-        donationPromptToggle.checked = donationPromptSettings.isEnabled();
-        donationPromptToggle.addEventListener('change', (e) => {
-            donationPromptSettings.setEnabled(e.target.checked);
-            if (!e.target.checked) {
-                document.querySelectorAll('.donation-prompt').forEach((prompt) => prompt.remove());
-            }
-        });
-    }
-
     const sidebarShowSettingsToggle = document.getElementById('sidebar-show-settings-toggle');
     if (sidebarShowSettingsToggle) {
         sidebarShowSettingsToggle.checked = true;
@@ -7047,15 +7034,6 @@ export async function initializeSettings(scrobbler, player, api, ui) {
         pwaAutoUpdateToggle.checked = pwaUpdateSettings.isAutoUpdateEnabled();
         pwaAutoUpdateToggle.addEventListener('change', (e) => {
             pwaUpdateSettings.setAutoUpdateEnabled(e.target.checked);
-        });
-    }
-
-    // Analytics Toggle
-    const analyticsToggle = document.getElementById('analytics-toggle');
-    if (analyticsToggle) {
-        analyticsToggle.checked = analyticsSettings.isEnabled();
-        analyticsToggle.addEventListener('change', (e) => {
-            analyticsSettings.setEnabled(e.target.checked);
         });
     }
 

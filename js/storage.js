@@ -939,23 +939,6 @@ export const exclusiveModeSettings = {
     },
 };
 
-export const donationPromptSettings = {
-    STORAGE_KEY: 'donation-prompts-enabled',
-
-    isEnabled() {
-        try {
-            const value = localStorage.getItem(this.STORAGE_KEY);
-            return value === null ? true : value === 'true';
-        } catch {
-            return true;
-        }
-    },
-
-    setEnabled(enabled) {
-        localStorage.setItem(this.STORAGE_KEY, enabled ? 'true' : 'false');
-    },
-};
-
 export const qualityBadgeSettings = {
     STORAGE_KEY: 'show-quality-badges',
 
@@ -2586,23 +2569,6 @@ export const autoplaySettings = {
 
     setSmartRecsEnabled(enabled) {
         localStorage.setItem(this.SMART_RECS_KEY, enabled ? 'true' : 'false');
-    },
-};
-
-export const analyticsSettings = {
-    ENABLED_KEY: 'analytics-enabled',
-
-    isEnabled() {
-        try {
-            const val = localStorage.getItem(this.ENABLED_KEY);
-            return val === null ? true : val === 'true';
-        } catch {
-            return true;
-        }
-    },
-
-    setEnabled(enabled) {
-        localStorage.setItem(this.ENABLED_KEY, enabled ? 'true' : 'false');
     },
 };
 
