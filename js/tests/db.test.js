@@ -3,7 +3,7 @@ import { MusicDatabase } from '../db.js';
 
 describe('MusicDatabase', () => {
     let db;
-    const TEST_DB_NAME = 'TestLocalPlayerDB';
+    const TEST_DB_NAME = 'TestMusyncDB';
 
     beforeEach(async () => {
         db = new MusicDatabase();

@@ -7,6 +7,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     scanFolder: (dirPath) => ipcRenderer.invoke('folders:scan', dirPath),
     readBytes: (filePath) => ipcRenderer.invoke('fs:readBytes', filePath),
     readText: (filePath) => ipcRenderer.invoke('fs:readText', filePath),
+    writeText: (filePath, content) => ipcRenderer.invoke('fs:writeText', filePath, content),
+    deleteFile: (filePath) => ipcRenderer.invoke('fs:deleteFile', filePath),
     getMediaUrl: (filePath) => `local-media://file/?p=${encodeURIComponent(filePath)}`,
     updatePlayerState: (state) => ipcRenderer.send('player:state', state),
     onPlayerCommand: (callback) => {

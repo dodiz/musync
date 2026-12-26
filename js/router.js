@@ -1,7 +1,7 @@
 // js/router.js - local-only client-side router
 import { getTrackArtists } from './utils.js';
 
-export const APP_TITLE = 'Local Player';
+export const APP_TITLE = 'Musync';
 
 export function navigate(path) {
     const normalized = path.startsWith('/') ? path : `/${path}`;

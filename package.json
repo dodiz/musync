@@ -1,5 +1,5 @@
 {
-    "name": "local-player",
+    "name": "musync",
     "type": "module",
     "version": "1.0.0",
     "description": "Offline local folder desktop music player",
@@ -21,8 +21,8 @@
         "format": "prettier --write ."
     },
     "build": {
-        "appId": "com.localplayer.app",
-        "productName": "Local Player",
+        "appId": "com.musync.app",
+        "productName": "Musync",
         "directories": {
             "output": "release"
         },

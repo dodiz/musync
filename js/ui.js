@@ -1,4 +1,4 @@
-// js/ui.js - clean offline UI renderer for Local Player
+// js/ui.js - clean offline UI renderer for Musync
 import { db } from './db.js';
 import { localLibrary } from './local-library.js';
 import { COVER_PLACEHOLDER } from './metadata.js';
@@ -145,11 +145,17 @@ export class UIRenderer {
                     statusEl.textContent = `Scanning... ${localLibrary.tracks.length} tracks`;
                 } else {
                     statusEl.hidden = localLibrary.tracks.length === 0;
-                    statusEl.textContent = `${localLibrary.tracks.length} tracks · ${localLibrary.folders.length} folders`;
+                    statusEl.textContent = `${localLibrary.tracks.length} ${localLibrary.tracks.length === 1 ? 'track' : 'tracks'} · ${localLibrary.folders.length} ${localLibrary.folders.length === 1 ? 'folder' : 'folders'}`;
                 }
             }
 
-            if (reason === 'scan-start' || reason === 'scan-progress' || reason === 'scan-complete' || reason === 'folders-changed') {
+            if (
+                reason === 'scan-start' ||
+                reason === 'scan-progress' ||
+                reason === 'scan-complete' ||
+                reason === 'folders-changed' ||
+                reason === 'playlists-changed'
+            ) {
                 this.refreshCurrentView();
             }
         });
@@ -751,7 +757,11 @@ export class UIRenderer {
                 label: 'Remove from playlist',
                 danger: true,
                 action: async () => {
-                    await db.removeTrackFromPlaylist(opts.playlistId, track.id);
+                    if (localLibrary.getFolderPlaylist(opts.playlistId)) {
+                        await localLibrary.removeTrackFromFolderPlaylist(opts.playlistId, track.id);
+                    } else {
+                        await db.removeTrackFromPlaylist(opts.playlistId, track.id);
+                    }
                     showNotification('Removed from playlist');
                     this.renderPlaylistPage(opts.playlistId);
                 },
@@ -791,10 +801,20 @@ export class UIRenderer {
     }
 
     openCreatePlaylistModal(onCreated) {
+        const folderOpts = localLibrary.folders
+            .map((f) => `<option value="${escapeHtml(f.id)}">Folder: ${escapeHtml(f.name)} (.m3u8)</option>`)
+            .join('');
         this._openModal(
             `<h3>New Playlist</h3>
              <input type="text" id="pl-name-input" placeholder="Playlist name" maxlength="100" />
-             <textarea id="pl-desc-input" placeholder="Description (optional)"></textarea>
+             <textarea id="pl-desc-input" placeholder="Description (optional, app-only playlists)"></textarea>
+             <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted);">
+                Save location
+                <select id="pl-location-select" style="background:var(--card);border:1px solid var(--border);border-radius:var(--radius-sm);padding:8px 10px;color:var(--fg);font-size:13px;">
+                    ${folderOpts}
+                    <option value="">App database only</option>
+                </select>
+             </label>
              <div class="modal-actions">
                 <button class="btn btn-secondary" type="button" data-close>Cancel</button>
                 <button class="btn btn-primary" type="button" data-save>Create</button>
@@ -807,17 +827,26 @@ export class UIRenderer {
                     const name = input?.value.trim();
                     if (!name) return;
                     const desc = root.querySelector('#pl-desc-input')?.value.trim() || '';
-                    const pl = await db.createPlaylist(name, desc);
-                    showNotification(`Created "${pl.name}"`);
-                    close();
-                    onCreated?.(pl);
+                    const folderId = root.querySelector('#pl-location-select')?.value || '';
+                    try {
+                        const pl = folderId
+                            ? await localLibrary.createFolderPlaylist(folderId, name)
+                            : await db.createPlaylist(name, desc);
+                        showNotification(folderId ? `Saved "${pl.name}.m3u8"` : `Created "${pl.name}"`);
+                        close();
+                        onCreated?.(pl);
+                    } catch (err) {
+                        showNotification(`Could not create playlist: ${err.message}`, 'error');
+                    }
                 });
             }
         );
     }
 
     async openAddToPlaylistModal(track) {
-        const playlists = await db.getPlaylists();
+        const dbPlaylists = await db.getPlaylists();
+        const filePlaylists = localLibrary.folderPlaylists;
+        const playlists = [...filePlaylists, ...dbPlaylists];
         this._openModal(
             `<h3>Add to Playlist</h3>
              <div style="display:flex;flex-direction:column;gap:6px;max-height:260px;overflow-y:auto;">
@@ -827,7 +856,10 @@ export class UIRenderer {
                         : playlists
                               .map(
                                   (pl) =>
-                                      `<button class="btn btn-secondary" style="justify-content:flex-start;" type="button" data-pick-pl="${escapeHtml(pl.id)}">${SVG_LIST_MUSIC(16)}<span>${escapeHtml(pl.name)}</span></button>`
+                                      `<button class="btn btn-secondary" style="justify-content:space-between;" type="button" data-pick-pl="${escapeHtml(pl.id)}" data-is-file="${pl.isFilePlaylist ? '1' : '0'}">
+                                          <span style="display:flex;align-items:center;gap:8px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${SVG_LIST_MUSIC(16)}<span>${escapeHtml(pl.name)}</span></span>
+                                          ${pl.isFilePlaylist ? `<span class="badge">.m3u8</span>` : ''}
+                                      </button>`
                               )
                               .join('')
                 }
@@ -841,13 +873,21 @@ export class UIRenderer {
                 root.querySelector('[data-new]')?.addEventListener('click', () => {
                     close();
                     this.openCreatePlaylistModal(async (pl) => {
-                        await db.addTrackToPlaylist(pl.id, track);
+                        if (pl.isFilePlaylist) {
+                            await localLibrary.addTrackToFolderPlaylist(pl.id, track);
+                        } else {
+                            await db.addTrackToPlaylist(pl.id, track);
+                        }
                         showNotification(`Added to "${pl.name}"`);
                     });
                 });
                 root.querySelectorAll('[data-pick-pl]').forEach((btn) => {
                     btn.addEventListener('click', async () => {
-                        await db.addTrackToPlaylist(btn.dataset.pickPl, track);
+                        if (btn.dataset.isFile === '1') {
+                            await localLibrary.addTrackToFolderPlaylist(btn.dataset.pickPl, track);
+                        } else {
+                            await db.addTrackToPlaylist(btn.dataset.pickPl, track);
+                        }
                         showNotification('Added to playlist');
                         close();
                     });
@@ -959,7 +999,7 @@ export class UIRenderer {
                 </div>
                 <div style="display:flex;gap:8px;">
                     ${tracks.length ? `<button class="btn btn-primary" id="folder-play-btn" type="button">${SVG_PLAY(16)}<span>Play All</span></button>` : ''}
-                    ${folder.handle ? `<button class="btn btn-secondary" id="folder-rescan-btn" type="button">${SVG_REFRESH(16)}<span>Rescan</span></button>` : ''}
+                    <button class="btn btn-secondary" id="folder-rescan-btn" type="button">${SVG_REFRESH(16)}<span>Rescan</span></button>
                 </div>
             </div>
             <div id="local-folder-tracks"></div>
@@ -970,7 +1010,7 @@ export class UIRenderer {
         });
         el.querySelector('#folder-rescan-btn')?.addEventListener('click', () => localLibrary.scanFolder(folderId));
         this._renderTrackList(el.querySelector('#local-folder-tracks'), tracks, {
-            emptyText: folder.permission === 'granted' ? 'No supported audio files found in this folder.' : 'Grant access to this folder to load its tracks.',
+            emptyText: 'No supported audio files found in this folder.',
         });
     }
 
@@ -1039,9 +1079,10 @@ export class UIRenderer {
             });
             this._renderTrackList(body, hydrated, { emptyText: 'Tracks you like will appear here.' });
         } else if (this.libraryTab === 'playlists') {
-            const playlists = await db.getPlaylists();
+            const dbPlaylists = await db.getPlaylists();
+            const playlists = [...localLibrary.folderPlaylists, ...dbPlaylists];
             if (playlists.length === 0) {
-                body.innerHTML = `<div class="empty-state">${SVG_LIST_MUSIC(36)}<h3>No playlists yet</h3><p>Create a playlist to organize your local tracks.</p></div>`;
+                body.innerHTML = `<div class="empty-state">${SVG_LIST_MUSIC(36)}<h3>No playlists yet</h3><p>Create a playlist saved as a portable .m3u8 file inside any music folder, or stored in the app.</p></div>`;
             } else {
                 body.innerHTML = `<div class="card-grid">${playlists
                     .map(
@@ -1051,7 +1092,7 @@ export class UIRenderer {
                                 ${SVG_LIST_MUSIC(42)}
                             </div>
                             <h3 class="card-title">${escapeHtml(pl.name)}</h3>
-                            <p class="card-subtitle">${pl.tracks.length} tracks</p>
+                            <p class="card-subtitle">${pl.tracks.length} tracks${pl.isFilePlaylist ? ` · ${escapeHtml(pl.folderName)} (.m3u8)` : ''}</p>
                         </div>`
                     )
                     .join('')}</div>`;
@@ -1185,7 +1226,8 @@ export class UIRenderer {
         const el = document.getElementById('page-playlist');
         if (!el) return;
 
-        const pl = await db.getPlaylist(playlistId);
+        const filePl = localLibrary.getFolderPlaylist(playlistId);
+        const pl = filePl || (await db.getPlaylist(playlistId));
         if (!pl) {
             el.innerHTML = `<div class="empty-state"><h3>Playlist not found</h3><button class="btn btn-secondary" type="button" data-nav="/playlists">Back to Playlists</button></div>`;
             return;
@@ -1198,14 +1240,14 @@ export class UIRenderer {
             <div class="detail-header">
                 <div class="detail-cover" style="display:flex;align-items:center;justify-content:center;color:var(--muted);">${SVG_LIST_MUSIC(56)}</div>
                 <div class="detail-info">
-                    <span class="detail-eyebrow">Playlist</span>
+                    <span class="detail-eyebrow">${pl.isFilePlaylist ? 'Folder Playlist (.m3u8)' : 'Playlist'}</span>
                     <h1 class="detail-title">${escapeHtml(pl.name)}</h1>
                     ${pl.description ? `<div class="detail-meta">${escapeHtml(pl.description)}</div>` : ''}
                     <div class="detail-meta">${tracks.length} tracks</div>
                     <div class="detail-actions">
                         ${tracks.length ? `<button class="btn btn-primary" id="pl-play-btn" type="button">${SVG_PLAY(16)}<span>Play</span></button>` : ''}
                         <button class="btn btn-secondary" id="pl-pin-btn" type="button">${pinned ? 'Unpin' : 'Pin'}</button>
-                        <button class="btn btn-danger" id="pl-delete-btn" type="button">${SVG_TRASH(16)}<span>Delete</span></button>
+                        <button class="btn btn-danger" id="pl-delete-btn" type="button">${SVG_TRASH(16)}<span>${pl.isFilePlaylist ? 'Delete .m3u8' : 'Delete'}</span></button>
                     </div>
                 </div>
             </div>
@@ -1221,7 +1263,11 @@ export class UIRenderer {
             this.renderPlaylistPage(pl.id);
         });
         el.querySelector('#pl-delete-btn')?.addEventListener('click', async () => {
-            await db.deletePlaylist(pl.id);
+            if (pl.isFilePlaylist) {
+                await localLibrary.deleteFolderPlaylist(pl.id);
+            } else {
+                await db.deletePlaylist(pl.id);
+            }
             showNotification('Playlist deleted');
             navigate('/playlists');
         });
@@ -1484,7 +1530,7 @@ export class UIRenderer {
 
         el.querySelector('#set-export-btn')?.addEventListener('click', async () => {
             const data = await db.exportData();
-            downloadJsonFile(`local-player-backup-${new Date().toISOString().slice(0, 10)}.json`, data);
+            downloadJsonFile(`musync-backup-${new Date().toISOString().slice(0, 10)}.json`, data);
             showNotification('Backup exported');
         });
         el.querySelector('#set-import-btn')?.addEventListener('click', () =>

@@ -12,6 +12,7 @@ const DEV_URL = process.env.ELECTRON_DEV_URL || '';
 
 const AUDIO_EXTS = new Set(['.flac', '.mp3', '.m4a', '.wav', '.ogg', '.aac', '.opus', '.webm']);
 const IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
+const PLAYLIST_EXTS = new Set(['.m3u', '.m3u8']);
 const IGNORED_TEMP_EXTS = new Set(['.part', '.tmp', '.crdownload', '.swp']);
 const WATCH_DEBOUNCE_MS = 700;
 
@@ -37,6 +38,8 @@ const MIME_TYPES = {
     '.opus': 'audio/opus',
     '.webm': 'audio/webm',
     '.lrc': 'text/plain; charset=utf-8',
+    '.m3u': 'audio/x-mpegurl; charset=utf-8',
+    '.m3u8': 'application/vnd.apple.mpegurl; charset=utf-8',
 };
 
 // Privileged schemes must be registered before app is ready.
@@ -268,7 +271,7 @@ async function scanDirectory(rootDir) {
                 await walk(fullPath);
             } else if (entry.isFile()) {
                 const ext = path.extname(entry.name).toLowerCase();
-                if (AUDIO_EXTS.has(ext) || IMAGE_EXTS.has(ext) || ext === '.lrc') {
+                if (AUDIO_EXTS.has(ext) || IMAGE_EXTS.has(ext) || PLAYLIST_EXTS.has(ext) || ext === '.lrc') {
                     try {
                         const stat = await fsp.stat(fullPath);
                         const relativePath = path.relative(resolvedRoot, fullPath).split(path.sep).join('/');
@@ -304,7 +307,7 @@ function isRelevantWatchEvent(filename) {
     if (IGNORED_TEMP_EXTS.has(ext)) return false;
     // Empty extension usually means a directory was added, renamed, or deleted.
     if (!ext) return true;
-    return AUDIO_EXTS.has(ext) || IMAGE_EXTS.has(ext) || ext === '.lrc';
+    return AUDIO_EXTS.has(ext) || IMAGE_EXTS.has(ext) || PLAYLIST_EXTS.has(ext) || ext === '.lrc';
 }
 
 function scheduleFolderSync(resolvedDir) {
@@ -412,6 +415,27 @@ function registerIpcHandlers() {
         }
         return fsp.readFile(path.resolve(filePath), 'utf8');
     });
+
+    ipcMain.handle('fs:writeText', async (_event, filePath, content) => {
+        if (!isPathAllowed(filePath)) {
+            throw new Error('Access denied');
+        }
+        if (typeof content !== 'string') {
+            throw new Error('Invalid content');
+        }
+        const resolved = path.resolve(filePath);
+        await fsp.mkdir(path.dirname(resolved), { recursive: true });
+        await fsp.writeFile(resolved, content, 'utf8');
+        return true;
+    });
+
+    ipcMain.handle('fs:deleteFile', async (_event, filePath) => {
+        if (!isPathAllowed(filePath)) {
+            throw new Error('Access denied');
+        }
+        await fsp.unlink(path.resolve(filePath));
+        return true;
+    });
 }
 
 // --- Hardened network & navigation guard ---
@@ -470,7 +494,7 @@ function updateTrayMenu() {
     const nowPlaying = playerState.title
         ? `${playerState.title}${playerState.artist ? ` — ${playerState.artist}` : ''}`
         : 'Nothing playing';
-    tray.setToolTip(playerState.title ? `Local Player — ${nowPlaying}` : 'Local Player');
+    tray.setToolTip(playerState.title ? `Musync — ${nowPlaying}` : 'Musync');
     const visible = Boolean(mainWindow?.isVisible() && !mainWindow.isMinimized());
     tray.setContextMenu(
         Menu.buildFromTemplate([
@@ -512,7 +536,7 @@ function createWindow() {
         height: 820,
         minWidth: 720,
         minHeight: 520,
-        title: 'Local Player',
+        title: 'Musync',
         backgroundColor: '#09090b',
         autoHideMenuBar: true,
         icon: path.join(__dirname, 'icon.png'),
