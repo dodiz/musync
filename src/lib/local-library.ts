@@ -664,10 +664,6 @@ export class LocalLibrary {
     return this.trackById.get(id) || null;
   }
 
-  getTracksByFolder(folderId: string): any[] {
-    return this.tracksByFolder.get(folderId) || [];
-  }
-
   hydrateTracks(tracks: any[] = []): any[] {
     return tracks.map((t) => this.trackById.get(t.id) || t).filter(Boolean);
   }

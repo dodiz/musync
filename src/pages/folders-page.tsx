@@ -53,10 +53,7 @@ export function FoldersPage() {
               key={f.id}
               className="flex flex-col gap-3 rounded-app border border-border bg-card p-4 transition-colors hover:bg-card-hover"
             >
-              <div
-                onClick={() => navigate(`/folder/${encodeURIComponent(f.id)}`)}
-                className="flex cursor-pointer items-center gap-3"
-              >
+              <div onClick={() => navigate('/library')} className="flex cursor-pointer items-center gap-3">
                 <div className="flex size-11 shrink-0 items-center justify-center rounded-app-sm border border-border bg-bg-elevated text-primary">
                   <Folder size={22} />
                 </div>
@@ -69,7 +66,7 @@ export function FoldersPage() {
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <Button variant="secondary" size="sm" onClick={() => navigate(`/folder/${encodeURIComponent(f.id)}`)}>
+                <Button variant="secondary" size="sm" onClick={() => navigate('/library')}>
                   Open
                 </Button>
                 <Button variant="secondary" size="sm" onClick={() => void localLibrary.scanFolder(f.id)}>

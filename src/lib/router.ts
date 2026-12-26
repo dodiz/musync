@@ -3,7 +3,7 @@ import { getTrackArtists } from './utils.ts';
 export const APP_TITLE = 'Musync';
 
 export interface RouteState {
-  page: 'folders' | 'local-folder' | 'library' | 'album' | 'artist' | 'playlist' | 'recent' | 'search' | 'settings';
+  page: 'folders' | 'library' | 'album' | 'artist' | 'playlist' | 'recent' | 'search' | 'settings';
   param: string;
 }
 
@@ -19,7 +19,7 @@ export function parseRoute(pathname = window.location.pathname): RouteState {
     case 'folders':
       return { page: 'folders', param: '' };
     case 'folder':
-      return { page: 'local-folder', param };
+      return { page: 'library', param: 'tracks' };
     case 'library':
       return { page: 'library', param: param || 'tracks' };
     case 'playlists':

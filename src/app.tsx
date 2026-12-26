@@ -9,7 +9,6 @@ import { ContextMenu } from '@/components/context-menu.tsx';
 import { PlaylistModals } from '@/components/playlist-modals.tsx';
 import { ToastViewport } from '@/ui/toast.tsx';
 import { FoldersPage } from '@/pages/folders-page.tsx';
-import { FolderDetailPage } from '@/pages/folder-detail-page.tsx';
 import { LibraryPage } from '@/pages/library-page.tsx';
 import { AlbumPage } from '@/pages/album-page.tsx';
 import { ArtistPage } from '@/pages/artist-page.tsx';
@@ -30,8 +29,6 @@ function AppShell() {
     switch (route.page) {
       case 'folders':
         return <FoldersPage />;
-      case 'local-folder':
-        return <FolderDetailPage folderId={route.param} />;
       case 'library':
         return <LibraryPage initialTab={route.param || 'tracks'} />;
       case 'album':

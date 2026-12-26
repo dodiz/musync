@@ -27,15 +27,13 @@ export function Sidebar() {
   } = useApp();
 
   const activeSection =
-    route.page === 'local-folder'
-      ? 'folders'
-      : route.page === 'library' && route.param === 'playlists'
+    route.page === 'library' && route.param === 'playlists'
+      ? 'playlists'
+      : route.page === 'playlist'
         ? 'playlists'
-        : route.page === 'playlist'
-          ? 'playlists'
-          : route.page === 'album' || route.page === 'artist'
-            ? 'library'
-            : route.page;
+        : route.page === 'album' || route.page === 'artist'
+          ? 'library'
+          : route.page;
 
   return (
     <>
