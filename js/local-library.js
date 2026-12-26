@@ -2,6 +2,7 @@
 import Fuse from 'fuse.js';
 import { db } from './db.js';
 import { readTrackMetadata, COVER_PLACEHOLDER } from './metadata.js';
+import { lyricsManager } from './lyrics.js';
 
 export const AUDIO_EXTENSIONS = ['.flac', '.mp3', '.m4a', '.wav', '.ogg', '.aac', '.opus', '.webm'];
 const IMAGE_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp'];
@@ -148,6 +149,8 @@ export class LocalLibrary {
         this._fuseArtists = null;
         this._listeners = new Set();
         this.isScanning = false;
+        this._pendingRescan = new Set();
+        this._unsubscribeWatcher = null;
     }
 
     subscribe(listener) {
@@ -239,9 +242,18 @@ export class LocalLibrary {
 
         this._emit('init');
 
+        if (!this._unsubscribeWatcher && window.electronAPI?.onFolderChanged) {
+            this._unsubscribeWatcher = window.electronAPI.onFolderChanged((dirPath) => {
+                const folder = this.folders.find((f) => f.path === dirPath);
+                if (folder) {
+                    this.scanFolder(folder.id, { incremental: true });
+                }
+            });
+        }
+
         for (const folder of this.folders) {
             await window.electronAPI.registerFolder(folder.path);
-            await this.scanFolder(folder.id);
+            await this.scanFolder(folder.id, { incremental: true });
         }
     }
 
@@ -285,9 +297,14 @@ export class LocalLibrary {
         return added;
     }
 
-    async scanFolder(folderId) {
+    async scanFolder(folderId, { incremental = true } = {}) {
         const folder = this.folders.find((f) => f.id === folderId);
-        if (!folder || folder.scanning) return this.tracksByFolder.get(folderId) || [];
+        if (!folder) return [];
+        if (folder.scanning) {
+            // Queue one follow-up sync so changes arriving mid-scan aren't dropped.
+            this._pendingRescan.add(folderId);
+            return this.tracksByFolder.get(folderId) || [];
+        }
 
         folder.scanning = true;
         folder.error = null;
@@ -296,17 +313,47 @@ export class LocalLibrary {
 
         try {
             const entries = await window.electronAPI.scanFolder(folder.path);
-            const prev = this.tracksByFolder.get(folder.id);
+            const prevTracks = this.tracksByFolder.get(folder.id) || [];
+            const prevByPath = new Map(prevTracks.map((t) => [t.relativePath, t]));
             const audioEntries = entries.filter((e) => isAudioFilename(e.name));
             const newTracks = [];
-
-            this.tracksByFolder.set(folder.id, newTracks);
-            if (prev) this._revokeTracks(prev);
+            const keptPaths = new Set();
+            let changed = false;
+            let readCount = 0;
 
             const BATCH_UI_UPDATE = 16;
             for (let i = 0; i < audioEntries.length; i++) {
                 const entry = audioEntries[i];
                 const { siblingCoverPath, siblingLrcPath } = findSiblingAssets(entries, entry.relativePath);
+                const existing = incremental ? prevByPath.get(entry.relativePath) : null;
+
+                if (existing && existing.size === entry.size && existing.lastModified === entry.lastModified) {
+                    keptPaths.add(entry.relativePath);
+                    if (existing.lrcPath !== siblingLrcPath) {
+                        existing.lrcPath = siblingLrcPath;
+                        lyricsManager.clearCache(existing.id);
+                        changed = true;
+                    }
+                    if (!existing._ownsCoverUrl) {
+                        const nextCover = siblingCoverPath
+                            ? window.electronAPI.getMediaUrl(siblingCoverPath)
+                            : COVER_PLACEHOLDER;
+                        if (existing.album.cover !== nextCover) {
+                            existing.album.cover = nextCover;
+                            changed = true;
+                        }
+                    }
+                    newTracks.push(existing);
+                    continue;
+                }
+
+                // File is new or modified — read tags and release any old cover blob URL.
+                if (existing) {
+                    this._revokeTracks([existing]);
+                    lyricsManager.clearCache(existing.id);
+                    keptPaths.add(entry.relativePath);
+                }
+
                 const meta = await readTrackMetadata(entry, {
                     id: makeTrackId(folder.id, entry.relativePath),
                     folderId: folder.id,
@@ -315,28 +362,44 @@ export class LocalLibrary {
                     siblingLrcPath,
                 });
                 newTracks.push(meta);
+                changed = true;
+                readCount++;
 
-                if ((i + 1) % BATCH_UI_UPDATE === 0 || i === audioEntries.length - 1) {
+                if (readCount % BATCH_UI_UPDATE === 0) {
+                    this.tracksByFolder.set(folder.id, [...newTracks]);
                     this._rebuildIndexes();
                     this._emit('scan-progress');
                 }
             }
 
-            if (audioEntries.length === 0) this._rebuildIndexes();
+            // Revoke cover URLs for deleted files.
+            const removed = prevTracks.filter((t) => !keptPaths.has(t.relativePath));
+            if (removed.length > 0) {
+                this._revokeTracks(removed);
+                for (const r of removed) lyricsManager.clearCache(r.id);
+                changed = true;
+            }
+
+            this.tracksByFolder.set(folder.id, newTracks);
+            if (changed || prevTracks.length === 0) {
+                this._rebuildIndexes();
+            }
 
             folder.scanning = false;
             folder.trackCount = newTracks.length;
             this.isScanning = this.folders.some((f) => f.scanning);
 
-            await db.saveLocalFolder({
-                id: folder.id,
-                name: folder.name,
-                path: folder.path,
-                addedAt: folder.addedAt,
-                trackCount: folder.trackCount,
-            });
+            if (changed || prevTracks.length !== newTracks.length) {
+                await db.saveLocalFolder({
+                    id: folder.id,
+                    name: folder.name,
+                    path: folder.path,
+                    addedAt: folder.addedAt,
+                    trackCount: folder.trackCount,
+                });
+            }
 
-            this._emit('scan-complete');
+            this._emit(changed ? 'scan-complete' : 'scan-idle');
             return newTracks;
         } catch (err) {
             console.error('[local-library] scan failed:', err);
@@ -345,6 +408,11 @@ export class LocalLibrary {
             this.isScanning = this.folders.some((f) => f.scanning);
             this._emit('scan-error');
             return [];
+        } finally {
+            if (this._pendingRescan.has(folderId)) {
+                this._pendingRescan.delete(folderId);
+                this.scanFolder(folderId, { incremental: true });
+            }
         }
     }
 

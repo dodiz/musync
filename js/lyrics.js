@@ -100,8 +100,9 @@ export class LyricsManager {
         return () => this._containers.delete(entry);
     }
 
-    clearCache() {
-        this._cache.clear();
+    clearCache(trackId = null) {
+        if (trackId) this._cache.delete(trackId);
+        else this._cache.clear();
     }
 
     sync(currentTime) {

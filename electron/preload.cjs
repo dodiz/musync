@@ -14,4 +14,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.on('player:command', listener);
         return () => ipcRenderer.removeListener('player:command', listener);
     },
+    onFolderChanged: (callback) => {
+        const listener = (_event, dirPath) => callback(dirPath);
+        ipcRenderer.on('folders:changed', listener);
+        return () => ipcRenderer.removeListener('folders:changed', listener);
+    },
 });

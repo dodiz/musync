@@ -12,6 +12,8 @@ const DEV_URL = process.env.ELECTRON_DEV_URL || '';
 
 const AUDIO_EXTS = new Set(['.flac', '.mp3', '.m4a', '.wav', '.ogg', '.aac', '.opus', '.webm']);
 const IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
+const IGNORED_TEMP_EXTS = new Set(['.part', '.tmp', '.crdownload', '.swp']);
+const WATCH_DEBOUNCE_MS = 700;
 
 const MIME_TYPES = {
     '.html': 'text/html; charset=utf-8',
@@ -266,6 +268,69 @@ async function scanDirectory(rootDir) {
     return results;
 }
 
+// --- Live recursive folder watchers ---
+const watchers = new Map(); // resolvedDir -> { watcher, timer }
+
+function isRelevantWatchEvent(filename) {
+    if (!filename) return true;
+    const segments = String(filename).split(/[\\/]/);
+    if (segments.some((s) => s.startsWith('.'))) return false;
+    const ext = path.extname(segments[segments.length - 1]).toLowerCase();
+    if (IGNORED_TEMP_EXTS.has(ext)) return false;
+    // Empty extension usually means a directory was added, renamed, or deleted.
+    if (!ext) return true;
+    return AUDIO_EXTS.has(ext) || IMAGE_EXTS.has(ext) || ext === '.lrc';
+}
+
+function scheduleFolderSync(resolvedDir) {
+    const entry = watchers.get(resolvedDir);
+    if (!entry) return;
+    if (entry.timer) clearTimeout(entry.timer);
+    entry.timer = setTimeout(() => {
+        entry.timer = null;
+        if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('folders:changed', resolvedDir);
+        }
+    }, WATCH_DEBOUNCE_MS);
+}
+
+function startWatchingFolder(dirPath) {
+    const resolved = path.resolve(dirPath);
+    if (watchers.has(resolved)) return;
+    try {
+        const watcher = fs.watch(resolved, { recursive: true }, (_eventType, filename) => {
+            if (!isRelevantWatchEvent(filename)) return;
+            scheduleFolderSync(resolved);
+        });
+        watcher.on('error', (err) => {
+            console.warn('[main] watcher error for', resolved, err?.message || err);
+            stopWatchingFolder(resolved);
+        });
+        watchers.set(resolved, { watcher, timer: null });
+    } catch (err) {
+        console.warn('[main] failed to watch folder', resolved, err?.message || err);
+    }
+}
+
+function stopWatchingFolder(dirPath) {
+    const resolved = path.resolve(dirPath);
+    const entry = watchers.get(resolved);
+    if (!entry) return;
+    if (entry.timer) clearTimeout(entry.timer);
+    try {
+        entry.watcher.close();
+    } catch {
+        // ignore
+    }
+    watchers.delete(resolved);
+}
+
+function stopAllWatchers() {
+    for (const dir of [...watchers.keys()]) {
+        stopWatchingFolder(dir);
+    }
+}
+
 // --- IPC Handlers ---
 function registerIpcHandlers() {
     ipcMain.handle('folders:pick', async () => {
@@ -275,7 +340,10 @@ function registerIpcHandlers() {
         });
         if (res.canceled || !res.filePaths.length) return [];
         const picked = res.filePaths.map((p) => path.resolve(p));
-        for (const p of picked) allowedFolders.add(p);
+        for (const p of picked) {
+            allowedFolders.add(p);
+            startWatchingFolder(p);
+        }
         await saveAllowlist();
         return picked.map((p) => ({ path: p, name: path.basename(p) || p }));
     });
@@ -284,13 +352,16 @@ function registerIpcHandlers() {
         if (typeof dirPath !== 'string' || !dirPath) return false;
         const resolved = path.resolve(dirPath);
         allowedFolders.add(resolved);
+        startWatchingFolder(resolved);
         await saveAllowlist();
         return true;
     });
 
     ipcMain.handle('folders:unregister', async (_event, dirPath) => {
         if (typeof dirPath !== 'string' || !dirPath) return false;
-        allowedFolders.delete(path.resolve(dirPath));
+        const resolved = path.resolve(dirPath);
+        allowedFolders.delete(resolved);
+        stopWatchingFolder(resolved);
         await saveAllowlist();
         return true;
     });
@@ -461,10 +532,14 @@ if (!gotLock) {
 
     app.on('before-quit', () => {
         isQuitting = true;
+        stopAllWatchers();
     });
 
     app.whenReady().then(async () => {
         await loadAllowlist();
+        for (const dir of allowedFolders) {
+            startWatchingFolder(dir);
+        }
         registerAppProtocol();
         registerMediaProtocol();
         registerIpcHandlers();
