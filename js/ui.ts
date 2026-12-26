@@ -56,7 +56,18 @@ import {
 } from './icons.ts';
 
 export class UIRenderer {
-    constructor(player) {
+    player: any;
+    activePage: string;
+    libraryTab: string;
+    activePanelTab: string;
+    likedIds: Set<string>;
+    visualizer: any;
+    _currentRouteParam: string | null;
+    _lastMutedVolume: number;
+    _detachSideLyrics: (() => void) | null;
+    _detachFsLyrics: (() => void) | null;
+
+    constructor(player: any) {
         this.player = player;
         this.activePage = 'folders';
         this.libraryTab = 'tracks';
@@ -91,23 +102,24 @@ export class UIRenderer {
         shell?.classList.toggle('sidebar-collapsed', sidebarSettings.isCollapsed());
     }
 
-    _setActiveNav(section) {
-        document.querySelectorAll('.nav-link[data-nav]').forEach((link) => {
+    _setActiveNav(section: string) {
+        document.querySelectorAll<HTMLElement>('.nav-link[data-nav]').forEach((link) => {
             link.classList.toggle('active', link.dataset.nav === `/${section}`);
         });
     }
 
-    _showPage(pageId) {
+    _showPage(pageId: string) {
         this.activePage = pageId;
         document.querySelectorAll('.page').forEach((p) => p.classList.remove('active'));
         document.getElementById(`page-${pageId}`)?.classList.add('active');
         document.getElementById('sidebar')?.classList.remove('open');
         document.getElementById('sidebar-backdrop')?.classList.remove('open');
-        document.getElementById('main-view').scrollTop = 0;
+        const mainView = document.getElementById('main-view');
+        if (mainView) mainView.scrollTop = 0;
     }
 
     _bindPlayerEvents() {
-        this.player.subscribe((event, payload) => {
+        this.player.subscribe((event: string, payload: any) => {
             if (event === 'track') {
                 this._updateNowPlaying(payload.track);
                 this.renderQueue();
@@ -190,13 +202,14 @@ export class UIRenderer {
     _bindGlobalControls() {
         // Navigation links
         document.addEventListener('click', (e) => {
-            const navLink = e.target.closest('[data-nav]');
+            const target = e.target as HTMLElement | null;
+            const navLink = target?.closest<HTMLElement>('[data-nav]');
             if (navLink) {
                 e.preventDefault();
-                navigate(navLink.dataset.nav);
+                navigate(navLink.dataset.nav || '/folders');
                 return;
             }
-            if (!e.target.closest('#context-menu')) {
+            if (!target?.closest('#context-menu')) {
                 this.hideContextMenu();
             }
         });
@@ -231,8 +244,8 @@ export class UIRenderer {
         });
 
         // Search
-        const searchInput = document.getElementById('search-input');
-        const searchClear = document.getElementById('search-clear-btn');
+        const searchInput = document.getElementById('search-input') as HTMLInputElement | null;
+        const searchClear = document.getElementById('search-clear-btn') as HTMLButtonElement | null;
         searchInput?.addEventListener('input', () => {
             const val = searchInput.value.trim();
             if (searchClear) searchClear.hidden = !val;
@@ -284,7 +297,7 @@ export class UIRenderer {
 
         // Volume
         document.getElementById('volume-slider')?.addEventListener('input', (e) => {
-            this.player.setVolume(parseFloat(e.target.value));
+            this.player.setVolume(parseFloat((e.target as HTMLInputElement).value));
         });
         document.getElementById('btn-mute')?.addEventListener('click', () => {
             if (this.player.volume > 0) {
@@ -296,7 +309,7 @@ export class UIRenderer {
         });
 
         // Progress seeking
-        const bindSeek = (id) => {
+        const bindSeek = (id: string) => {
             const el = document.getElementById(id);
             el?.addEventListener('click', (e) => {
                 const rect = el.getBoundingClientRect();
@@ -311,12 +324,12 @@ export class UIRenderer {
         document.getElementById('btn-queue')?.addEventListener('click', () => this.toggleSidePanel('queue'));
         document.getElementById('btn-lyrics')?.addEventListener('click', () => this.toggleSidePanel('lyrics'));
         document.getElementById('side-panel-close')?.addEventListener('click', () => this.closeSidePanel());
-        document.querySelectorAll('[data-panel-tab]').forEach((btn) => {
-            btn.addEventListener('click', () => this.openSidePanel(btn.dataset.panelTab));
+        document.querySelectorAll<HTMLElement>('[data-panel-tab]').forEach((btn) => {
+            btn.addEventListener('click', () => this.openSidePanel(btn.dataset.panelTab || 'queue'));
         });
 
         // Visualizer selector in fullscreen
-        const vizSel = document.getElementById('fs-visualizer-select');
+        const vizSel = document.getElementById('fs-visualizer-select') as HTMLSelectElement | null;
         if (vizSel) {
             vizSel.value = visualizerSettings.getPreset();
             vizSel.addEventListener('change', () => {
@@ -334,7 +347,8 @@ export class UIRenderer {
 
         // Backup & AutoEQ file inputs
         document.getElementById('import-backup-input')?.addEventListener('change', async (e) => {
-            const file = e.target.files?.[0];
+            const input = e.target as HTMLInputElement;
+            const file = input.files?.[0];
             if (!file) return;
             try {
                 const data = JSON.parse(await file.text());
@@ -343,31 +357,32 @@ export class UIRenderer {
                 await this.renderPinnedItems();
                 showNotification('Backup imported');
                 this.refreshCurrentView();
-            } catch (err) {
+            } catch (err: any) {
                 showNotification(`Import failed: ${err.message}`, 'error');
             }
-            e.target.value = '';
+            input.value = '';
         });
 
         document.getElementById('import-autoeq-input')?.addEventListener('change', async (e) => {
-            const file = e.target.files?.[0];
+            const input = e.target as HTMLInputElement;
+            const file = input.files?.[0];
             if (!file) return;
             try {
                 const text = await file.text();
                 const parsed = parseRawData(text);
                 if (!parsed?.length) throw new Error('No measurement points found');
-                const target = TARGETS['harman_over_ear_2018'] || Object.values(TARGETS)[0];
+                const target = TARGETS.find((t: any) => t.id === 'harman_oe_2018')?.data || TARGETS[0]?.data || [];
                 const bandCount = equalizerSettings.getBandCount();
-                const res = runAutoEqAlgorithm(parsed, target, bandCount);
-                if (res?.filters?.length) {
-                    audioContextManager.applyAutoEqFilters(res.filters, res.preamp || 0);
+                const bands = runAutoEqAlgorithm(parsed, target, bandCount);
+                if (bands?.length) {
+                    audioContextManager.applyAutoEQBands(bands);
                     showNotification(`Applied AutoEq profile from ${file.name}`);
                     if (this.activePage === 'settings') this.renderSettingsPage();
                 }
-            } catch (err) {
+            } catch (err: any) {
                 showNotification(`AutoEq import failed: ${err.message}`, 'error');
             }
-            e.target.value = '';
+            input.value = '';
         });
     }
 
@@ -381,7 +396,7 @@ export class UIRenderer {
         }
     }
 
-    async toggleLikeTrack(track) {
+    async toggleLikeTrack(track: any) {
         const liked = await db.toggleFavorite('track', track);
         if (liked) this.likedIds.add(track.id);
         else this.likedIds.delete(track.id);
@@ -395,14 +410,14 @@ export class UIRenderer {
         }
     }
 
-    _updateNowPlaying(track) {
-        const coverEl = document.getElementById('np-cover');
+    _updateNowPlaying(track: any) {
+        const coverEl = document.getElementById('np-cover') as HTMLImageElement | null;
         const titleEl = document.getElementById('np-title');
         const artistEl = document.getElementById('np-artist');
-        const likeBtn = document.getElementById('np-like-btn');
-        const addBtn = document.getElementById('np-add-playlist-btn');
+        const likeBtn = document.getElementById('np-like-btn') as HTMLButtonElement | null;
+        const addBtn = document.getElementById('np-add-playlist-btn') as HTMLButtonElement | null;
 
-        const fsCover = document.getElementById('fs-cover');
+        const fsCover = document.getElementById('fs-cover') as HTMLImageElement | null;
         const fsTitle = document.getElementById('fs-title');
         const fsArtist = document.getElementById('fs-artist');
         const fsAlbum = document.getElementById('fs-album');
@@ -418,7 +433,7 @@ export class UIRenderer {
             if (fsArtist) fsArtist.textContent = '';
             if (fsAlbum) fsAlbum.textContent = '';
             waveformGenerator.clear();
-            waveformGenerator.draw(document.getElementById('waveform-canvas'), 0);
+            waveformGenerator.draw(document.getElementById('waveform-canvas') as HTMLCanvasElement | null, 0);
             lyricsManager.loadForTrack(null);
             return;
         }
@@ -453,11 +468,11 @@ export class UIRenderer {
         if (waveformSettings.isEnabled() && track.filePath) {
             waveformGenerator.loadFromFile(track).then(() => {
                 const pct = this.player.duration > 0 ? this.player.audio.currentTime / this.player.duration : 0;
-                waveformGenerator.draw(document.getElementById('waveform-canvas'), pct);
+                waveformGenerator.draw(document.getElementById('waveform-canvas') as HTMLCanvasElement | null, pct);
             });
         } else {
             waveformGenerator.clear();
-            waveformGenerator.draw(document.getElementById('waveform-canvas'), 0);
+            waveformGenerator.draw(document.getElementById('waveform-canvas') as HTMLCanvasElement | null, 0);
         }
     }
 
@@ -495,7 +510,7 @@ export class UIRenderer {
 
     _syncVolumeUI() {
         const v = this.player.volume;
-        const slider = document.getElementById('volume-slider');
+        const slider = document.getElementById('volume-slider') as HTMLInputElement | null;
         if (slider) slider.value = String(v);
         const muteBtn = document.getElementById('btn-mute');
         if (muteBtn) {
@@ -503,7 +518,7 @@ export class UIRenderer {
         }
     }
 
-    _updateProgressUI(currentTime, duration) {
+    _updateProgressUI(currentTime: number, duration: number) {
         const ratio = duration > 0 ? Math.max(0, Math.min(1, currentTime / duration)) : 0;
         const pct = `${ratio * 100}%`;
         const fill = document.getElementById('progress-fill');
@@ -513,25 +528,29 @@ export class UIRenderer {
 
         const cur = formatTime(currentTime);
         const dur = formatTime(duration);
-        document.getElementById('time-current').textContent = cur;
-        document.getElementById('time-duration').textContent = dur;
-        document.getElementById('fs-time-current').textContent = cur;
-        document.getElementById('fs-time-duration').textContent = dur;
+        const curEl = document.getElementById('time-current');
+        const durEl = document.getElementById('time-duration');
+        const fsCurEl = document.getElementById('fs-time-current');
+        const fsDurEl = document.getElementById('fs-time-duration');
+        if (curEl) curEl.textContent = cur;
+        if (durEl) durEl.textContent = dur;
+        if (fsCurEl) fsCurEl.textContent = cur;
+        if (fsDurEl) fsDurEl.textContent = dur;
 
         if (waveformSettings.isEnabled()) {
-            waveformGenerator.draw(document.getElementById('waveform-canvas'), ratio);
+            waveformGenerator.draw(document.getElementById('waveform-canvas') as HTMLCanvasElement | null, ratio);
         }
     }
 
     _highlightPlayingRows() {
         const id = this.player.currentTrack?.id;
-        document.querySelectorAll('.track-row[data-track-id]').forEach((row) => {
+        document.querySelectorAll<HTMLElement>('.track-row[data-track-id]').forEach((row) => {
             row.classList.toggle('playing', row.dataset.trackId === id);
         });
     }
 
     // --- Side Panel ---
-    toggleSidePanel(tab) {
+    toggleSidePanel(tab: string) {
         const panel = document.getElementById('side-panel');
         if (!panel) return;
         if (!panel.hidden && this.activePanelTab === tab) {
@@ -541,13 +560,13 @@ export class UIRenderer {
         this.openSidePanel(tab);
     }
 
-    openSidePanel(tab) {
+    openSidePanel(tab: string) {
         const panel = document.getElementById('side-panel');
         if (!panel) return;
         panel.hidden = false;
         this.activePanelTab = tab;
 
-        document.querySelectorAll('[data-panel-tab]').forEach((btn) => {
+        document.querySelectorAll<HTMLElement>('[data-panel-tab]').forEach((btn) => {
             btn.classList.toggle('active', btn.dataset.panelTab === tab);
         });
 
@@ -585,7 +604,7 @@ export class UIRenderer {
             </div>
             ${this.player.queue
                 .map(
-                    (t, idx) => `
+                    (t: any, idx: number) => `
                 <div class="queue-item${idx === this.player.currentIndex ? ' active' : ''}" data-q-index="${idx}">
                     <img src="${escapeHtml(getAlbumCover(t))}" alt="" loading="lazy" />
                     <div class="queue-item-meta">
@@ -599,16 +618,16 @@ export class UIRenderer {
         `;
 
         el.querySelector('#clear-queue-btn')?.addEventListener('click', () => this.player.clearQueue());
-        el.querySelectorAll('[data-q-index]').forEach((row) => {
+        el.querySelectorAll<HTMLElement>('[data-q-index]').forEach((row) => {
             row.addEventListener('click', (e) => {
-                if (e.target.closest('[data-q-remove]')) return;
-                this.player.playIndex(parseInt(row.dataset.qIndex, 10));
+                if ((e.target as HTMLElement | null)?.closest('[data-q-remove]')) return;
+                this.player.playIndex(parseInt(row.dataset.qIndex || '0', 10));
             });
         });
-        el.querySelectorAll('[data-q-remove]').forEach((btn) => {
+        el.querySelectorAll<HTMLElement>('[data-q-remove]').forEach((btn) => {
             btn.addEventListener('click', (e) => {
                 e.stopPropagation();
-                this.player.removeFromQueue(parseInt(btn.dataset.qRemove, 10));
+                this.player.removeFromQueue(parseInt(btn.dataset.qRemove || '0', 10));
             });
         });
     }
@@ -634,7 +653,7 @@ export class UIRenderer {
 
     async _startVisualizerIfNeeded() {
         const overlay = document.getElementById('fullscreen-overlay');
-        const canvas = document.getElementById('visualizer-canvas');
+        const canvas = document.getElementById('visualizer-canvas') as HTMLCanvasElement | null;
         if (!overlay || overlay.hidden || !canvas) return;
         if (!visualizerSettings.isEnabled()) {
             this.visualizer?.stop?.();
@@ -669,7 +688,12 @@ export class UIRenderer {
     }
 
     // --- Track List Helper ---
-    _renderTrackList(container, tracks, opts = {}) {
+    _renderTrackList(
+        container: HTMLElement | null,
+        tracks: any[],
+        opts: { emptyText?: string; playlistId?: string } = {}
+    ) {
+        if (!container) return;
         if (!tracks || tracks.length === 0) {
             container.innerHTML = `<div class="empty-state"><p>${escapeHtml(opts.emptyText || 'No tracks here yet.')}</p></div>`;
             return;
@@ -677,7 +701,7 @@ export class UIRenderer {
 
         const currentId = this.player.currentTrack?.id;
         container.innerHTML = `<div class="track-list">${tracks
-            .map((t, i) => {
+            .map((t: any, i: number) => {
                 const liked = this.likedIds.has(t.id);
                 return `
                 <div class="track-row${t.id === currentId ? ' playing' : ''}" data-track-id="${escapeHtml(t.id)}" data-idx="${i}">
@@ -699,11 +723,12 @@ export class UIRenderer {
             })
             .join('')}</div>`;
 
-        container.querySelectorAll('.track-row').forEach((row) => {
-            const idx = parseInt(row.dataset.idx, 10);
+        container.querySelectorAll<HTMLElement>('.track-row').forEach((row) => {
+            const idx = parseInt(row.dataset.idx || '0', 10);
             const track = tracks[idx];
             row.addEventListener('click', (e) => {
-                if (e.target.closest('[data-like-track]') || e.target.closest('[data-menu-idx]')) return;
+                const target = e.target as HTMLElement | null;
+                if (target?.closest('[data-like-track]') || target?.closest('[data-menu-idx]')) return;
                 this.player.setQueue(tracks, idx);
                 this.player.playCurrent();
             });
@@ -713,30 +738,30 @@ export class UIRenderer {
             });
         });
 
-        container.querySelectorAll('[data-like-track]').forEach((btn) => {
+        container.querySelectorAll<HTMLElement>('[data-like-track]').forEach((btn) => {
             btn.addEventListener('click', (e) => {
                 e.stopPropagation();
                 const id = btn.dataset.likeTrack;
-                const track = tracks.find((t) => t.id === id);
+                const track = tracks.find((t: any) => t.id === id);
                 if (track) this.toggleLikeTrack(track);
             });
         });
 
-        container.querySelectorAll('[data-menu-idx]').forEach((btn) => {
+        container.querySelectorAll<HTMLElement>('[data-menu-idx]').forEach((btn) => {
             btn.addEventListener('click', (e) => {
                 e.stopPropagation();
                 const rect = btn.getBoundingClientRect();
-                const track = tracks[parseInt(btn.dataset.menuIdx, 10)];
+                const track = tracks[parseInt(btn.dataset.menuIdx || '0', 10)];
                 this.showTrackContextMenu(track, rect.left, rect.bottom + 4, opts);
             });
         });
     }
 
-    showTrackContextMenu(track, x, y, opts = {}) {
+    showTrackContextMenu(track: any, x: number, y: number, opts: { playlistId?: string } = {}) {
         const menu = document.getElementById('context-menu');
         if (!menu || !track) return;
         const liked = this.likedIds.has(track.id);
-        const items = [
+        const items: Array<{ label: string; danger?: boolean; action: () => void | Promise<void> }> = [
             {
                 label: 'Play now',
                 action: () => {
@@ -774,17 +799,18 @@ export class UIRenderer {
             });
         }
         if (opts.playlistId) {
+            const playlistId = opts.playlistId;
             items.push({
                 label: 'Remove from playlist',
                 danger: true,
                 action: async () => {
-                    if (localLibrary.getFolderPlaylist(opts.playlistId)) {
-                        await localLibrary.removeTrackFromFolderPlaylist(opts.playlistId, track.id);
+                    if (localLibrary.getFolderPlaylist(playlistId)) {
+                        await localLibrary.removeTrackFromFolderPlaylist(playlistId, track.id);
                     } else {
-                        await db.removeTrackFromPlaylist(opts.playlistId, track.id);
+                        await db.removeTrackFromPlaylist(playlistId, track.id);
                     }
                     showNotification('Removed from playlist');
-                    this.renderPlaylistPage(opts.playlistId);
+                    this.renderPlaylistPage(playlistId);
                 },
             });
         }
@@ -795,10 +821,10 @@ export class UIRenderer {
                     `<button type="button" class="${it.danger ? 'danger' : ''}" data-cm="${i}">${escapeHtml(it.label)}</button>`
             )
             .join('');
-        menu.querySelectorAll('[data-cm]').forEach((btn) => {
+        menu.querySelectorAll<HTMLElement>('[data-cm]').forEach((btn) => {
             btn.addEventListener('click', () => {
                 this.hideContextMenu();
-                items[parseInt(btn.dataset.cm, 10)].action();
+                items[parseInt(btn.dataset.cm || '0', 10)].action();
             });
         });
         positionMenu(menu, x, y);
@@ -810,7 +836,7 @@ export class UIRenderer {
     }
 
     // --- Modals ---
-    _openModal(html, onMount) {
+    _openModal(html: string, onMount?: (root: HTMLElement, close: () => void) => void) {
         const root = document.getElementById('modal-root');
         if (!root) return () => {};
         root.innerHTML = `<div class="modal-backdrop"><div class="modal-box">${html}</div></div>`;
@@ -818,15 +844,15 @@ export class UIRenderer {
             root.innerHTML = '';
         };
         root.querySelector('.modal-backdrop')?.addEventListener('click', (e) => {
-            if (e.target.classList.contains('modal-backdrop')) close();
+            if ((e.target as HTMLElement | null)?.classList.contains('modal-backdrop')) close();
         });
         onMount?.(root, close);
         return close;
     }
 
-    openCreatePlaylistModal(onCreated) {
+    openCreatePlaylistModal(onCreated?: (pl: any) => void) {
         const folderOpts = localLibrary.folders
-            .map((f) => `<option value="${escapeHtml(f.id)}">Folder: ${escapeHtml(f.name)} (.m3u8)</option>`)
+            .map((f: any) => `<option value="${escapeHtml(f.id)}">Folder: ${escapeHtml(f.name)} (.m3u8)</option>`)
             .join('');
         this._openModal(
             `<h3>New Playlist</h3>
@@ -844,14 +870,14 @@ export class UIRenderer {
                 <button class="btn btn-primary" type="button" data-save>Create</button>
              </div>`,
             (root, close) => {
-                const input = root.querySelector('#pl-name-input');
+                const input = root.querySelector<HTMLInputElement>('#pl-name-input');
                 input?.focus();
                 root.querySelector('[data-close]')?.addEventListener('click', close);
                 root.querySelector('[data-save]')?.addEventListener('click', async () => {
                     const name = input?.value.trim();
                     if (!name) return;
-                    const desc = root.querySelector('#pl-desc-input')?.value.trim() || '';
-                    const folderId = root.querySelector('#pl-location-select')?.value || '';
+                    const desc = root.querySelector<HTMLTextAreaElement>('#pl-desc-input')?.value.trim() || '';
+                    const folderId = root.querySelector<HTMLSelectElement>('#pl-location-select')?.value || '';
                     try {
                         const pl = folderId
                             ? await localLibrary.createFolderPlaylist(folderId, name)
@@ -859,15 +885,15 @@ export class UIRenderer {
                         showNotification(folderId ? `Saved "${pl.name}.m3u8"` : `Created "${pl.name}"`);
                         close();
                         onCreated?.(pl);
-                    } catch (err) {
-                        showNotification(`Could not create playlist: ${err.message}`, 'error');
+                    } catch (err: any) {
+                        showNotification(`Could not create playlist: ${err?.message || err}`, 'error');
                     }
                 });
             }
         );
     }
 
-    async openAddToPlaylistModal(track) {
+    async openAddToPlaylistModal(track: any) {
         const dbPlaylists = await db.getPlaylists();
         const filePlaylists = localLibrary.folderPlaylists;
         const playlists = [...filePlaylists, ...dbPlaylists];
@@ -879,7 +905,7 @@ export class UIRenderer {
                         ? '<p style="color:var(--muted);margin:0;">No playlists yet.</p>'
                         : playlists
                               .map(
-                                  (pl) =>
+                                  (pl: any) =>
                                       `<button class="btn btn-secondary" style="justify-content:space-between;" type="button" data-pick-pl="${escapeHtml(pl.id)}" data-is-file="${pl.isFilePlaylist ? '1' : '0'}">
                                           <span style="display:flex;align-items:center;gap:8px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${SVG_LIST_MUSIC(16)}<span>${escapeHtml(pl.name)}</span></span>
                                           ${pl.isFilePlaylist ? `<span class="badge">.m3u8</span>` : ''}
@@ -896,7 +922,7 @@ export class UIRenderer {
                 root.querySelector('[data-close]')?.addEventListener('click', close);
                 root.querySelector('[data-new]')?.addEventListener('click', () => {
                     close();
-                    this.openCreatePlaylistModal(async (pl) => {
+                    this.openCreatePlaylistModal(async (pl: any) => {
                         if (pl.isFilePlaylist) {
                             await localLibrary.addTrackToFolderPlaylist(pl.id, track);
                         } else {
@@ -905,12 +931,13 @@ export class UIRenderer {
                         showNotification(`Added to "${pl.name}"`);
                     });
                 });
-                root.querySelectorAll('[data-pick-pl]').forEach((btn) => {
+                root.querySelectorAll<HTMLElement>('[data-pick-pl]').forEach((btn) => {
                     btn.addEventListener('click', async () => {
+                        const plId = btn.dataset.pickPl || '';
                         if (btn.dataset.isFile === '1') {
-                            await localLibrary.addTrackToFolderPlaylist(btn.dataset.pickPl, track);
+                            await localLibrary.addTrackToFolderPlaylist(plId, track);
                         } else {
-                            await db.addTrackToPlaylist(btn.dataset.pickPl, track);
+                            await db.addTrackToPlaylist(plId, track);
                         }
                         showNotification('Added to playlist');
                         close();
@@ -987,21 +1014,23 @@ export class UIRenderer {
         el.querySelector('#empty-add-folder-btn')?.addEventListener('click', () => this.promptAddFolder());
         el.querySelector('#page-rescan-all-btn')?.addEventListener('click', () => localLibrary.rescanAll());
 
-        el.querySelectorAll('[data-open-folder]').forEach((btn) => {
-            btn.addEventListener('click', () => navigate(`/folder/${encodeURIComponent(btn.dataset.openFolder)}`));
+        el.querySelectorAll<HTMLElement>('[data-open-folder]').forEach((btn) => {
+            btn.addEventListener('click', () =>
+                navigate(`/folder/${encodeURIComponent(btn.dataset.openFolder || '')}`)
+            );
         });
-        el.querySelectorAll('[data-rescan-folder]').forEach((btn) => {
-            btn.addEventListener('click', () => localLibrary.scanFolder(btn.dataset.rescanFolder));
+        el.querySelectorAll<HTMLElement>('[data-rescan-folder]').forEach((btn) => {
+            btn.addEventListener('click', () => localLibrary.scanFolder(btn.dataset.rescanFolder || ''));
         });
-        el.querySelectorAll('[data-remove-folder]').forEach((btn) => {
+        el.querySelectorAll<HTMLElement>('[data-remove-folder]').forEach((btn) => {
             btn.addEventListener('click', async () => {
-                await localLibrary.removeFolder(btn.dataset.removeFolder);
+                await localLibrary.removeFolder(btn.dataset.removeFolder || '');
                 showNotification('Folder removed');
             });
         });
     }
 
-    async renderLocalFolderPage(folderId) {
+    async renderLocalFolderPage(folderId: string) {
         this._currentRouteParam = folderId;
         this._showPage('local-folder');
         this._setActiveNav('folders');
@@ -1075,7 +1104,7 @@ export class UIRenderer {
             <div id="library-body"></div>
         `;
 
-        el.querySelectorAll('[data-lib-tab]').forEach((btn) => {
+        el.querySelectorAll<HTMLElement>('[data-lib-tab]').forEach((btn) => {
             btn.addEventListener('click', () => this.renderLibraryPage(btn.dataset.libTab));
         });
         el.querySelector('#lib-add-folder-btn')?.addEventListener('click', () => this.promptAddFolder());
@@ -1083,7 +1112,8 @@ export class UIRenderer {
             this.openCreatePlaylistModal(() => this.renderLibraryPage('playlists'))
         );
 
-        const body = el.querySelector('#library-body');
+        const body = el.querySelector<HTMLElement>('#library-body');
+        if (!body) return;
         if (this.libraryTab === 'tracks') {
             el.querySelector('#lib-play-all-btn')?.addEventListener('click', () => {
                 this.player.setQueue(localLibrary.tracks, 0);
@@ -1122,16 +1152,17 @@ export class UIRenderer {
                         </div>`
                     )
                     .join('')}</div>`;
-                body.querySelectorAll('[data-open-pl]').forEach((card) => {
+                body.querySelectorAll<HTMLElement>('[data-open-pl]').forEach((card) => {
                     card.addEventListener('click', () =>
-                        navigate(`/playlist/${encodeURIComponent(card.dataset.openPl)}`)
+                        navigate(`/playlist/${encodeURIComponent(card.dataset.openPl || '')}`)
                     );
                 });
             }
         }
     }
 
-    _renderAlbumGrid(container, albums) {
+    _renderAlbumGrid(container: HTMLElement | null, albums: any[]) {
+        if (!container) return;
         if (!albums || albums.length === 0) {
             container.innerHTML = '<div class="empty-state"><p>No albums found yet.</p></div>';
             return;
@@ -1148,12 +1179,15 @@ export class UIRenderer {
                 </div>`
             )
             .join('')}</div>`;
-        container.querySelectorAll('[data-open-album]').forEach((card) => {
-            card.addEventListener('click', () => navigate(`/album/${encodeURIComponent(card.dataset.openAlbum)}`));
+        container.querySelectorAll<HTMLElement>('[data-open-album]').forEach((card) => {
+            card.addEventListener('click', () =>
+                navigate(`/album/${encodeURIComponent(card.dataset.openAlbum || '')}`)
+            );
         });
     }
 
-    _renderArtistGrid(container, artists) {
+    _renderArtistGrid(container: HTMLElement | null, artists: any[]) {
+        if (!container) return;
         if (!artists || artists.length === 0) {
             container.innerHTML = '<div class="empty-state"><p>No artists found yet.</p></div>';
             return;
@@ -1170,12 +1204,14 @@ export class UIRenderer {
                 </div>`
             )
             .join('')}</div>`;
-        container.querySelectorAll('[data-open-artist]').forEach((card) => {
-            card.addEventListener('click', () => navigate(`/artist/${encodeURIComponent(card.dataset.openArtist)}`));
+        container.querySelectorAll<HTMLElement>('[data-open-artist]').forEach((card) => {
+            card.addEventListener('click', () =>
+                navigate(`/artist/${encodeURIComponent(card.dataset.openArtist || '')}`)
+            );
         });
     }
 
-    async renderAlbumPage(albumId) {
+    async renderAlbumPage(albumId: string) {
         this._currentRouteParam = albumId;
         this._showPage('album');
         this._setActiveNav('library');
@@ -1209,7 +1245,7 @@ export class UIRenderer {
         this._renderTrackList(el.querySelector('#album-tracks'), album.tracks);
     }
 
-    async renderArtistPage(artistId) {
+    async renderArtistPage(artistId: string) {
         this._currentRouteParam = artistId;
         this._showPage('artist');
         this._setActiveNav('library');
@@ -1247,7 +1283,7 @@ export class UIRenderer {
         this._renderTrackList(el.querySelector('#artist-tracks'), artist.tracks);
     }
 
-    async renderPlaylistPage(playlistId) {
+    async renderPlaylistPage(playlistId: string) {
         this._currentRouteParam = playlistId;
         this._showPage('playlist');
         this._setActiveNav('playlists');
@@ -1331,14 +1367,14 @@ export class UIRenderer {
         });
     }
 
-    async renderSearchPage(query) {
+    async renderSearchPage(query: string) {
         this._currentRouteParam = query;
         this._showPage('search');
         this._setActiveNav('');
         const el = document.getElementById('page-search');
         if (!el) return;
 
-        const input = document.getElementById('search-input');
+        const input = document.getElementById('search-input') as HTMLInputElement | null;
         if (input && input.value !== query) input.value = query;
         const clearBtn = document.getElementById('search-clear-btn');
         if (clearBtn) clearBtn.hidden = !query;
@@ -1510,38 +1546,42 @@ export class UIRenderer {
             </div>
         `;
 
-        el.querySelector('#set-theme')?.addEventListener('change', (e) => themeManager.setTheme(e.target.value));
-        el.querySelector('#set-font')?.addEventListener('change', (e) => fontSettings.setFont(e.target.value));
+        el.querySelector('#set-theme')?.addEventListener('change', (e) =>
+            themeManager.setTheme((e.target as HTMLSelectElement).value)
+        );
+        el.querySelector('#set-font')?.addEventListener('change', (e) =>
+            fontSettings.setFont((e.target as HTMLSelectElement).value)
+        );
         el.querySelector('#set-dynamic-color')?.addEventListener('change', (e) =>
-            dynamicColorSettings.setEnabled(e.target.checked)
+            dynamicColorSettings.setEnabled((e.target as HTMLInputElement).checked)
         );
         el.querySelector('#set-disable-blur')?.addEventListener('change', (e) =>
-            disableBlurEffectsSettings.setEnabled(e.target.checked)
+            disableBlurEffectsSettings.setEnabled((e.target as HTMLInputElement).checked)
         );
         el.querySelector('#set-rg-mode')?.addEventListener('change', (e) => {
-            replayGainSettings.setMode(e.target.value);
+            replayGainSettings.setMode((e.target as HTMLSelectElement).value);
             this.player.applyVolume();
         });
         el.querySelector('#set-rg-preamp')?.addEventListener('change', (e) => {
-            replayGainSettings.setPreamp(parseFloat(e.target.value));
+            replayGainSettings.setPreamp(parseFloat((e.target as HTMLInputElement).value));
             this.player.applyVolume();
         });
         el.querySelector('#set-speed')?.addEventListener('change', (e) =>
-            this.player.setSpeed(parseFloat(e.target.value))
+            this.player.setSpeed(parseFloat((e.target as HTMLInputElement).value))
         );
         el.querySelector('#set-exp-vol')?.addEventListener('change', (e) => {
-            exponentialVolumeSettings.setEnabled(e.target.checked);
+            exponentialVolumeSettings.setEnabled((e.target as HTMLInputElement).checked);
             this.player.applyVolume();
         });
         el.querySelector('#set-mono')?.addEventListener('change', (e) =>
-            audioContextManager.setMonoAudioEnabled?.(e.target.checked)
+            audioContextManager.toggleMonoAudio((e.target as HTMLInputElement).checked)
         );
         el.querySelector('#set-waveform')?.addEventListener('change', (e) =>
-            waveformSettings.setEnabled(e.target.checked)
+            waveformSettings.setEnabled((e.target as HTMLInputElement).checked)
         );
-        el.querySelectorAll('[data-sleep]').forEach((btn) => {
+        el.querySelectorAll<HTMLElement>('[data-sleep]').forEach((btn) => {
             btn.addEventListener('click', () => {
-                const min = parseInt(btn.dataset.sleep, 10);
+                const min = parseInt(btn.dataset.sleep || '0', 10);
                 if (min > 0) this.player.setSleepTimer(min);
                 else {
                     this.player.clearSleepTimer();
@@ -1551,26 +1591,26 @@ export class UIRenderer {
         });
 
         el.querySelector('#set-eq-enabled')?.addEventListener('change', (e) =>
-            audioContextManager.setEQEnabled?.(e.target.checked)
+            audioContextManager.toggleEQ((e.target as HTMLInputElement).checked)
         );
         el.querySelector('#set-eq-preset')?.addEventListener('change', (e) => {
-            audioContextManager.applyPreset?.(e.target.value);
+            audioContextManager.applyPreset((e.target as HTMLSelectElement).value);
             this.renderSettingsPage();
         });
         el.querySelector('#set-import-autoeq')?.addEventListener('click', () =>
             document.getElementById('import-autoeq-input')?.click()
         );
-        el.querySelectorAll('[data-eq-band]').forEach((slider) => {
+        el.querySelectorAll<HTMLInputElement>('[data-eq-band]').forEach((slider) => {
             slider.addEventListener('input', () => {
-                audioContextManager.setBandGain?.(parseInt(slider.dataset.eqBand, 10), parseFloat(slider.value));
+                audioContextManager.setBandGain(parseInt(slider.dataset.eqBand || '0', 10), parseFloat(slider.value));
             });
         });
 
         el.querySelector('#set-binaural-enabled')?.addEventListener('change', (e) =>
-            audioContextManager.setBinauralEnabled?.(e.target.checked)
+            audioContextManager.toggleBinaural((e.target as HTMLInputElement).checked)
         );
         el.querySelector('#set-crossfeed')?.addEventListener('change', (e) =>
-            audioContextManager.setCrossfeedEnabled?.(e.target.checked)
+            audioContextManager.setBinauralCrossfeedEnabled((e.target as HTMLInputElement).checked)
         );
 
         el.querySelector('#set-export-btn')?.addEventListener('click', async () => {

@@ -160,10 +160,7 @@ export const CHANNEL_ANGLES_51 = [
  * @param {string} [preset='studio'] - HRTF preset name
  * @returns {Promise<Map<number, {left: AudioBuffer, right: AudioBuffer, stereo: AudioBuffer}>>}
  */
-export async function generateHRTFSet(
-    audioContext: BaseAudioContext,
-    preset: keyof typeof HRTF_PRESETS = 'studio'
-) {
+export async function generateHRTFSet(audioContext: BaseAudioContext, preset: keyof typeof HRTF_PRESETS = 'studio') {
     const presetConfig = HRTF_PRESETS[preset] || HRTF_PRESETS.studio;
     const angleScale = presetConfig.angleScale;
     const results = new Map();

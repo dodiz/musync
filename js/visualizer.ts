@@ -3,7 +3,24 @@ import { visualizerSettings } from './storage.ts';
 import { audioContextManager } from './audio-context.ts';
 
 export class Visualizer {
-    constructor(canvas, audio) {
+    canvas: HTMLCanvasElement;
+    ctx: any;
+    audio: HTMLAudioElement;
+    audioContext: AudioContext | null;
+    analyser: AnalyserNode | null;
+    isActive: boolean;
+    animationId: number | null;
+    activePresetKey: string;
+    bufferLength: number;
+    dataArray: Uint8Array<ArrayBuffer> | null;
+    stats: Record<string, any>;
+    _lastPrimaryColor: string;
+    _resizeBound: () => void;
+    _backgroundPaused: boolean;
+    presets: Record<string, any> | undefined;
+    _currentContextType: string | undefined;
+
+    constructor(canvas: HTMLCanvasElement, audio: HTMLAudioElement) {
         this.canvas = canvas;
         this.ctx = null;
         this.audio = audio;
@@ -117,8 +134,8 @@ export class Visualizer {
 
         if (needsClone) {
             const parent = this.canvas.parentElement;
-            const newCanvas = this.canvas.cloneNode(true);
-            parent.replaceChild(newCanvas, this.canvas);
+            const newCanvas = this.canvas.cloneNode(true) as HTMLCanvasElement;
+            parent?.replaceChild(newCanvas, this.canvas);
             this.canvas = newCanvas;
             this.ctx = null;
         }
@@ -168,7 +185,6 @@ export class Visualizer {
         }
 
         this.isActive = true;
-        audioContextManager.setTapActive?.(true);
 
         if (this.audioContext?.state === 'suspended') {
             await this.audioContext.resume();
@@ -190,7 +206,6 @@ export class Visualizer {
 
         if (this.activePreset.managesOwnContext && this.activePreset.isInitialized === false) {
             this.isActive = false;
-            audioContextManager.setTapActive?.(false);
             this.canvas.style.display = 'none';
             window.removeEventListener('resize', this._resizeBound);
             return false;
@@ -202,7 +217,6 @@ export class Visualizer {
 
     stop() {
         this.isActive = false;
-        audioContextManager.setTapActive?.(false);
 
         if (this.animationId) {
             cancelAnimationFrame(this.animationId);
@@ -315,7 +329,7 @@ export class Visualizer {
         this.activePreset.draw(this.ctx, this.canvas, this.analyser, this.dataArray, stats);
     };
 
-    setPreset(key) {
+    setPreset(key: string) {
         if (!this.presets || !this.presets[key]) return;
 
         const webglPresets = ['butterchurn', 'kawarp'];
@@ -347,7 +361,7 @@ export class Visualizer {
         }
     }
 
-    applyPresetOverride(key) {
+    applyPresetOverride(key: string) {
         if (!this.presets?.[key] || this.activePresetKey === key) return;
 
         if (this.activePreset?.destroy) {

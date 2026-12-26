@@ -17,6 +17,55 @@ export class UnknownPleasuresWebGL {
 
     static NOISE_STRENGTH = 0.04;
 
+    name: string;
+    contextType: string;
+    historySize: number;
+    dataPoints: number;
+    history: any[];
+    writeIndex: number;
+    pLookup: Float32Array;
+    xLookup: Float32Array;
+    gl: WebGLRenderingContext | null;
+    lineProgram: any;
+    glowProgram: any;
+    quadBuffer: any;
+    framebuffer: any;
+    sceneTexture: any;
+    _paletteColor: any;
+    _paletteRGB: any;
+    rotationAngle: number;
+    _cos: number;
+    _sin: number;
+    _propagationAccum: number;
+    lineBuffer: any;
+    vertexBuffer: any;
+    line_a_posEdge: any;
+    line_u_color: any;
+    brightnessProgram: any;
+    brightness_a_position: any;
+    brightness_u_texture: any;
+    brightness_u_threshold: any;
+    brightness_u_isDarkTheme: any;
+    blurProgram: any;
+    blur_a_position: any;
+    blur_u_texture: any;
+    blur_u_resolution: any;
+    blur_u_direction: any;
+    blur_u_spread: any;
+    compositeProgram: any;
+    composite_a_position: any;
+    composite_u_scene: any;
+    composite_u_blur: any;
+    composite_u_glowStrength: any;
+    composite_u_noiseStrength: any;
+    composite_u_isDarkTheme: any;
+    composite_u_time: any;
+    blurFramebuffer: any;
+    blurTexture: any;
+    blurFinalFramebuffer: any;
+    blurFinalTexture: any;
+    _tempPoints: any;
+
     constructor() {
         this.name = 'Unknown Pleasures';
         this.contextType = 'webgl';
@@ -59,7 +108,7 @@ export class UnknownPleasuresWebGL {
         this.writeIndex = 0;
     }
 
-    resize(width, height) {
+    resize(width: number, height: number) {
         if (this.gl && this.sceneTexture) {
             this._resizeFramebuffer(this.gl, width, height);
         }
@@ -90,22 +139,20 @@ export class UnknownPleasuresWebGL {
     }
 
     _createBuffers() {
-        this.quadBuffer = this.gl.createBuffer();
-        this.gl.bindBuffer(this.gl.ARRAY_BUFFER, this.quadBuffer);
-        this.gl.bufferData(
-            this.gl.ARRAY_BUFFER,
-            new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]),
-            this.gl.STATIC_DRAW
-        );
+        const gl = this.gl;
+        if (!gl) return;
+        this.quadBuffer = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuffer);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]), gl.STATIC_DRAW);
 
-        this.lineBuffer = this.gl.createBuffer();
+        this.lineBuffer = gl.createBuffer();
 
         // Pre-allocate vertex buffer (max possible size: historySize * dataPoints * 6 vertices * 3 floats)
         const maxVertices = this.historySize * this.dataPoints * 6; // 6 vertices per segment
         this.vertexBuffer = new Float32Array(maxVertices * 3); // 3 floats per vertex (x,y,edge)
     }
 
-    _initGL(gl, width, height) {
+    _initGL(gl: WebGLRenderingContext, width: number, height: number) {
         if (this.lineProgram) return;
         this.gl = gl;
 
@@ -298,7 +345,7 @@ export class UnknownPleasuresWebGL {
         gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     }
 
-    _createProgram(gl, vsSource, fsSource) {
+    _createProgram(gl: WebGLRenderingContext, vsSource: string, fsSource: string) {
         const vs = this._compileShader(gl, gl.VERTEX_SHADER, vsSource);
         const fs = this._compileShader(gl, gl.FRAGMENT_SHADER, fsSource);
         if (!vs || !fs) return null;
@@ -316,8 +363,9 @@ export class UnknownPleasuresWebGL {
         return program;
     }
 
-    _compileShader(gl, type, source) {
+    _compileShader(gl: WebGLRenderingContext, type: number, source: string) {
         const shader = gl.createShader(type);
+        if (!shader) return null;
         gl.shaderSource(shader, source);
         gl.compileShader(shader);
         if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
@@ -328,7 +376,7 @@ export class UnknownPleasuresWebGL {
         return shader;
     }
 
-    _createFramebuffer(gl, width, height) {
+    _createFramebuffer(gl: WebGLRenderingContext, width: number, height: number) {
         // Framebuffer 1: Scene (lines) - FULL RESOLUTION
         this.framebuffer = gl.createFramebuffer();
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.framebuffer);
@@ -378,7 +426,7 @@ export class UnknownPleasuresWebGL {
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     }
 
-    _resizeFramebuffer(gl, width, height) {
+    _resizeFramebuffer(gl: WebGLRenderingContext, width: number, height: number) {
         const blurW = Math.max(1, width >> 1);
         const blurH = Math.max(1, height >> 1);
 
@@ -392,7 +440,7 @@ export class UnknownPleasuresWebGL {
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, blurW, blurH, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
     }
 
-    _buildPalette(color) {
+    _buildPalette(color: string) {
         // Parse color exactly like Canvas2D version
         const r = parseInt(color.slice(1, 3), 16);
         const g = parseInt(color.slice(3, 5), 16);
@@ -418,9 +466,15 @@ export class UnknownPleasuresWebGL {
         this._paletteColor = color;
     }
 
-    _generateLineQuads(points, thickness, width, height, outBuffer, offset) {
-        if (!outBuffer || (!Array.isArray(points) && !points.length)) return 0;
-        if (points.length < 2) return 0;
+    _generateLineQuads(
+        points: Array<{ x: number; y: number }>,
+        thickness: number,
+        width: number,
+        height: number,
+        outBuffer: Float32Array | null,
+        offset: number
+    ) {
+        if (!outBuffer || points.length < 2) return 0;
 
         const n = points.length;
         let ptr = offset;
@@ -539,7 +593,13 @@ export class UnknownPleasuresWebGL {
         return ptr - offset;
     }
 
-    draw(ctx, canvas, analyser, dataArray, params) {
+    draw(
+        ctx: WebGLRenderingContext,
+        canvas: HTMLCanvasElement,
+        analyser: AnalyserNode,
+        dataArray: Uint8Array,
+        params: Record<string, any>
+    ) {
         const gl = ctx;
         const { width, height } = canvas;
         const isDark = document.documentElement.getAttribute('data-theme') !== 'white';

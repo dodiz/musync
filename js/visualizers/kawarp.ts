@@ -21,6 +21,21 @@ const ANALYSIS_INTERVAL = 100;
 const CACHE_BUST_PARAM = 'not-from-cache-please';
 
 export class KawarpPreset {
+    name: string;
+    contextType: string;
+    managesOwnContext: boolean;
+    kawarp: any;
+    canvas: HTMLCanvasElement | null;
+    audioElement: HTMLMediaElement | null;
+    isInitialized: boolean;
+    _lastCoverUrl: string | null;
+    _currentScale: number;
+    _targetScale: number;
+    _lastAnalysisTime: number;
+    _coverObserver: MutationObserver | null;
+    _onPlay: (() => void) | null;
+    _onPause: (() => void) | null;
+
     constructor() {
         this.name = 'Kawarp';
         this.contextType = 'webgl';
@@ -44,7 +59,7 @@ export class KawarpPreset {
         };
     }
 
-    async lazyInit(canvas, _audioContext, _sourceNode) {
+    async lazyInit(canvas: HTMLCanvasElement, _audioContext?: AudioContext | null, _sourceNode?: AudioNode | null) {
         if (this.isInitialized) {
             if (canvas !== this.canvas) {
                 this._destroyKawarp();
@@ -60,16 +75,16 @@ export class KawarpPreset {
             this.canvas = canvas;
             this.kawarp = new Kawarp(canvas, { ...KAWARP_DEFAULTS });
 
-            this.audioElement = document.getElementById('audio-player');
+            this.audioElement = document.getElementById('audio-player') as HTMLMediaElement | null;
             if (this.audioElement) {
-                this.audioElement.addEventListener('play', this._onPlay);
-                this.audioElement.addEventListener('pause', this._onPause);
+                if (this._onPlay) this.audioElement.addEventListener('play', this._onPlay);
+                if (this._onPause) this.audioElement.addEventListener('pause', this._onPause);
             }
 
             this._observeCoverArt();
 
             const coverEl = document.querySelector('.now-playing-bar .cover');
-            if (coverEl?.tagName === 'IMG' && coverEl.src) {
+            if (coverEl instanceof HTMLImageElement && coverEl.src) {
                 this._lastCoverUrl = coverEl.src;
                 this._loadCover(coverEl.src);
             }
@@ -96,7 +111,7 @@ export class KawarpPreset {
 
         this._coverObserver = new MutationObserver(() => {
             const el = document.querySelector('.now-playing-bar .cover');
-            const src = el?.tagName === 'IMG' ? el.src : null;
+            const src = el instanceof HTMLImageElement ? el.src : null;
             if (!src || src === this._lastCoverUrl) return;
             this._lastCoverUrl = src;
             if (this.kawarp && this.isInitialized) {
@@ -112,20 +127,26 @@ export class KawarpPreset {
         });
     }
 
-    _loadCover(url) {
+    _loadCover(url: string) {
         // Cache buster forces a fresh CORS request, bypassing the browser's
         // cached non-CORS response from the <img> tag (same pattern as ui.js)
         const sep = url.includes('?') ? '&' : '?';
         this.kawarp
             .loadImage(`${url}${sep}${CACHE_BUST_PARAM}`)
-            .catch((err) => console.warn('[Kawarp] Failed to load cover:', err));
+            .catch((err: unknown) => console.warn('[Kawarp] Failed to load cover:', err));
     }
 
-    resize(_w, _h) {
+    resize(_w?: number, _h?: number) {
         if (this.kawarp) this.kawarp.resize();
     }
 
-    draw(_ctx, canvas, analyser, _dataArray, stats) {
+    draw(
+        _ctx: CanvasRenderingContext2D | WebGLRenderingContext | null,
+        canvas: HTMLCanvasElement,
+        analyser: AnalyserNode | null,
+        _dataArray: Uint8Array | null,
+        stats: Record<string, any>
+    ) {
         if (!this.kawarp || !this.isInitialized) return;
 
         this._ensureStarted();
@@ -190,8 +211,8 @@ export class KawarpPreset {
             this._coverObserver = null;
         }
         if (this.audioElement) {
-            this.audioElement.removeEventListener('play', this._onPlay);
-            this.audioElement.removeEventListener('pause', this._onPause);
+            if (this._onPlay) this.audioElement.removeEventListener('play', this._onPlay);
+            if (this._onPause) this.audioElement.removeEventListener('pause', this._onPause);
             this.audioElement = null;
         }
         this._destroyKawarp();

@@ -371,7 +371,12 @@ export class Player {
                 this.currentIndex = current ? 0 : -1;
             } else {
                 this.queue = [...this.originalQueue];
-                this.currentIndex = current ? Math.max(0, this.queue.findIndex((t) => t.id === current.id)) : -1;
+                this.currentIndex = current
+                    ? Math.max(
+                          0,
+                          this.queue.findIndex((t) => t.id === current.id)
+                      )
+                    : -1;
             }
         }
         this._emit('shuffle', { shuffle: this.shuffle });

@@ -347,16 +347,30 @@ export const binauralDspSettings = {
     setEnabled: (v: boolean) => writeBool('binaural-enabled', v),
     getCrossfeedEnabled: () => readBool('binaural-crossfeed-enabled', true),
     setCrossfeedEnabled: (v: boolean) => writeBool('binaural-crossfeed-enabled', v),
-    getCrossfeedLevel: () => readNum('binaural-crossfeed-level', 0.35),
-    setCrossfeedLevel: (v: number) => writeNum('binaural-crossfeed-level', v),
-    getHrtfPreset(): string {
+    getCrossfeedLevel(): 'low' | 'medium' | 'high' {
         try {
-            return localStorage.getItem('binaural-hrtf-preset') || 'neutral';
+            const val = localStorage.getItem('binaural-crossfeed-level');
+            return val === 'low' || val === 'medium' || val === 'high' ? val : 'medium';
         } catch {
-            return 'neutral';
+            return 'medium';
         }
     },
-    setHrtfPreset(p: string): void {
+    setCrossfeedLevel(v: 'low' | 'medium' | 'high'): void {
+        try {
+            localStorage.setItem('binaural-crossfeed-level', v);
+        } catch {
+            // ignore
+        }
+    },
+    getHrtfPreset(): 'intimate' | 'studio' | 'wide' {
+        try {
+            const val = localStorage.getItem('binaural-hrtf-preset');
+            return val === 'intimate' || val === 'studio' || val === 'wide' ? val : 'studio';
+        } catch {
+            return 'studio';
+        }
+    },
+    setHrtfPreset(p: 'intimate' | 'studio' | 'wide'): void {
         try {
             localStorage.setItem('binaural-hrtf-preset', p);
         } catch {

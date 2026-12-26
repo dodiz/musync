@@ -30,7 +30,8 @@ if (typeof globalThis.document === 'undefined') {
             classList: {
                 add: (c: string) => classes.add(c),
                 remove: (c: string) => classes.delete(c),
-                toggle: (c: string, force?: boolean) => ((force ?? !classes.has(c)) ? classes.add(c) : classes.delete(c)),
+                toggle: (c: string, force?: boolean) =>
+                    (force ?? !classes.has(c)) ? classes.add(c) : classes.delete(c),
                 contains: (c: string) => classes.has(c),
             },
             style: {

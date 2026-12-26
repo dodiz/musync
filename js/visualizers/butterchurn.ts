@@ -7,10 +7,10 @@ import { visualizerSettings } from '../storage.ts';
 import { audioContextManager } from '../audio-context.ts';
 
 // Module-level preset cache - loads immediately when this file is imported
-let cachedPresets = null;
-let cachedPresetKeys = [];
+let cachedPresets: Record<string, any> | null = null;
+let cachedPresetKeys: string[] = [];
 let isLoading = false;
-let loadCallbacks = [];
+let loadCallbacks: Array<(presets: Record<string, any>, keys: string[]) => void> = [];
 
 /**
  * Load presets at module level using dynamic import (lazy loaded)
@@ -22,10 +22,10 @@ async function loadPresetsModule() {
     try {
         // Load butterchurn-presets via script tag to avoid ES module issues
         if (!window.butterchurnPresets) {
-            await new Promise((resolve, reject) => {
+            await new Promise<void>((resolve, reject) => {
                 const script = document.createElement('script');
                 script.src = '/lib/butterchurnPresets.min.js';
-                script.onload = resolve;
+                script.onload = () => resolve();
                 script.onerror = reject;
                 document.head.appendChild(script);
             });
@@ -59,7 +59,8 @@ async function loadPresetsModule() {
         console.log('[Butterchurn] Module-level presets loaded:', cachedPresetKeys.length);
 
         // Notify all waiting callbacks
-        loadCallbacks.forEach((cb) => cb(cachedPresets, cachedPresetKeys));
+        const loaded = cachedPresets;
+        loadCallbacks.forEach((cb) => cb(loaded, cachedPresetKeys));
         loadCallbacks = [];
 
         // Dispatch global event
@@ -83,7 +84,7 @@ export function getButterchurnPresets() {
 /**
  * Register callback for when presets are loaded
  */
-export function onButterchurnPresetsLoaded(callback) {
+export function onButterchurnPresetsLoaded(callback: (presets: Record<string, any>, keys: string[]) => void) {
     if (cachedPresets) {
         callback(cachedPresets, cachedPresetKeys);
     } else {
@@ -95,6 +96,23 @@ export function onButterchurnPresetsLoaded(callback) {
 loadPresetsModule().catch(console.error);
 
 export class ButterchurnPreset {
+    name: string;
+    contextType: string;
+    managesOwnContext: boolean;
+    visualizer: any;
+    canvas: HTMLCanvasElement | null;
+    audioContext: AudioContext | null;
+    currentPresetIndex: number;
+    lastPresetChange: number;
+    isInitialized: boolean;
+    presets: Record<string, any>;
+    presetKeys: string[];
+    shuffledQueue: number[];
+    shuffledIndex: number;
+    blendProgress: number;
+    blendDuration: number;
+    _unregisterGraphChange: (() => void) | null;
+
     constructor() {
         this.name = 'Butterchurn';
         this.contextType = 'webgl';
@@ -123,6 +141,7 @@ export class ButterchurnPreset {
         // Transition settings
         this.blendProgress = 0;
         this.blendDuration = 2.7; // seconds for preset transitions
+        this._unregisterGraphChange = null;
 
         // Listen for presets if not loaded yet
         if (!cachedPresets) {
@@ -170,7 +189,7 @@ export class ButterchurnPreset {
     /**
      * Set the current preset index based on mode
      */
-    setCurrentIndex(index) {
+    setCurrentIndex(index: number) {
         const randomize = visualizerSettings.isButterchurnRandomizeEnabled();
         if (randomize && this.shuffledQueue.length > 0) {
             this.shuffledIndex = this.shuffledQueue.indexOf(index);
@@ -191,7 +210,12 @@ export class ButterchurnPreset {
     /**
      * Initialize Butterchurn with the given WebGL context
      */
-    init(canvas, _gl, audioContext, sourceNode) {
+    init(
+        canvas: HTMLCanvasElement,
+        _gl: WebGLRenderingContext | WebGL2RenderingContext | null,
+        audioContext: AudioContext,
+        sourceNode: AudioNode | null
+    ) {
         if (this.isInitialized) return;
 
         try {
@@ -219,7 +243,7 @@ export class ButterchurnPreset {
 
             // Register for audio graph changes so we can reconnect when EQ is toggled
             if (audioContextManager) {
-                this._unregisterGraphChange = audioContextManager.onGraphChange((sourceNode) => {
+                this._unregisterGraphChange = audioContextManager.onGraphChange((sourceNode: AudioNode | null) => {
                     if (sourceNode && this.isInitialized) {
                         console.log('[Butterchurn] Audio graph changed, reconnecting...');
                         this.connectAudioWithDelay(sourceNode);
@@ -236,7 +260,7 @@ export class ButterchurnPreset {
     /**
      * Connect audio source to the visualizer (public API)
      */
-    connectAudio(sourceNode) {
+    connectAudio(sourceNode: AudioNode | null) {
         if (sourceNode) {
             this.connectAudioWithDelay(sourceNode);
         }
@@ -246,7 +270,7 @@ export class ButterchurnPreset {
      * Connect audio source with delay node for proper sync
      * Like bc-demo.html: creates a delay node and connects visualizer to it
      */
-    connectAudioWithDelay(sourceNode) {
+    connectAudioWithDelay(sourceNode: AudioNode) {
         if (!this.audioContext || !this.visualizer) return;
 
         try {
@@ -300,7 +324,7 @@ export class ButterchurnPreset {
     /**
      * Load a specific preset by name
      */
-    loadPreset(presetName) {
+    loadPreset(presetName: string) {
         if (!this.visualizer || !this.presets) return;
 
         const preset = this.presets[presetName];
@@ -409,7 +433,7 @@ export class ButterchurnPreset {
     /**
      * Resize handler
      */
-    resize(width, height) {
+    resize(width: number, height: number) {
         if (this.visualizer) {
             this.visualizer.setRendererSize(width, height);
         }
@@ -418,7 +442,13 @@ export class ButterchurnPreset {
     /**
      * Main draw function called each animation frame
      */
-    draw(_ctx, canvas, _analyser, _dataArray, params) {
+    draw(
+        _ctx: CanvasRenderingContext2D | WebGLRenderingContext | null,
+        canvas: HTMLCanvasElement,
+        _analyser: AnalyserNode | null,
+        _dataArray: Uint8Array | null,
+        params: Record<string, any>
+    ) {
         if (!this.isInitialized) {
             return;
         }
@@ -458,8 +488,8 @@ export class ButterchurnPreset {
     /**
      * Lazy initialization helper for when audio context becomes available
      */
-    lazyInit(canvas, audioContext, sourceNode) {
-        return new Promise((resolve) => {
+    lazyInit(canvas: HTMLCanvasElement | null, audioContext: AudioContext | null, sourceNode: AudioNode | null) {
+        return new Promise<void>((resolve) => {
             if (!this.isInitialized && canvas && audioContext) {
                 const gl =
                     canvas.getContext('webgl2', {

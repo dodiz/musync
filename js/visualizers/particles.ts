@@ -1,11 +1,15 @@
 export class ParticlesPreset {
+    name: string;
+    particles: any[];
+    particleCount: number;
+
     constructor() {
         this.name = 'Particles';
         this.particles = [];
         this.particleCount = 180;
     }
 
-    resize(_width, _height) {
+    resize(_width: any, _height: any) {
         // Particles don't need explicit resize logic unless we want to respawn them,
         // but current logic handles boundaries in draw loop.
     }
@@ -14,7 +18,7 @@ export class ParticlesPreset {
         // No cleanup needed
     }
 
-    draw(ctx, canvas, _analyser, _dataArray, params) {
+    draw(ctx: any, canvas: any, _analyser: any, _dataArray: any, params: any) {
         const { width, height } = canvas;
         const { kick, intensity, primaryColor, mode } = params;
         const sensitivity = params.sensitivity || 1.0;

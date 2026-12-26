@@ -65,7 +65,10 @@ export function serializeM3U8(playlistDir: string, tracks: any[] = []): string {
     return lines.join('\n') + '\n';
 }
 
-export function parseM3U8Entries(text: string, playlistDir = ''): Array<{ raw: string; isAbs: boolean; resolvedRel: string }> {
+export function parseM3U8Entries(
+    text: string,
+    playlistDir = ''
+): Array<{ raw: string; isAbs: boolean; resolvedRel: string }> {
     const entries = [];
     for (const rawLine of String(text || '').split(/\r?\n/)) {
         const line = rawLine.trim();

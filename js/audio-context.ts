@@ -10,8 +10,8 @@ const isIos = /iPad|iPhone|iPod/.test(_ua) || (navigator.platform === 'MacIntel'
 const isSafari = /^((?!chrome|android).)*safari/i.test(_ua);
 
 // Generate frequency array for given number of bands using logarithmic spacing
-function generateFrequencies(bandCount, minFreq = 20, maxFreq = 20000) {
-    const frequencies = [];
+function generateFrequencies(bandCount: number, minFreq = 20, maxFreq = 20000): number[] {
+    const frequencies: number[] = [];
     const safeMin = Math.max(10, minFreq);
     const safeMax = Math.min(96000, maxFreq);
 
@@ -32,7 +32,7 @@ function generateFrequencies(bandCount, minFreq = 20, maxFreq = 20000) {
 }
 
 // Generate frequency labels for display
-function generateFrequencyLabels(frequencies) {
+function generateFrequencyLabels(frequencies: number[]): string[] {
     return frequencies.map((freq) => {
         if (freq < 1000) {
             return freq.toString();
@@ -65,7 +65,7 @@ const EQ_PRESETS_16 = {
 };
 
 // Interpolate 16-band preset to target band count
-function interpolatePreset(preset16, targetBands) {
+function interpolatePreset(preset16: number[], targetBands: number): number[] {
     if (targetBands === 16) return [...preset16];
 
     const result = [];
@@ -84,8 +84,8 @@ function interpolatePreset(preset16, targetBands) {
 }
 
 // Get presets for given band count
-function getPresetsForBandCount(bandCount) {
-    const presets = {};
+function getPresetsForBandCount(bandCount: number): Record<string, { name: string; gains: number[] }> {
+    const presets: Record<string, { name: string; gains: number[] }> = {};
     for (const [key, preset] of Object.entries(EQ_PRESETS_16)) {
         presets[key] = {
             name: preset.name,
@@ -99,6 +99,65 @@ function getPresetsForBandCount(bandCount) {
 const EQ_PRESETS = EQ_PRESETS_16;
 
 class AudioContextManager {
+    audioContext: AudioContext | null;
+    source: any;
+    sources: Map<HTMLMediaElement, MediaElementAudioSourceNode>;
+    analyser: AnalyserNode | null;
+    filters: BiquadFilterNode[];
+    outputNode: GainNode | null;
+    volumeNode: GainNode | null;
+    isInitialized: boolean;
+    isEQEnabled: boolean;
+    isMonoAudioEnabled: boolean;
+    monoMergerNode: ChannelMergerNode | null;
+    monoSplitterNode: ChannelSplitterNode | null;
+    monoGainNodeL: GainNode | null;
+    monoGainNodeR: GainNode | null;
+    monoGainNode: GainNode | null;
+    audio: HTMLMediaElement | null;
+    msEnabled: boolean;
+    msSplitter: ChannelSplitterNode | null;
+    msEncoderMidL: GainNode | null;
+    msEncoderMidR: GainNode | null;
+    msEncoderSideL: GainNode | null;
+    msEncoderSideR: GainNode | null;
+    msMidInput: GainNode | null;
+    msSideInput: GainNode | null;
+    midFilters: BiquadFilterNode[];
+    sideFilters: BiquadFilterNode[];
+    midOutputNode: GainNode | null;
+    sideOutputNode: GainNode | null;
+    msDecoderMidToL: GainNode | null;
+    msDecoderSideToL: GainNode | null;
+    msDecoderMidToR: GainNode | null;
+    msDecoderSideToR: GainNode | null;
+    msLMix: GainNode | null;
+    msRMix: GainNode | null;
+    msMerger: ChannelMergerNode | null;
+    msOutputNode: GainNode | null;
+    currentVolume: number;
+    bandCount: number;
+    freqRange: { min: number; max: number };
+    frequencies: number[];
+    currentGains: number[];
+    currentTypes: string[];
+    currentQs: number[];
+    currentChannels: string[];
+    preamp: number;
+    preampNode: GainNode | null;
+    binauralDsp: BinauralDSP | null;
+    isBinauralEnabled: boolean;
+    _graphChangeCallbacks: Array<(source: any) => void>;
+    geqFilters: BiquadFilterNode[];
+    geqPreampNode: GainNode | null;
+    geqOutputNode: GainNode | null;
+    geqPreamp: number;
+    geqBandCount: number;
+    geqFreqRange: { min: number; max: number };
+    geqFrequencies: number[];
+    geqGains: number[];
+    isGraphicEQEnabled: boolean;
+
     constructor() {
         this.audioContext = null;
         this.source = null;
@@ -114,6 +173,7 @@ class AudioContextManager {
         this.monoSplitterNode = null;
         this.monoGainNodeL = null;
         this.monoGainNodeR = null;
+        this.monoGainNode = null;
         this.audio = null;
 
         // M/S (Mid/Side) processing state
@@ -144,7 +204,11 @@ class AudioContextManager {
         this.freqRange = equalizerSettings.getFreqRange();
         this.frequencies = generateFrequencies(this.bandCount, this.freqRange.min, this.freqRange.max);
         this.currentGains = Array.from({ length: this.bandCount }, () => 0);
+        this.currentTypes = Array.from({ length: this.bandCount }, () => 'peaking');
+        this.currentQs = Array.from({ length: this.bandCount }, () => 1);
         this.currentChannels = Array.from({ length: this.bandCount }, () => 'stereo');
+        this.preamp = 0;
+        this.preampNode = null;
 
         // Binaural DSP state
         this.binauralDsp = null;
@@ -171,10 +235,10 @@ class AudioContextManager {
     /**
      * Update band count and reinitialize EQ
      */
-    setBandCount(count) {
+    setBandCount(count: number | string) {
         const newCount = Math.max(
             equalizerSettings.MIN_BANDS,
-            Math.min(equalizerSettings.MAX_BANDS, parseInt(count, 10) || 16)
+            Math.min(equalizerSettings.MAX_BANDS, parseInt(String(count), 10) || 16)
         );
 
         if (newCount === this.bandCount) return;
@@ -211,9 +275,9 @@ class AudioContextManager {
     /**
      * Update frequency range and reinitialize EQ
      */
-    setFreqRange(minFreq, maxFreq) {
-        const newMin = Math.max(10, Math.min(96000, parseInt(minFreq, 10) || 20));
-        const newMax = Math.max(10, Math.min(96000, parseInt(maxFreq, 10) || 20000));
+    setFreqRange(minFreq: number | string, maxFreq: number | string) {
+        const newMin = Math.max(10, Math.min(96000, parseInt(String(minFreq), 10) || 20));
+        const newMax = Math.max(10, Math.min(96000, parseInt(String(maxFreq), 10) || 20000));
 
         if (newMin >= newMax) {
             console.warn('[AudioContext] Invalid frequency range: min must be less than max');
@@ -332,14 +396,15 @@ class AudioContextManager {
      * Mid filters process the center image, Side filters process stereo width.
      */
     _createMSFilters() {
-        if (!this.audioContext) return;
+        const ctx = this.audioContext;
+        if (!ctx) return;
 
         this.midFilters = this.frequencies.map((freq, i) => {
-            const type = (this.currentTypes && this.currentTypes[i]) || 'peaking';
+            const type = ((this.currentTypes && this.currentTypes[i]) || 'peaking') as BiquadFilterType;
             const q = this.currentQs && this.currentQs[i] > 0 ? this.currentQs[i] : this._calculateQ(i);
             const ch = (this.currentChannels && this.currentChannels[i]) || 'stereo';
             const gain = ch === 'side' ? 0 : this.currentGains[i] || 0;
-            const filter = this.audioContext.createBiquadFilter();
+            const filter = ctx.createBiquadFilter();
             filter.type = type;
             filter.frequency.value = freq;
             filter.Q.value = q;
@@ -348,11 +413,11 @@ class AudioContextManager {
         });
 
         this.sideFilters = this.frequencies.map((freq, i) => {
-            const type = (this.currentTypes && this.currentTypes[i]) || 'peaking';
+            const type = ((this.currentTypes && this.currentTypes[i]) || 'peaking') as BiquadFilterType;
             const q = this.currentQs && this.currentQs[i] > 0 ? this.currentQs[i] : this._calculateQ(i);
             const ch = (this.currentChannels && this.currentChannels[i]) || 'stereo';
             const gain = ch === 'mid' ? 0 : this.currentGains[i] || 0;
-            const filter = this.audioContext.createBiquadFilter();
+            const filter = ctx.createBiquadFilter();
             filter.type = type;
             filter.frequency.value = freq;
             filter.Q.value = q;
@@ -365,7 +430,7 @@ class AudioContextManager {
      * Destroy M/S parallel filter chains
      */
     _destroyMSFilters() {
-        const sd = (node) => {
+        const sd = (node: AudioNode | null | undefined) => {
             try {
                 node?.disconnect();
             } catch {
@@ -380,16 +445,17 @@ class AudioContextManager {
 
     /**
      * Update an existing filter chain in place.
-     * @param {Array} chain - Filter array to update (this.filters, this.midFilters, or this.sideFilters)
-     * @param {Array} freqs - New frequencies
-     * @param {Array} types - New filter types
-     * @param {Array} qs - New Q values
-     * @param {Array} gains - New gain values
-     * @param {number} now - Current audio context time
      */
-    _updateFilterChain(chain, freqs, types, qs, gains, now) {
+    _updateFilterChain(
+        chain: BiquadFilterNode[],
+        freqs: number[],
+        types: string[],
+        qs: number[],
+        gains: number[],
+        now: number
+    ) {
         chain.forEach((filter, i) => {
-            const type = types[i] || 'peaking';
+            const type = (types[i] || 'peaking') as BiquadFilterType;
             const q = qs[i] > 0 ? qs[i] : this._calculateQ(i);
             const gain = gains[i];
             filter.type = type;
@@ -403,11 +469,12 @@ class AudioContextManager {
      * Create EQ filters
      */
     _createEQ() {
-        if (!this.audioContext) return;
+        const ctx = this.audioContext;
+        if (!ctx) return;
 
         // Create preamp node
         if (!this.preampNode) {
-            this.preampNode = this.audioContext.createGain();
+            this.preampNode = ctx.createGain();
         }
         // Set preamp gain
         const preampValue = this.preamp || 0;
@@ -416,10 +483,10 @@ class AudioContextManager {
 
         // Create filters for each frequency band
         this.filters = this.frequencies.map((freq, index) => {
-            const type = (this.currentTypes && this.currentTypes[index]) || 'peaking';
+            const type = ((this.currentTypes && this.currentTypes[index]) || 'peaking') as BiquadFilterType;
             const q = this.currentQs && this.currentQs[index] > 0 ? this.currentQs[index] : this._calculateQ(index);
             const gain = this.currentGains[index] || 0;
-            const filter = this.audioContext.createBiquadFilter();
+            const filter = ctx.createBiquadFilter();
             filter.type = type;
             filter.frequency.value = freq;
             filter.Q.value = q;
@@ -429,22 +496,22 @@ class AudioContextManager {
 
         // Create volume node if not exists
         if (!this.volumeNode) {
-            this.volumeNode = this.audioContext.createGain();
+            this.volumeNode = ctx.createGain();
         }
     }
 
     /**
      * Calculate Q factor for each band
      */
-    _calculateQ(_index) {
+    _calculateQ(_index?: number) {
         // Scale Q based on band count for consistent sound
         const baseQ = 2.5;
         const scalingFactor = Math.sqrt(16 / this.bandCount);
         return baseQ * scalingFactor;
     }
 
-    _createSource(audioElement) {
-        return this.audioContext.createMediaElementSource(audioElement);
+    _createSource(audioElement: HTMLMediaElement) {
+        return this.audioContext!.createMediaElementSource(audioElement);
     }
 
     _autoResume() {
@@ -453,10 +520,8 @@ class AudioContextManager {
 
     /**
      * Register a callback to be called when audio graph is reconnected
-     * @param {Function} callback - Function to call when graph changes
-     * @returns {Function} - Unregister function
      */
-    onGraphChange(callback) {
+    onGraphChange(callback: (source: any) => void) {
         this._graphChangeCallbacks.push(callback);
         return () => {
             const index = this._graphChangeCallbacks.indexOf(callback);
@@ -483,7 +548,7 @@ class AudioContextManager {
      * Initialize the audio context and connect to the audio element
      * This should be called when audio starts playing
      */
-    init(audioElement) {
+    init(audioElement: HTMLMediaElement | null) {
         if (this.isInitialized) return;
         if (!audioElement) return;
 
@@ -545,7 +610,11 @@ class AudioContextManager {
 
             // Auto-recover from unexpected suspensions (e.g. background throttling)
             this.audioContext.addEventListener('statechange', () => {
-                if (this.audioContext.state === 'interrupted' || this.audioContext.state === 'suspended') {
+                if (
+                    this.audioContext &&
+                    (this.audioContext.state === ('interrupted' as AudioContextState) ||
+                        this.audioContext.state === 'suspended')
+                ) {
                     console.log(`[AudioContext] State changed to ${this.audioContext.state}, attempting resume`);
                     setTimeout(() => {
                         if (this.audioContext && this.audioContext.state !== 'running' && this._autoResume()) {
@@ -561,7 +630,7 @@ class AudioContextManager {
         }
     }
 
-    changeSource(audioElement) {
+    changeSource(audioElement: HTMLMediaElement) {
         if (!this.audioContext) {
             this.init(audioElement);
             return;
@@ -592,14 +661,14 @@ class AudioContextManager {
         }
     }
 
-    createCrossfadeOutput(audioElement) {
+    createCrossfadeOutput(audioElement: HTMLMediaElement | null) {
         if (!this.audioContext || !audioElement) return null;
 
         try {
             if (!this.sources.has(audioElement)) {
                 this.sources.set(audioElement, this._createSource(audioElement));
             }
-            const source = this.sources.get(audioElement);
+            const source = this.sources.get(audioElement)!;
             const gainNode = this.audioContext.createGain();
             gainNode.gain.value = 0;
             source.connect(gainNode);
@@ -628,42 +697,43 @@ class AudioContextManager {
      * the new chain is wired up first, then the old connections are torn down.
      */
     _connectGraph() {
-        if (!this.isInitialized || !this.source || !this.audioContext) return;
+        const ctx = this.audioContext;
+        if (!this.isInitialized || !this.source || !ctx) return;
 
         if (this.geqFilters.length === 0 && this.isGraphicEQEnabled) {
             this._createGraphicEQ();
         }
 
-        const connectTail = (lastNode) => {
-            if (this.isGraphicEQEnabled && this.geqFilters.length > 0) {
+        const connectTail = (lastNode: AudioNode) => {
+            if (this.isGraphicEQEnabled && this.geqFilters.length > 0 && this.geqPreampNode && this.geqOutputNode) {
                 lastNode.connect(this.geqPreampNode);
                 this.geqPreampNode.connect(this.geqFilters[0]);
                 for (let i = 0; i < this.geqFilters.length - 1; i++) {
                     this.geqFilters[i].connect(this.geqFilters[i + 1]);
                 }
                 this.geqFilters[this.geqFilters.length - 1].connect(this.geqOutputNode);
-                this.geqOutputNode.connect(this.analyser);
+                this.geqOutputNode.connect(this.analyser!);
             } else {
-                lastNode.connect(this.analyser);
+                lastNode.connect(this.analyser!);
             }
-            this.analyser.connect(this.volumeNode);
-            this.volumeNode.connect(this.audioContext.destination);
+            this.analyser!.connect(this.volumeNode!);
+            this.volumeNode!.connect(ctx.destination);
         };
 
         try {
             if (this.isMonoAudioEnabled && this.monoMergerNode && !this.monoGainNodeL) {
                 // True (L+R)/2 downmix: split channels, attenuate each by 0.5,
                 // then sum both into each merger input (dual mono).
-                this.monoSplitterNode = this.audioContext.createChannelSplitter(2);
-                this.monoGainNodeL = this.audioContext.createGain();
+                this.monoSplitterNode = ctx.createChannelSplitter(2);
+                this.monoGainNodeL = ctx.createGain();
                 this.monoGainNodeL.gain.value = 0.5;
-                this.monoGainNodeR = this.audioContext.createGain();
+                this.monoGainNodeR = ctx.createGain();
                 this.monoGainNodeR.gain.value = 0.5;
                 // Keep legacy field pointing at the left gain for any external use.
                 this.monoGainNode = this.monoGainNodeL;
             }
 
-            const safeDisconnect = (node) => {
+            const safeDisconnect = (node: AudioNode | null | undefined) => {
                 try {
                     node?.disconnect();
                 } catch {}
@@ -707,9 +777,15 @@ class AudioContextManager {
             safeDisconnect(this.analyser);
             safeDisconnect(this.volumeNode);
 
-            let lastNode = this.source;
+            let lastNode: AudioNode = this.source;
 
-            if (this.isMonoAudioEnabled && this.monoMergerNode) {
+            if (
+                this.isMonoAudioEnabled &&
+                this.monoMergerNode &&
+                this.monoSplitterNode &&
+                this.monoGainNodeL &&
+                this.monoGainNodeR
+            ) {
                 this.source.connect(this.monoSplitterNode);
                 this.monoSplitterNode.connect(this.monoGainNodeL, 0);
                 this.monoSplitterNode.connect(this.monoGainNodeR, 1);
@@ -735,7 +811,26 @@ class AudioContextManager {
                     lastNode = this.preampNode;
                 }
 
-                if (useMS) {
+                if (
+                    useMS &&
+                    this.msSplitter &&
+                    this.msEncoderMidL &&
+                    this.msEncoderMidR &&
+                    this.msEncoderSideL &&
+                    this.msEncoderSideR &&
+                    this.msMidInput &&
+                    this.msSideInput &&
+                    this.midOutputNode &&
+                    this.sideOutputNode &&
+                    this.msDecoderMidToL &&
+                    this.msDecoderSideToL &&
+                    this.msDecoderMidToR &&
+                    this.msDecoderSideToR &&
+                    this.msLMix &&
+                    this.msRMix &&
+                    this.msMerger &&
+                    this.msOutputNode
+                ) {
                     lastNode.connect(this.msSplitter);
 
                     this.msSplitter.connect(this.msEncoderMidL, 0);
@@ -780,8 +875,8 @@ class AudioContextManager {
                     for (let i = 0; i < this.filters.length - 1; i++) {
                         this.filters[i].connect(this.filters[i + 1]);
                     }
-                    this.filters[this.filters.length - 1].connect(this.outputNode);
-                    connectTail(this.outputNode);
+                    this.filters[this.filters.length - 1].connect(this.outputNode!);
+                    connectTail(this.outputNode!);
                 }
             } else {
                 connectTail(lastNode);
@@ -791,7 +886,7 @@ class AudioContextManager {
         } catch (e) {
             console.warn('[AudioContext] Failed to connect graph:', e);
             try {
-                this.source.connect(this.audioContext.destination);
+                this.source.connect(ctx.destination);
             } catch {}
         }
     }
@@ -854,7 +949,7 @@ class AudioContextManager {
      * Set the volume level (0.0 to 1.0)
      * @param {number} value - Volume level
      */
-    setVolume(value) {
+    setVolume(value: number) {
         this.currentVolume = Math.max(0, Math.min(1, value));
         if (this.volumeNode && this.audioContext) {
             const now = this.audioContext.currentTime;
@@ -866,7 +961,7 @@ class AudioContextManager {
     /**
      * Toggle EQ on/off
      */
-    toggleEQ(enabled) {
+    toggleEQ(enabled: boolean) {
         this.isEQEnabled = enabled;
         equalizerSettings.setEnabled(enabled);
 
@@ -887,7 +982,7 @@ class AudioContextManager {
     /**
      * Toggle mono audio on/off
      */
-    toggleMonoAudio(enabled) {
+    toggleMonoAudio(enabled: boolean) {
         this.isMonoAudioEnabled = enabled;
         monoAudioSettings.setEnabled(enabled);
 
@@ -912,7 +1007,7 @@ class AudioContextManager {
     /**
      * Toggle binaural DSP on/off
      */
-    async toggleBinaural(enabled) {
+    async toggleBinaural(enabled: boolean) {
         this.isBinauralEnabled = enabled;
         binauralDspSettings.setEnabled(enabled);
 
@@ -937,7 +1032,7 @@ class AudioContextManager {
     /**
      * Set crossfeed enabled state
      */
-    async setBinauralCrossfeedEnabled(enabled) {
+    async setBinauralCrossfeedEnabled(enabled: boolean) {
         binauralDspSettings.setCrossfeedEnabled(enabled);
         if (this.binauralDsp) {
             await this.binauralDsp.setCrossfeedEnabled(enabled);
@@ -949,7 +1044,7 @@ class AudioContextManager {
      * Set crossfeed level
      * @param {'low'|'medium'|'high'} level
      */
-    setBinauralCrossfeedLevel(level) {
+    setBinauralCrossfeedLevel(level: 'low' | 'medium' | 'high') {
         binauralDspSettings.setCrossfeedLevel(level);
         if (this.binauralDsp) {
             this.binauralDsp.setCrossfeedLevel(level);
@@ -958,9 +1053,8 @@ class AudioContextManager {
 
     /**
      * Set HRTF preset
-     * @param {'intimate'|'studio'|'wide'} preset
      */
-    async setBinauralHrtfPreset(preset) {
+    async setBinauralHrtfPreset(preset: 'intimate' | 'studio' | 'wide') {
         binauralDspSettings.setHrtfPreset(preset);
         if (this.binauralDsp) {
             await this.binauralDsp.setHrtfPreset(preset);
@@ -970,7 +1064,7 @@ class AudioContextManager {
     /**
      * Set stereo widening enabled state
      */
-    async setBinauralWideningEnabled(enabled) {
+    async setBinauralWideningEnabled(enabled: boolean) {
         binauralDspSettings.setWideningEnabled(enabled);
         if (this.binauralDsp) {
             await this.binauralDsp.setWideningEnabled(enabled);
@@ -982,7 +1076,7 @@ class AudioContextManager {
      * Set stereo widening amount
      * @param {number} amount - 0.0 to 2.0 (1.0 = neutral)
      */
-    setBinauralWidening(amount) {
+    setBinauralWidening(amount: number) {
         binauralDspSettings.setWideningAmount(amount);
         if (this.binauralDsp) {
             this.binauralDsp.setWideningAmount(amount);
@@ -993,7 +1087,7 @@ class AudioContextManager {
      * Notify binaural DSP of channel count change (for multichannel detection)
      * @param {number} channelCount
      */
-    async notifyBinauralChannelCount(channelCount) {
+    async notifyBinauralChannelCount(channelCount: number) {
         if (this.binauralDsp && this.isBinauralEnabled) {
             await this.binauralDsp.detectAndConfigure(channelCount);
             if (this.isInitialized) this._connectGraph();
@@ -1035,7 +1129,11 @@ class AudioContextManager {
     /**
      * Calculate biquad filter magnitude response in dB at a given frequency
      */
-    _biquadResponseDb(f, band, sr) {
+    _biquadResponseDb(
+        f: number,
+        band: { enabled?: boolean; type?: string; freq: number; q: number; gain: number },
+        sr: number
+    ) {
         if (!band.enabled || !band.type) return 0;
         const w = (2 * Math.PI * band.freq) / sr;
         const p = (2 * Math.PI * f) / sr;
@@ -1086,7 +1184,7 @@ class AudioContextManager {
     /**
      * Clamp gain to valid range
      */
-    _clampGain(gainDb) {
+    _clampGain(gainDb: number) {
         const range = this.getRange();
         return Math.max(range.min, Math.min(range.max, gainDb));
     }
@@ -1094,7 +1192,7 @@ class AudioContextManager {
     /**
      * Set gain for a specific band
      */
-    setBandGain(bandIndex, gainDb) {
+    setBandGain(bandIndex: number, gainDb: number) {
         if (bandIndex < 0 || bandIndex >= this.bandCount) return;
 
         const clampedGain = this._clampGain(gainDb);
@@ -1111,7 +1209,7 @@ class AudioContextManager {
     /**
      * Set all band gains at once
      */
-    setAllGains(gains) {
+    setAllGains(gains: number[]) {
         if (!Array.isArray(gains)) return;
 
         // Ensure gains array matches current band count
@@ -1137,7 +1235,7 @@ class AudioContextManager {
     /**
      * Apply a preset
      */
-    applyPreset(presetKey) {
+    applyPreset(presetKey: string) {
         const presets = getPresetsForBandCount(this.bandCount);
         const preset = presets[presetKey];
         if (!preset) return;
@@ -1191,8 +1289,8 @@ class AudioContextManager {
      * Set preamp value in dB
      * @param {number} db - Preamp value in dB (-20 to +20)
      */
-    setPreamp(db) {
-        const clampedDb = Math.max(-20, Math.min(20, parseFloat(db) || 0));
+    setPreamp(db: number | string) {
+        const clampedDb = Math.max(-20, Math.min(20, parseFloat(String(db)) || 0));
         this.preamp = clampedDb;
         equalizerSettings.setPreamp(clampedDb);
 
@@ -1218,7 +1316,18 @@ class AudioContextManager {
      * @param {Array<{id: number, type: string, freq: number, gain: number, q: number, enabled: boolean}>} bands
      * @returns {string} Exported text representation of the applied EQ
      */
-    applyAutoEQBands(bands, skipPreamp = false) {
+    applyAutoEQBands(
+        bands: Array<{
+            id?: number;
+            type?: string;
+            freq: number;
+            gain: number;
+            q: number;
+            enabled?: boolean;
+            channel?: string;
+        }>,
+        skipPreamp = false
+    ) {
         if (!bands || bands.length === 0) return '';
 
         const enabledBands = bands.filter((b) => b.enabled);
@@ -1375,7 +1484,7 @@ class AudioContextManager {
      * @param {string} text - Text format settings
      * @returns {boolean} True if import was successful
      */
-    importEQFromText(text) {
+    importEQFromText(text: string) {
         try {
             const lines = text
                 .split('\n')
@@ -1424,7 +1533,7 @@ class AudioContextManager {
 
             // Apply per-band frequencies, types, Qs, and gains from import
             const sliced = filters.slice(0, this.bandCount);
-            const typeMap = {
+            const typeMap: Record<string, string> = {
                 PK: 'peaking',
                 LS: 'lowshelf',
                 LSC: 'lowshelf',
@@ -1489,17 +1598,18 @@ class AudioContextManager {
     // ========================================
 
     _createGraphicEQ() {
-        if (!this.audioContext) return;
-        this.geqPreampNode = this.audioContext.createGain();
+        const ctx = this.audioContext;
+        if (!ctx) return;
+        this.geqPreampNode = ctx.createGain();
         const gainValue = Math.pow(10, (this.geqPreamp || 0) / 20);
         this.geqPreampNode.gain.value = gainValue;
 
-        this.geqOutputNode = this.audioContext.createGain();
+        this.geqOutputNode = ctx.createGain();
         this.geqOutputNode.gain.value = 1;
 
         const geqQ = 2.5 * Math.sqrt(16 / this.geqBandCount);
         this.geqFilters = this.geqFrequencies.map((freq, i) => {
-            const filter = this.audioContext.createBiquadFilter();
+            const filter = ctx.createBiquadFilter();
             filter.type = 'peaking';
             filter.frequency.value = freq;
             filter.Q.value = geqQ;
@@ -1535,7 +1645,7 @@ class AudioContextManager {
         }
     }
 
-    toggleGraphicEQ(enabled) {
+    toggleGraphicEQ(enabled: boolean) {
         this.isGraphicEQEnabled = enabled;
         equalizerSettings.setGraphicEqEnabled(enabled);
         if (this.isInitialized) {
@@ -1543,7 +1653,7 @@ class AudioContextManager {
         }
     }
 
-    setGraphicEqBandGain(bandIndex, gainDb) {
+    setGraphicEqBandGain(bandIndex: number, gainDb: number) {
         if (bandIndex < 0 || bandIndex >= this.geqBandCount) return;
         this.geqGains[bandIndex] = Math.max(-30, Math.min(30, gainDb));
         if (this.geqFilters[bandIndex] && this.audioContext) {
@@ -1553,7 +1663,7 @@ class AudioContextManager {
         equalizerSettings.setGraphicEqGains([...this.geqGains]);
     }
 
-    setGraphicEqAllGains(gains) {
+    setGraphicEqAllGains(gains: number[]) {
         if (!Array.isArray(gains)) return;
         const now = this.audioContext?.currentTime || 0;
         gains.forEach((g, i) => {
@@ -1566,8 +1676,8 @@ class AudioContextManager {
         equalizerSettings.setGraphicEqGains([...this.geqGains]);
     }
 
-    setGraphicEqBandCount(count) {
-        const newCount = Math.max(3, Math.min(32, parseInt(count, 10) || 16));
+    setGraphicEqBandCount(count: number | string) {
+        const newCount = Math.max(3, Math.min(32, parseInt(String(count), 10) || 16));
         if (newCount === this.geqBandCount) return;
 
         const oldGains = this.geqGains;
@@ -1585,9 +1695,9 @@ class AudioContextManager {
         }
     }
 
-    setGraphicEqFreqRange(minFreq, maxFreq) {
-        const newMin = Math.max(10, Math.min(96000, parseInt(minFreq, 10) || 25));
-        const newMax = Math.max(10, Math.min(96000, parseInt(maxFreq, 10) || 20000));
+    setGraphicEqFreqRange(minFreq: number | string, maxFreq: number | string) {
+        const newMin = Math.max(10, Math.min(96000, parseInt(String(minFreq), 10) || 25));
+        const newMax = Math.max(10, Math.min(96000, parseInt(String(maxFreq), 10) || 20000));
         if (newMin >= newMax) return;
         if (newMin === this.geqFreqRange.min && newMax === this.geqFreqRange.max) return;
 
@@ -1611,8 +1721,8 @@ class AudioContextManager {
         return this.geqBandCount;
     }
 
-    setGraphicEqPreamp(db) {
-        this.geqPreamp = Math.max(-20, Math.min(20, parseFloat(db) || 0));
+    setGraphicEqPreamp(db: number | string) {
+        this.geqPreamp = Math.max(-20, Math.min(20, parseFloat(String(db)) || 0));
         if (this.geqPreampNode && this.audioContext) {
             const gainValue = Math.pow(10, this.geqPreamp / 20);
             const now = this.audioContext.currentTime;

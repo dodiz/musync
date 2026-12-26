@@ -108,7 +108,11 @@ export class MusicDatabase {
         });
     }
 
-    async _tx<T = any>(storeName: string, mode: IDBTransactionMode, fn: (store: IDBObjectStore) => IDBRequest<T> | void): Promise<T> {
+    async _tx<T = any>(
+        storeName: string,
+        mode: IDBTransactionMode,
+        fn: (store: IDBObjectStore) => IDBRequest<T> | void
+    ): Promise<T> {
         const db = await this.open();
         return new Promise((resolve, reject) => {
             const tx = db.transaction([storeName], mode);

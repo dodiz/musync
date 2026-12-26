@@ -14,10 +14,56 @@ const CROSSFEED_PRESETS = {
 };
 
 export class BinauralDSP {
-    /**
-     * @param {AudioContext} audioContext
-     */
-    constructor(audioContext) {
+    ctx: AudioContext;
+    enabled: boolean;
+    mode: string;
+    channelCount: number;
+    crossfeedEnabled: boolean;
+    crossfeedLevel: 'low' | 'medium' | 'high';
+    hrtfPreset: 'intimate' | 'studio' | 'wide';
+    wideningEnabled: boolean;
+    wideningAmount: number;
+    inputNode: any;
+    outputNode: any;
+    bypassNode: any;
+    _cfSplitter: any;
+    _cfMerger: any;
+    _cfDirectL: any;
+    _cfDirectR: any;
+    _cfCrossLR: any;
+    _cfCrossRL: any;
+    _cfFilterLR: any;
+    _cfFilterRL: any;
+    _cfDelayLR: any;
+    _cfDelayRL: any;
+    _cfOutputNode: any;
+    _mcSplitter: any;
+    _mcMerger: any;
+    _mcConvolversL: any[];
+    _mcConvolversR: any[];
+    _mcLfeGain: any;
+    _mcOutputNode: any;
+    _hrtfBuffers: any;
+    _wSplitter: any;
+    _wMerger: any;
+    _wMidL: any;
+    _wMidR: any;
+    _wSideL: any;
+    _wSideR: any;
+    _wMidGain: any;
+    _wSideGain: any;
+    _wMidMix: any;
+    _wSideMix: any;
+    _wDecoderMidToL: any;
+    _wDecoderSideToL: any;
+    _wDecoderMidToR: any;
+    _wDecoderSideToR: any;
+    _wLMix: any;
+    _wRMix: any;
+    _wOutputMerger: any;
+    _wOutputNode: any;
+
+    constructor(audioContext: AudioContext) {
         this.ctx = audioContext;
         this.enabled = false;
         this.mode = 'stereo'; // 'stereo' | 'multichannel'
@@ -199,7 +245,7 @@ export class BinauralDSP {
     /**
      * Connect the stereo widener from a source node.
      */
-    _connectWidener(sourceNode) {
+    _connectWidener(sourceNode: AudioNode) {
         sourceNode.connect(this._wSplitter);
 
         // Encode L/R → M/S
@@ -238,7 +284,7 @@ export class BinauralDSP {
      * Disconnect all internal nodes safely.
      */
     _disconnectAll() {
-        const sd = (node) => {
+        const sd = (node: AudioNode | null | undefined) => {
             try {
                 node?.disconnect();
             } catch {
@@ -296,7 +342,8 @@ export class BinauralDSP {
     // ==========================================
 
     _createCrossfeedNodes() {
-        const preset = CROSSFEED_PRESETS[this.crossfeedLevel] || CROSSFEED_PRESETS.medium;
+        const preset =
+            CROSSFEED_PRESETS[this.crossfeedLevel as keyof typeof CROSSFEED_PRESETS] || CROSSFEED_PRESETS.medium;
         const crossGain = Math.pow(10, preset.crossGainDb / 20);
         const directGain = 1.0 - crossGain * 0.5; // Slightly reduce direct to compensate
 
@@ -438,7 +485,7 @@ export class BinauralDSP {
     }
 
     _destroyMultichannelNodes() {
-        const sd = (n) => {
+        const sd = (n: AudioNode | null | undefined) => {
             try {
                 n?.disconnect();
             } catch {
@@ -587,7 +634,7 @@ export class BinauralDSP {
     /**
      * Enable/disable the entire binaural DSP block.
      */
-    async setEnabled(enabled) {
+    async setEnabled(enabled: boolean) {
         this.enabled = enabled;
         if (enabled) {
             await this._ensureNodesCreated();
@@ -600,7 +647,7 @@ export class BinauralDSP {
      * Call this when source changes or track starts playing.
      * @param {number} channelCount - Number of channels in the source
      */
-    async detectAndConfigure(channelCount) {
+    async detectAndConfigure(channelCount: number) {
         const prevMode = this.mode;
         const prevChannels = this.channelCount;
         this.channelCount = channelCount;
@@ -627,8 +674,8 @@ export class BinauralDSP {
      * Set crossfeed level.
      * @param {'low'|'medium'|'high'} level
      */
-    setCrossfeedLevel(level) {
-        if (!CROSSFEED_PRESETS[level]) return;
+    setCrossfeedLevel(level: 'low' | 'medium' | 'high') {
+        if (!(level in CROSSFEED_PRESETS)) return;
         this.crossfeedLevel = level;
 
         // Update existing crossfeed nodes if they exist
@@ -652,7 +699,7 @@ export class BinauralDSP {
     /**
      * Enable/disable crossfeed sub-feature.
      */
-    async setCrossfeedEnabled(enabled) {
+    async setCrossfeedEnabled(enabled: boolean) {
         this.crossfeedEnabled = enabled;
         if (this.enabled) {
             await this._ensureNodesCreated();
@@ -664,8 +711,8 @@ export class BinauralDSP {
      * Set HRTF preset (changes virtual speaker angles).
      * @param {'intimate'|'studio'|'wide'} preset
      */
-    async setHrtfPreset(preset) {
-        if (!HRTF_PRESETS[preset]) return;
+    async setHrtfPreset(preset: 'intimate' | 'studio' | 'wide') {
+        if (!(preset in HRTF_PRESETS)) return;
         this.hrtfPreset = preset;
 
         if (this.enabled && this.mode === 'multichannel') {
@@ -680,7 +727,7 @@ export class BinauralDSP {
      * Set stereo widening amount.
      * @param {number} amount - 0.0 (mono) to 2.0 (extra wide), 1.0 = neutral
      */
-    setWideningAmount(amount) {
+    setWideningAmount(amount: number) {
         this.wideningAmount = Math.max(0, Math.min(2, amount));
 
         if (this._wMidGain && this._wSideGain) {
@@ -693,7 +740,7 @@ export class BinauralDSP {
     /**
      * Enable/disable stereo widening sub-feature.
      */
-    async setWideningEnabled(enabled) {
+    async setWideningEnabled(enabled: boolean) {
         this.wideningEnabled = enabled;
         if (this.enabled) {
             await this._ensureNodesCreated();
