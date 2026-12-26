@@ -24,7 +24,10 @@ export function parseLRC(text) {
                 const min = parseInt(m[1], 10) || 0;
                 const sec = parseInt(m[2], 10) || 0;
                 const fracRaw = m[3] || '0';
-                const ms = fracRaw.length === 3 ? parseInt(fracRaw, 10) : parseInt(fracRaw, 10) * Math.pow(10, 3 - fracRaw.length);
+                const ms =
+                    fracRaw.length === 3
+                        ? parseInt(fracRaw, 10)
+                        : parseInt(fracRaw, 10) * Math.pow(10, 3 - fracRaw.length);
                 lines.push({ time: min * 60 + sec + ms / 1000, text: content || '♪' });
             }
         } else {

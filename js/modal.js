@@ -78,7 +78,7 @@ function onClosed(entry) {
 }
 
 function sync() {
-    for (const entry of [...stack]) if (!isOpen(entry.el)) onClosed(entry);
+    for (const entry of stack.slice()) if (!isOpen(entry.el)) onClosed(entry);
     document.querySelectorAll('.modal.active').forEach((el) => {
         if (isOpen(el)) onOpened(el);
     });

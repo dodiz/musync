@@ -54,12 +54,12 @@ function writeNum(key, value) {
 
 export const themeManager = {
     STORAGE_KEY: 'player-theme',
-    CUSTOM_CSS_KEY: 'custom_theme_css',
-    THEMES: ['system', 'dark', 'light', 'oled', 'midnight', 'rose', 'ocean', 'forest', 'custom'],
+    THEMES: ['system', 'dark', 'light', 'oled', 'midnight', 'rose', 'ocean', 'forest'],
 
     getTheme() {
         try {
-            return localStorage.getItem(this.STORAGE_KEY) || 'dark';
+            const val = localStorage.getItem(this.STORAGE_KEY) || 'dark';
+            return this.THEMES.includes(val) ? val : 'dark';
         } catch {
             return 'dark';
         }
@@ -83,37 +83,16 @@ export const themeManager = {
 
     applyTheme(theme = this.getTheme()) {
         const resolved = this.resolveTheme(theme);
-        const map = { dark: 'dark', light: 'white', oled: 'oled', midnight: 'ocean', rose: 'rose', ocean: 'ocean', forest: 'forest', custom: 'custom' };
-        document.documentElement.setAttribute('data-theme', map[resolved] || resolved);
-        const existing = document.getElementById('custom-theme-style');
-        if (theme === 'custom') {
-            const css = this.getCustomCss();
-            if (css) {
-                const el = existing || document.createElement('style');
-                el.id = 'custom-theme-style';
-                el.textContent = css;
-                if (!existing) document.head.appendChild(el);
-            }
-        } else if (existing) {
-            existing.remove();
-        }
-    },
-
-    getCustomCss() {
-        try {
-            return localStorage.getItem(this.CUSTOM_CSS_KEY) || '';
-        } catch {
-            return '';
-        }
-    },
-
-    setCustomCss(css) {
-        try {
-            localStorage.setItem(this.CUSTOM_CSS_KEY, css || '');
-        } catch {
-            // ignore
-        }
-        if (this.getTheme() === 'custom') this.applyTheme('custom');
+        const map = {
+            dark: 'dark',
+            light: 'white',
+            oled: 'oled',
+            midnight: 'ocean',
+            rose: 'rose',
+            ocean: 'ocean',
+            forest: 'forest',
+        };
+        document.documentElement.setAttribute('data-theme', map[resolved] || 'dark');
     },
 };
 
@@ -289,7 +268,7 @@ export const equalizerSettings = {
         const stored = readJSON('eq-gains', null);
         if (Array.isArray(stored) && stored.length === count) return stored.map((v) => Number(v) || 0);
         if (Array.isArray(stored) && stored.length > 0) return this.interpolateGains(stored, count);
-        return new Array(count).fill(0);
+        return Array.from({ length: count }, () => 0);
     },
     setGains: (gains) => writeJSON('eq-gains', gains),
 
@@ -301,19 +280,23 @@ export const equalizerSettings = {
 
     getBandTypes(count = this.getBandCount()) {
         const stored = readJSON('eq-band-types', null);
-        return Array.isArray(stored) && stored.length === count ? stored : new Array(count).fill('peaking');
+        return Array.isArray(stored) && stored.length === count
+            ? stored
+            : Array.from({ length: count }, () => 'peaking');
     },
     setBandTypes: (types) => writeJSON('eq-band-types', types),
 
     getBandQs(count = this.getBandCount()) {
         const stored = readJSON('eq-band-qs', null);
-        return Array.isArray(stored) && stored.length === count ? stored : new Array(count).fill(1.4);
+        return Array.isArray(stored) && stored.length === count ? stored : Array.from({ length: count }, () => 1.4);
     },
     setBandQs: (qs) => writeJSON('eq-band-qs', qs),
 
     getBandChannels(count = this.getBandCount()) {
         const stored = readJSON('eq-band-channels', null);
-        return Array.isArray(stored) && stored.length === count ? stored : new Array(count).fill('stereo');
+        return Array.isArray(stored) && stored.length === count
+            ? stored
+            : Array.from({ length: count }, () => 'stereo');
     },
     setBandChannels: (channels) => writeJSON('eq-band-channels', channels),
 
@@ -323,21 +306,22 @@ export const equalizerSettings = {
     getGraphicEqBandCount: () => Math.max(3, Math.min(32, Math.round(readNum('geq-band-count', 10)))),
     setGraphicEqBandCount: (n) => writeNum('geq-band-count', Math.max(3, Math.min(32, Math.round(Number(n) || 10)))),
     getGraphicEqFreqRange: () => readJSON('geq-freq-range', { min: 31, max: 16000 }),
-    setGraphicEqFreqRange: (min, max) => writeJSON('geq-freq-range', { min: Number(min) || 31, max: Number(max) || 16000 }),
+    setGraphicEqFreqRange: (min, max) =>
+        writeJSON('geq-freq-range', { min: Number(min) || 31, max: Number(max) || 16000 }),
     getGraphicEqPreamp: () => readNum('geq-preamp', 0),
     setGraphicEqPreamp: (db) => writeNum('geq-preamp', Math.max(-20, Math.min(20, Number(db) || 0))),
     getGraphicEqGains(count = this.getGraphicEqBandCount()) {
         const stored = readJSON('geq-gains', null);
         if (Array.isArray(stored) && stored.length === count) return stored.map((v) => Number(v) || 0);
         if (Array.isArray(stored) && stored.length > 0) return this.interpolateGains(stored, count);
-        return new Array(count).fill(0);
+        return Array.from({ length: count }, () => 0);
     },
     setGraphicEqGains: (gains) => writeJSON('geq-gains', gains),
 
     interpolateGains(oldGains, newCount) {
-        if (!Array.isArray(oldGains) || oldGains.length === 0) return new Array(newCount).fill(0);
+        if (!Array.isArray(oldGains) || oldGains.length === 0) return Array.from({ length: newCount }, () => 0);
         if (oldGains.length === newCount) return [...oldGains];
-        if (oldGains.length === 1) return new Array(newCount).fill(oldGains[0]);
+        if (oldGains.length === 1) return Array.from({ length: newCount }, () => oldGains[0]);
         const result = [];
         for (let i = 0; i < newCount; i++) {
             const pos = (i / Math.max(1, newCount - 1)) * (oldGains.length - 1);

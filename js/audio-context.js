@@ -143,8 +143,8 @@ class AudioContextManager {
         this.bandCount = equalizerSettings.getBandCount();
         this.freqRange = equalizerSettings.getFreqRange();
         this.frequencies = generateFrequencies(this.bandCount, this.freqRange.min, this.freqRange.max);
-        this.currentGains = new Array(this.bandCount).fill(0);
-        this.currentChannels = new Array(this.bandCount).fill('stereo');
+        this.currentGains = Array.from({ length: this.bandCount }, () => 0);
+        this.currentChannels = Array.from({ length: this.bandCount }, () => 'stereo');
 
         // Binaural DSP state
         this.binauralDsp = null;
@@ -504,27 +504,22 @@ class AudioContextManager {
                 this.audioContext = new AudioContext();
             }
 
-            if (true) {
-                if (!this.sources.has(audioElement)) {
-                    this.sources.set(audioElement, this._createSource(audioElement));
-                }
-                this.source = this.sources.get(audioElement);
-
-                try {
-                    this.audioContext.destination.channelCount = Math.min(
-                        this.audioContext.destination.maxChannelCount,
-                        8
-                    );
-                    this.audioContext.destination.channelCountMode = 'explicit';
-                    // 'speakers' up-mixes mono sources to both ears; stereo and 5.1 map 1:1.
-                    this.audioContext.destination.channelInterpretation = 'speakers';
-                } catch {
-                    // Some browsers may not support changing destination channel count
-                }
-
-                this.binauralDsp = new BinauralDSP(this.audioContext);
-                void this._loadBinauralSettings();
+            if (!this.sources.has(audioElement)) {
+                this.sources.set(audioElement, this._createSource(audioElement));
             }
+            this.source = this.sources.get(audioElement);
+
+            try {
+                this.audioContext.destination.channelCount = Math.min(this.audioContext.destination.maxChannelCount, 8);
+                this.audioContext.destination.channelCountMode = 'explicit';
+                // 'speakers' up-mixes mono sources to both ears; stereo and 5.1 map 1:1.
+                this.audioContext.destination.channelInterpretation = 'speakers';
+            } catch {
+                // Some browsers may not support changing destination channel count
+            }
+
+            this.binauralDsp = new BinauralDSP(this.audioContext);
+            void this._loadBinauralSettings();
 
             this.analyser = this.audioContext.createAnalyser();
             this.analyser.fftSize = 1024;
@@ -573,31 +568,27 @@ class AudioContextManager {
         }
         if (this.audio === audioElement) return;
 
-        if (true) {
-            try {
-                if (this.source) {
-                    try {
-                        this.source.disconnect();
-                    } catch {
-                        // node may already be disconnected
-                    }
+        try {
+            if (this.source) {
+                try {
+                    this.source.disconnect();
+                } catch {
+                    // node may already be disconnected
                 }
-
-                this.audio = audioElement;
-
-                if (!this.sources.has(audioElement)) {
-                    this.sources.set(audioElement, this._createSource(audioElement));
-                }
-                this.source = this.sources.get(audioElement);
-
-                if (this.isInitialized) {
-                    this._connectGraph();
-                }
-            } catch (e) {
-                console.warn('changeSource failed:', e);
             }
-        } else {
+
             this.audio = audioElement;
+
+            if (!this.sources.has(audioElement)) {
+                this.sources.set(audioElement, this._createSource(audioElement));
+            }
+            this.source = this.sources.get(audioElement);
+
+            if (this.isInitialized) {
+                this._connectGraph();
+            }
+        } catch (e) {
+            console.warn('changeSource failed:', e);
         }
     }
 
@@ -1159,7 +1150,7 @@ class AudioContextManager {
      * Reset all bands to flat
      */
     reset() {
-        this.setAllGains(new Array(this.bandCount).fill(0));
+        this.setAllGains(Array.from({ length: this.bandCount }, () => 0));
         equalizerSettings.setPreset('flat');
     }
 
@@ -1467,7 +1458,7 @@ class AudioContextManager {
             this.currentGains = gains;
 
             // Reset M/S channel assignments - imported config has no channel info
-            this.currentChannels = new Array(this.bandCount).fill('stereo');
+            this.currentChannels = Array.from({ length: this.bandCount }, () => 'stereo');
             this.msEnabled = false;
 
             // Rebuild EQ chain to apply new frequencies, types, and Qs

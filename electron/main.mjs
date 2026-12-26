@@ -354,7 +354,7 @@ function stopWatchingFolder(dirPath) {
 }
 
 function stopAllWatchers() {
-    for (const dir of [...watchers.keys()]) {
+    for (const dir of watchers.keys()) {
         stopWatchingFolder(dir);
     }
 }
@@ -452,7 +452,13 @@ function installOfflineGuard() {
         ) {
             return callback({ cancel: false });
         }
-        if (DEV_URL && (url.startsWith('http://localhost:5173') || url.startsWith('ws://localhost:5173') || url.startsWith('http://127.0.0.1:5173') || url.startsWith('ws://127.0.0.1:5173'))) {
+        if (
+            DEV_URL &&
+            (url.startsWith('http://localhost:5173') ||
+                url.startsWith('ws://localhost:5173') ||
+                url.startsWith('http://127.0.0.1:5173') ||
+                url.startsWith('ws://127.0.0.1:5173'))
+        ) {
             return callback({ cancel: false });
         }
         return callback({ cancel: true });

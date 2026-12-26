@@ -1,16 +1,6 @@
 // js/player.js - 100% offline local-file audio player
-import {
-    REPEAT_MODE,
-    getTrackArtists,
-    getTrackTitle,
-    getAlbumCover,
-} from './utils.js';
-import {
-    playbackSettings,
-    replayGainSettings,
-    exponentialVolumeSettings,
-    crossfadeSettings,
-} from './storage.js';
+import { REPEAT_MODE, getTrackArtists, getTrackTitle, getAlbumCover } from './utils.js';
+import { playbackSettings, replayGainSettings, exponentialVolumeSettings, crossfadeSettings } from './storage.js';
 import { audioContextManager } from './audio-context.js';
 import { getReplayGainScale } from './replay-gain.js';
 import { db } from './db.js';
@@ -228,10 +218,7 @@ export class Player {
 
         const liveTrack = localLibrary.getTrackById(track.id) || track;
         if (!liveTrack.mediaUrl) {
-            showNotification(
-                `"${getTrackTitle(liveTrack)}" is unavailable — rescan its folder in Folders.`,
-                'error'
-            );
+            showNotification(`"${getTrackTitle(liveTrack)}" is unavailable — rescan its folder in Folders.`, 'error');
             return;
         }
 
@@ -364,7 +351,12 @@ export class Player {
                 this.currentIndex = current ? 0 : -1;
             } else {
                 this.queue = [...this.originalQueue];
-                this.currentIndex = current ? Math.max(0, this.queue.findIndex((t) => t.id === current.id)) : -1;
+                this.currentIndex = current
+                    ? Math.max(
+                          0,
+                          this.queue.findIndex((t) => t.id === current.id)
+                      )
+                    : -1;
             }
         }
         this._emit('shuffle', { shuffle: this.shuffle });
@@ -383,13 +375,16 @@ export class Player {
         this.clearSleepTimer();
         if (!minutes || minutes <= 0) return;
         this._sleepEndsAt = Date.now() + minutes * 60 * 1000;
-        this._sleepTimer = setTimeout(() => {
-            this.audio.pause();
-            this._sleepTimer = null;
-            this._sleepEndsAt = null;
-            showNotification('Sleep timer paused playback');
-            this._emit('sleep-timer', { endsAt: null });
-        }, minutes * 60 * 1000);
+        this._sleepTimer = setTimeout(
+            () => {
+                this.audio.pause();
+                this._sleepTimer = null;
+                this._sleepEndsAt = null;
+                showNotification('Sleep timer paused playback');
+                this._emit('sleep-timer', { endsAt: null });
+            },
+            minutes * 60 * 1000
+        );
         showNotification(`Sleep timer set for ${minutes} min`);
         this._emit('sleep-timer', { endsAt: this._sleepEndsAt });
     }

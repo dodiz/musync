@@ -1,8 +1,9 @@
 {
     "name": "musync",
-    "type": "module",
     "version": "1.0.0",
     "description": "Offline local folder desktop music player",
+    "license": "Apache-2.0",
+    "type": "module",
     "main": "electron/main.mjs",
     "scripts": {
         "dev": "bun run electron:dev",
@@ -14,11 +15,42 @@
         "test": "vitest run --config=vite.config.ts",
         "test:headless": "HEADLESS=true vitest run --config=vite.config.ts",
         "test:watch": "vitest --config=vite.config.ts",
-        "lint:js": "eslint .",
+        "lint:js": "oxlint",
         "lint:css": "stylelint \"**/*.css\"",
         "lint:html": "htmlhint \"**/*.html\" --ignore=\"dist/**,release/**,node_modules/**\"",
         "lint": "bun run lint:js && bun run lint:css && bun run lint:html",
-        "format": "prettier --write ."
+        "fmt": "oxfmt",
+        "fmt:check": "oxfmt --check",
+        "check": "bun run fmt:check && bun run lint"
+    },
+    "dependencies": {
+        "@dantheman827/taglib-ts": "^0.1.5",
+        "@fontsource-variable/inter": "^6.0.0",
+        "@kawarp/core": "^1.1.1",
+        "@types/wicg-file-system-access": "^2023.10.7",
+        "butterchurn": "^2.6.7",
+        "butterchurn-presets": "^2.4.7",
+        "events": "^3.3.0",
+        "fuse.js": "^7.1.0",
+        "lucide-static": "^0.577.0",
+        "svgo": "^4.0.1",
+        "uuid": "^13.0.0",
+        "vitest": "^4.1.2"
+    },
+    "devDependencies": {
+        "@types/node": "^25.3.5",
+        "@vitest/browser-playwright": "^4.1.2",
+        "electron": "^45.8.2",
+        "electron-builder": "^26.18.0",
+        "globals": "^17.4.0",
+        "htmlhint": "^1.9.2",
+        "oxfmt": "^0.84.0",
+        "oxlint": "^1.99.0",
+        "playwright": "^1.58.2",
+        "stylelint": "^17.6.0",
+        "stylelint-config-standard": "^39.0.1",
+        "typescript": "^5.9.3",
+        "vite": "^7.3.1"
     },
     "build": {
         "appId": "com.musync.app",
@@ -32,50 +64,24 @@
             "package.json"
         ],
         "linux": {
-            "target": ["AppImage"],
+            "target": [
+                "AppImage"
+            ],
             "category": "Audio",
             "icon": "electron/icon.png"
         },
         "win": {
-            "target": ["nsis"],
+            "target": [
+                "nsis"
+            ],
             "icon": "electron/icon.png"
         },
         "mac": {
-            "target": ["dmg"],
+            "target": [
+                "dmg"
+            ],
             "category": "public.app-category.music",
             "icon": "electron/icon.png"
         }
-    },
-    "license": "Apache-2.0",
-    "devDependencies": {
-        "@types/node": "^25.3.5",
-        "@vitest/browser-playwright": "^4.1.2",
-        "electron": "^45.8.2",
-        "electron-builder": "^26.18.0",
-        "eslint": "^9.39.3",
-        "eslint-config-prettier": "^10.1.8",
-        "globals": "^17.4.0",
-        "htmlhint": "^1.9.2",
-        "playwright": "^1.58.2",
-        "prettier": "^3.8.1",
-        "stylelint": "^17.6.0",
-        "stylelint-config-standard": "^39.0.1",
-        "typescript": "^5.9.3",
-        "vite": "^7.3.1"
-    },
-    "dependencies": {
-        "@dantheman827/taglib-ts": "^0.1.5",
-        "@fontsource-variable/inter": "^6.0.0",
-        "@kawarp/core": "^1.1.1",
-        "@types/wicg-file-system-access": "^2023.10.7",
-        "butterchurn": "^2.6.7",
-        "butterchurn-presets": "^2.4.7",
-        "events": "^3.3.0",
-        "fuse.js": "^7.1.0",
-        "lucide-static": "^0.577.0",
-        "svgo": "^4.0.1",
-        "typescript-eslint": "^8.57.2",
-        "uuid": "^13.0.0",
-        "vitest": "^4.1.2"
     }
 }

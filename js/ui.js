@@ -20,7 +20,6 @@ import {
     replayGainSettings,
     monoAudioSettings,
     exponentialVolumeSettings,
-    crossfadeSettings,
     equalizerSettings,
     binauralDspSettings,
     visualizerSettings,
@@ -51,7 +50,6 @@ import {
     SVG_REFRESH,
     SVG_REPEAT,
     SVG_REPEAT_ONE,
-    SVG_SHUFFLE,
     SVG_TRASH,
     SVG_VOLUME,
     SVG_VOLUME_1,
@@ -376,7 +374,9 @@ export class UIRenderer {
     async promptAddFolder() {
         const added = await localLibrary.addFolders();
         if (added.length > 0) {
-            showNotification(`Added ${added.length} folder${added.length === 1 ? '' : 's'} (${localLibrary.tracks.length} tracks)`);
+            showNotification(
+                `Added ${added.length} folder${added.length === 1 ? '' : 's'} (${localLibrary.tracks.length} tracks)`
+            );
             navigate('/folders');
         }
     }
@@ -737,14 +737,35 @@ export class UIRenderer {
         if (!menu || !track) return;
         const liked = this.likedIds.has(track.id);
         const items = [
-            { label: 'Play now', action: () => { this.player.setQueue([track], 0); this.player.playCurrent(); } },
-            { label: 'Play next', action: () => { this.player.enqueue(track, true); showNotification('Added to play next'); } },
-            { label: 'Add to queue', action: () => { this.player.enqueue(track, false); showNotification('Added to queue'); } },
+            {
+                label: 'Play now',
+                action: () => {
+                    this.player.setQueue([track], 0);
+                    this.player.playCurrent();
+                },
+            },
+            {
+                label: 'Play next',
+                action: () => {
+                    this.player.enqueue(track, true);
+                    showNotification('Added to play next');
+                },
+            },
+            {
+                label: 'Add to queue',
+                action: () => {
+                    this.player.enqueue(track, false);
+                    showNotification('Added to queue');
+                },
+            },
             { label: liked ? 'Remove like' : 'Like track', action: () => this.toggleLikeTrack(track) },
             { label: 'Add to playlist…', action: () => this.openAddToPlaylistModal(track) },
         ];
         if (track.album?.id) {
-            items.push({ label: 'Go to album', action: () => navigate(`/album/${encodeURIComponent(track.album.id)}`) });
+            items.push({
+                label: 'Go to album',
+                action: () => navigate(`/album/${encodeURIComponent(track.album.id)}`),
+            });
         }
         if (track.artist?.name) {
             items.push({
@@ -769,7 +790,10 @@ export class UIRenderer {
         }
 
         menu.innerHTML = items
-            .map((it, i) => `<button type="button" class="${it.danger ? 'danger' : ''}" data-cm="${i}">${escapeHtml(it.label)}</button>`)
+            .map(
+                (it, i) =>
+                    `<button type="button" class="${it.danger ? 'danger' : ''}" data-cm="${i}">${escapeHtml(it.label)}</button>`
+            )
             .join('');
         menu.querySelectorAll('[data-cm]').forEach((btn) => {
             btn.addEventListener('click', () => {
@@ -1065,7 +1089,9 @@ export class UIRenderer {
                 this.player.setQueue(localLibrary.tracks, 0);
                 this.player.playCurrent();
             });
-            this._renderTrackList(body, localLibrary.tracks, { emptyText: 'Add a local folder to browse your tracks.' });
+            this._renderTrackList(body, localLibrary.tracks, {
+                emptyText: 'Add a local folder to browse your tracks.',
+            });
         } else if (this.libraryTab === 'albums') {
             this._renderAlbumGrid(body, localLibrary.albums);
         } else if (this.libraryTab === 'artists') {
@@ -1097,7 +1123,9 @@ export class UIRenderer {
                     )
                     .join('')}</div>`;
                 body.querySelectorAll('[data-open-pl]').forEach((card) => {
-                    card.addEventListener('click', () => navigate(`/playlist/${encodeURIComponent(card.dataset.openPl)}`));
+                    card.addEventListener('click', () =>
+                        navigate(`/playlist/${encodeURIComponent(card.dataset.openPl)}`)
+                    );
                 });
             }
         }
@@ -1298,7 +1326,9 @@ export class UIRenderer {
             await db.clearHistory();
             this.renderRecentPage();
         });
-        this._renderTrackList(el.querySelector('#recent-tracks'), history, { emptyText: 'Tracks you listen to will appear here.' });
+        this._renderTrackList(el.querySelector('#recent-tracks'), history, {
+            emptyText: 'Tracks you listen to will appear here.',
+        });
     }
 
     async renderSearchPage(query) {
@@ -1326,9 +1356,12 @@ export class UIRenderer {
             <h2 class="section-heading">Tracks</h2>
             <div id="sr-tracks"></div>
         `;
-        if (results.artists.length) this._renderArtistGrid(el.querySelector('#sr-artists'), results.artists.slice(0, 8));
+        if (results.artists.length)
+            this._renderArtistGrid(el.querySelector('#sr-artists'), results.artists.slice(0, 8));
         if (results.albums.length) this._renderAlbumGrid(el.querySelector('#sr-albums'), results.albums.slice(0, 8));
-        this._renderTrackList(el.querySelector('#sr-tracks'), results.tracks, { emptyText: 'No matching local tracks.' });
+        this._renderTrackList(el.querySelector('#sr-tracks'), results.tracks, {
+            emptyText: 'No matching local tracks.',
+        });
     }
 
     async renderSettingsPage() {
@@ -1371,11 +1404,6 @@ export class UIRenderer {
                 <div class="setting-row">
                     <div class="setting-label"><strong>Disable Blur Effects</strong><span>Improves performance on older devices</span></div>
                     <input type="checkbox" id="set-disable-blur"${disableBlurEffectsSettings.isEnabled() ? ' checked' : ''} />
-                </div>
-                <div class="setting-row" style="flex-direction:column;align-items:stretch;">
-                    <div class="setting-label"><strong>Custom Theme CSS</strong><span>Applied when Theme is set to Custom</span></div>
-                    <textarea id="set-custom-css" placeholder=":root { --primary: #38bdf8; }">${escapeHtml(themeManager.getCustomCss())}</textarea>
-                    <div><button class="btn btn-secondary btn-sm" id="set-save-css" type="button">Save CSS</button></div>
                 </div>
             </div>
 
@@ -1428,7 +1456,12 @@ export class UIRenderer {
                     <div class="setting-label"><strong>Preset</strong><span>Apply a built-in EQ curve</span></div>
                     <select id="set-eq-preset">
                         <option value="flat">Flat</option>
-                        ${Object.entries(presets || {}).map(([k, p]) => `<option value="${escapeHtml(k)}"${k === equalizerSettings.getPreset() ? ' selected' : ''}>${escapeHtml(p?.name || k)}</option>`).join('')}
+                        ${Object.entries(presets || {})
+                            .map(
+                                ([k, p]) =>
+                                    `<option value="${escapeHtml(k)}"${k === equalizerSettings.getPreset() ? ' selected' : ''}>${escapeHtml(p?.name || k)}</option>`
+                            )
+                            .join('')}
                     </select>
                 </div>
                 <div class="setting-row">
@@ -1479,12 +1512,12 @@ export class UIRenderer {
 
         el.querySelector('#set-theme')?.addEventListener('change', (e) => themeManager.setTheme(e.target.value));
         el.querySelector('#set-font')?.addEventListener('change', (e) => fontSettings.setFont(e.target.value));
-        el.querySelector('#set-dynamic-color')?.addEventListener('change', (e) => dynamicColorSettings.setEnabled(e.target.checked));
-        el.querySelector('#set-disable-blur')?.addEventListener('change', (e) => disableBlurEffectsSettings.setEnabled(e.target.checked));
-        el.querySelector('#set-save-css')?.addEventListener('click', () => {
-            themeManager.setCustomCss(el.querySelector('#set-custom-css')?.value || '');
-            showNotification('Custom CSS saved');
-        });
+        el.querySelector('#set-dynamic-color')?.addEventListener('change', (e) =>
+            dynamicColorSettings.setEnabled(e.target.checked)
+        );
+        el.querySelector('#set-disable-blur')?.addEventListener('change', (e) =>
+            disableBlurEffectsSettings.setEnabled(e.target.checked)
+        );
         el.querySelector('#set-rg-mode')?.addEventListener('change', (e) => {
             replayGainSettings.setMode(e.target.value);
             this.player.applyVolume();
@@ -1493,13 +1526,19 @@ export class UIRenderer {
             replayGainSettings.setPreamp(parseFloat(e.target.value));
             this.player.applyVolume();
         });
-        el.querySelector('#set-speed')?.addEventListener('change', (e) => this.player.setSpeed(parseFloat(e.target.value)));
+        el.querySelector('#set-speed')?.addEventListener('change', (e) =>
+            this.player.setSpeed(parseFloat(e.target.value))
+        );
         el.querySelector('#set-exp-vol')?.addEventListener('change', (e) => {
             exponentialVolumeSettings.setEnabled(e.target.checked);
             this.player.applyVolume();
         });
-        el.querySelector('#set-mono')?.addEventListener('change', (e) => audioContextManager.setMonoAudioEnabled?.(e.target.checked));
-        el.querySelector('#set-waveform')?.addEventListener('change', (e) => waveformSettings.setEnabled(e.target.checked));
+        el.querySelector('#set-mono')?.addEventListener('change', (e) =>
+            audioContextManager.setMonoAudioEnabled?.(e.target.checked)
+        );
+        el.querySelector('#set-waveform')?.addEventListener('change', (e) =>
+            waveformSettings.setEnabled(e.target.checked)
+        );
         el.querySelectorAll('[data-sleep]').forEach((btn) => {
             btn.addEventListener('click', () => {
                 const min = parseInt(btn.dataset.sleep, 10);
@@ -1511,7 +1550,9 @@ export class UIRenderer {
             });
         });
 
-        el.querySelector('#set-eq-enabled')?.addEventListener('change', (e) => audioContextManager.setEQEnabled?.(e.target.checked));
+        el.querySelector('#set-eq-enabled')?.addEventListener('change', (e) =>
+            audioContextManager.setEQEnabled?.(e.target.checked)
+        );
         el.querySelector('#set-eq-preset')?.addEventListener('change', (e) => {
             audioContextManager.applyPreset?.(e.target.value);
             this.renderSettingsPage();
@@ -1525,8 +1566,12 @@ export class UIRenderer {
             });
         });
 
-        el.querySelector('#set-binaural-enabled')?.addEventListener('change', (e) => audioContextManager.setBinauralEnabled?.(e.target.checked));
-        el.querySelector('#set-crossfeed')?.addEventListener('change', (e) => audioContextManager.setCrossfeedEnabled?.(e.target.checked));
+        el.querySelector('#set-binaural-enabled')?.addEventListener('change', (e) =>
+            audioContextManager.setBinauralEnabled?.(e.target.checked)
+        );
+        el.querySelector('#set-crossfeed')?.addEventListener('change', (e) =>
+            audioContextManager.setCrossfeedEnabled?.(e.target.checked)
+        );
 
         el.querySelector('#set-export-btn')?.addEventListener('click', async () => {
             const data = await db.exportData();

@@ -6,7 +6,8 @@
         "media-feature-range-notation": null,
         "declaration-block-no-redundant-longhand-properties": null,
         "color-function-notation": null,
-        "alpha-value-notation": null
+        "alpha-value-notation": null,
+        "no-descending-specificity": null
     },
-    "ignoreFiles": ["dist/**/*.css", "node_modules/**/*.css", "legacy/**/*.css", "www/**/*.css"]
+    "ignoreFiles": ["dist/**/*.css", "release/**/*.css", "node_modules/**/*.css"]
 }

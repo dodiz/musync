@@ -1,7 +1,7 @@
 /* Musync - Clean, offline-first stylesheet */
 
 :root {
-    --font-sans: 'Inter Variable', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    --font-sans: 'Inter Variable', system-ui, -apple-system, blinkmacsystemfont, 'Segoe UI', roboto, sans-serif;
     --bg: #09090b;
     --bg-elevated: #111114;
     --card: #16161a;
@@ -24,19 +24,19 @@
 
 :root[data-theme='white'] {
     --bg: #f8f8fa;
-    --bg-elevated: #ffffff;
+    --bg-elevated: #fff;
     --card: #f0f0f4;
     --card-hover: #e6e6ec;
     --border: #dcdce4;
     --fg: #111114;
     --muted: #60606b;
     --primary: #111114;
-    --primary-fg: #ffffff;
+    --primary-fg: #fff;
     --accent: #52525b;
 }
 
 :root[data-theme='oled'] {
-    --bg: #000000;
+    --bg: #000;
     --bg-elevated: #050505;
     --card: #0c0c0e;
     --card-hover: #151518;
@@ -83,7 +83,6 @@
 
 :root.disable-blur-effects * {
     backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
 }
 
 *,
@@ -197,7 +196,9 @@ textarea {
     border-radius: var(--radius-sm);
     color: var(--muted);
     font-weight: 500;
-    transition: background 0.15s, color 0.15s;
+    transition:
+        background 0.15s,
+        color 0.15s;
 }
 
 .nav-link:hover {
@@ -433,7 +434,10 @@ textarea {
     font-size: 13px;
     font-weight: 500;
     cursor: pointer;
-    transition: opacity 0.15s, background 0.15s, border-color 0.15s;
+    transition:
+        opacity 0.15s,
+        background 0.15s,
+        border-color 0.15s;
 }
 
 .btn:disabled {
@@ -470,13 +474,13 @@ textarea {
 }
 
 .btn-danger {
-    background: rgba(239, 68, 68, 0.12);
+    background: rgb(239, 68, 68, 0.12);
     color: var(--danger);
-    border-color: rgba(239, 68, 68, 0.25);
+    border-color: rgb(239, 68, 68, 0.25);
 }
 
 .btn-danger:hover:not(:disabled) {
-    background: rgba(239, 68, 68, 0.2);
+    background: rgb(239, 68, 68, 0.2);
 }
 
 .icon-btn {
@@ -491,7 +495,9 @@ textarea {
     background: transparent;
     color: var(--muted);
     cursor: pointer;
-    transition: background 0.15s, color 0.15s;
+    transition:
+        background 0.15s,
+        color 0.15s;
 }
 
 .icon-btn:hover:not(:disabled) {
@@ -523,7 +529,9 @@ textarea {
     background: var(--primary);
     color: var(--primary-fg);
     cursor: pointer;
-    transition: transform 0.12s, opacity 0.15s;
+    transition:
+        transform 0.12s,
+        opacity 0.15s;
 }
 
 .play-circle:hover {
@@ -588,7 +596,10 @@ textarea {
     flex-direction: column;
     gap: 10px;
     cursor: pointer;
-    transition: background 0.15s, border-color 0.15s, transform 0.15s;
+    transition:
+        background 0.15s,
+        border-color 0.15s,
+        transform 0.15s;
 }
 
 .card:hover {
@@ -708,8 +719,8 @@ textarea {
 
 .badge-warn {
     color: #f59e0b;
-    border-color: rgba(245, 158, 11, 0.35);
-    background: rgba(245, 158, 11, 0.1);
+    border-color: rgb(245, 158, 11, 0.35);
+    background: rgb(245, 158, 11, 0.1);
 }
 
 /* Track List */
@@ -915,7 +926,9 @@ textarea {
     line-height: 1.5;
     color: var(--muted);
     cursor: pointer;
-    transition: color 0.15s, transform 0.15s;
+    transition:
+        color 0.15s,
+        transform 0.15s;
 }
 
 .lyric-line.past {
@@ -1094,7 +1107,7 @@ textarea {
 .fs-scrim {
     position: absolute;
     inset: 0;
-    background: rgba(0, 0, 0, 0.35);
+    background: rgb(0, 0, 0, 0.35);
     pointer-events: none;
 }
 
@@ -1108,7 +1121,7 @@ textarea {
 }
 
 .fs-visualizer-picker select {
-    background: rgba(20, 20, 24, 0.75);
+    background: rgb(20, 20, 24, 0.75);
     backdrop-filter: var(--blur);
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
@@ -1141,7 +1154,7 @@ textarea {
     height: min(360px, 42vh);
     border-radius: 14px;
     object-fit: cover;
-    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+    box-shadow: 0 24px 60px rgb(0, 0, 0, 0.55);
 }
 
 .fs-title {
@@ -1266,8 +1279,8 @@ textarea {
 }
 
 .eq-band input[type='range'] {
-    writing-mode: bt-lr;
-    -webkit-appearance: slider-vertical;
+    writing-mode: vertical-lr;
+    direction: rtl;
     width: 24px;
     height: 110px;
     accent-color: var(--primary);
@@ -1282,7 +1295,7 @@ textarea {
     padding: 6px;
     min-width: 190px;
     z-index: 200;
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    box-shadow: 0 12px 32px rgb(0, 0, 0, 0.45);
 }
 
 .context-menu button {
@@ -1311,7 +1324,7 @@ textarea {
 .modal-backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.6);
+    background: rgb(0, 0, 0, 0.6);
     backdrop-filter: var(--blur);
     display: flex;
     align-items: center;
@@ -1373,12 +1386,12 @@ textarea {
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.4);
+    box-shadow: 0 10px 26px rgb(0, 0, 0, 0.4);
     animation: slide-in 0.18s ease-out;
 }
 
 .download-task.toast-error {
-    border-color: rgba(239, 68, 68, 0.45);
+    border-color: rgb(239, 68, 68, 0.45);
 }
 
 .notification-close {
@@ -1395,6 +1408,7 @@ textarea {
         opacity: 0;
         transform: translateY(8px);
     }
+
     to {
         opacity: 1;
         transform: translateY(0);
@@ -1417,12 +1431,15 @@ textarea {
     .desktop-only {
         display: none;
     }
+
     .mobile-only {
         display: inline-flex;
     }
+
     .app-shell {
         grid-template-columns: minmax(0, 1fr);
     }
+
     .sidebar {
         position: fixed;
         top: 0;
@@ -1432,16 +1449,19 @@ textarea {
         transform: translateX(-100%);
         transition: transform 0.2s ease;
     }
+
     .sidebar.open {
         transform: translateX(0);
     }
+
     .sidebar-backdrop.open {
         display: block;
         position: fixed;
         inset: 0;
-        background: rgba(0, 0, 0, 0.5);
+        background: rgb(0, 0, 0, 0.5);
         z-index: 25;
     }
+
     .side-panel {
         position: fixed;
         top: var(--topbar-h);
@@ -1450,18 +1470,23 @@ textarea {
         width: min(320px, 100vw);
         z-index: 50;
     }
+
     .track-row {
         grid-template-columns: 32px 42px minmax(0, 1fr) 52px 40px;
     }
+
     .track-album {
         display: none;
     }
+
     .player-bar {
         grid-template-columns: minmax(0, 1fr) auto;
     }
+
     .player-right {
         display: none;
     }
+
     .fs-body {
         grid-template-columns: 1fr;
         overflow-y: auto;

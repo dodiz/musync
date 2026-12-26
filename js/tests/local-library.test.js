@@ -1,10 +1,5 @@
 import { describe, test, expect } from 'vitest';
-import {
-    isAudioFilename,
-    findSiblingAssets,
-    buildLibraryIndexes,
-    makeTrackId,
-} from '../local-library.js';
+import { isAudioFilename, findSiblingAssets, buildLibraryIndexes, makeTrackId } from '../local-library.js';
 import { parseLRC } from '../lyrics.js';
 
 describe('local-library.js', () => {
@@ -48,7 +43,12 @@ describe('local-library.js', () => {
                 title: 'One',
                 artist: { name: 'Artist A' },
                 artists: [{ name: 'Artist A' }],
-                album: { id: 'alb1', title: 'Album 1', artist: { name: 'Artist A' }, cover: 'images/cover-placeholder.svg' },
+                album: {
+                    id: 'alb1',
+                    title: 'Album 1',
+                    artist: { name: 'Artist A' },
+                    cover: 'images/cover-placeholder.svg',
+                },
                 discNumber: 1,
                 trackNumber: 1,
                 duration: 100,

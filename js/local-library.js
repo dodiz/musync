@@ -34,13 +34,14 @@ function relativeFromDir(fromDir, toPath) {
     while (common < fromParts.length && common < toParts.length && fromParts[common] === toParts[common]) {
         common++;
     }
-    return [...new Array(fromParts.length - common).fill('..'), ...toParts.slice(common)].join('/');
+    return [...Array.from({ length: fromParts.length - common }, () => '..'), ...toParts.slice(common)].join('/');
 }
 
 function sanitizePlaylistFilename(name) {
     return (
         String(name || 'Playlist')
             .trim()
+            // eslint-disable-next-line no-control-regex
             .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
             .replace(/\.+$/, '') || 'Playlist'
     );
