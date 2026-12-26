@@ -11,8 +11,8 @@ function getContainer() {
     return container;
 }
 
-export function showNotification(message, options = {}) {
-    if (typeof options === 'string') options = { type: options };
+export function showNotification(message: string, options: string | { type?: string; duration?: number } = {}) {
+    const opts = typeof options === 'string' ? { type: options } : options;
     const container = getContainer();
 
     const el = document.createElement('div');
@@ -24,7 +24,7 @@ export function showNotification(message, options = {}) {
     el.appendChild(msg);
 
     const isError =
-        options.type === 'error' ||
+        opts.type === 'error' ||
         /\b(error|failed|failure|could not|couldn't|cannot|unable|unavailable)\b/i.test(String(message));
 
     if (isError) el.classList.add('toast-error');
@@ -46,5 +46,5 @@ export function showNotification(message, options = {}) {
     el.appendChild(closeBtn);
 
     container.appendChild(el);
-    setTimeout(dismiss, options.duration ?? (isError ? 6000 : 2500));
+    setTimeout(dismiss, opts.duration ?? (isError ? 6000 : 2500));
 }

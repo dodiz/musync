@@ -3,14 +3,14 @@ import { getTrackArtists } from './utils.ts';
 
 export const APP_TITLE = 'Musync';
 
-export function navigate(path) {
+export function navigate(path: string) {
     const normalized = path.startsWith('/') ? path : `/${path}`;
     if (normalized === window.location.pathname) return;
     window.history.pushState({}, '', normalized);
     window.dispatchEvent(new PopStateEvent('popstate'));
 }
 
-export function createRouter(ui) {
+export function createRouter(ui: any) {
     return async () => {
         if (window.location.hash && window.location.hash.length > 1) {
             const hash = window.location.hash.slice(1);
@@ -64,7 +64,7 @@ export function createRouter(ui) {
     };
 }
 
-export function updateTabTitle(player) {
+export function updateTabTitle(player: any) {
     if (player?.currentTrack) {
         document.title = `${player.currentTrack.title} • ${getTrackArtists(player.currentTrack)}`;
     } else {

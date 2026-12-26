@@ -1,6 +1,11 @@
 // js/waveform.js - offline Web Audio peak extraction and progress waveform renderer
 
 export class WaveformGenerator {
+    _cache: Map<string, Float32Array>;
+    _decodeCtx: AudioContext | null;
+    _peaks: Float32Array | null;
+    _currentTrackId: string | null;
+
     constructor() {
         this._cache = new Map();
         this._decodeCtx = null;
@@ -16,14 +21,14 @@ export class WaveformGenerator {
         return this._decodeCtx;
     }
 
-    async loadFromFile(track, bars = 120) {
+    async loadFromFile(track: any, bars = 120): Promise<Float32Array | null> {
         if (!track?.filePath || !track?.id) {
             this._peaks = null;
             this._currentTrackId = null;
             return null;
         }
         if (this._cache.has(track.id)) {
-            this._peaks = this._cache.get(track.id);
+            this._peaks = this._cache.get(track.id) ?? null;
             this._currentTrackId = track.id;
             return this._peaks;
         }
@@ -39,7 +44,7 @@ export class WaveformGenerator {
             const ctx = this._getContext();
             if (!ctx) return null;
             const bytes = await window.electronAPI.readBytes(track.filePath);
-            const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+            const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
             const audioBuffer = await ctx.decodeAudioData(buf);
             const raw = audioBuffer.getChannelData(0);
             const blockSize = Math.max(1, Math.floor(raw.length / bars));
@@ -64,7 +69,7 @@ export class WaveformGenerator {
 
             if (this._cache.size > 40) {
                 const oldest = this._cache.keys().next().value;
-                this._cache.delete(oldest);
+                if (oldest !== undefined) this._cache.delete(oldest);
             }
             this._cache.set(track.id, peaks);
             this._peaks = peaks;
@@ -77,7 +82,7 @@ export class WaveformGenerator {
         }
     }
 
-    draw(canvas, progress = 0) {
+    draw(canvas: HTMLCanvasElement | null, progress = 0) {
         if (!canvas) return;
         const ctx = canvas.getContext('2d');
         if (!ctx) return;

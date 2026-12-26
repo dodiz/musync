@@ -1,6 +1,6 @@
 // js/haptics.js - lightweight browser Vibration API wrapper
 
-function vibrate(ms) {
+function vibrate(ms: number) {
     try {
         if (typeof navigator !== 'undefined' && navigator.vibrate) {
             navigator.vibrate(ms);

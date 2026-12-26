@@ -9,12 +9,12 @@ const IMAGE_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp'];
 const PLAYLIST_EXTENSIONS = ['.m3u', '.m3u8'];
 const COVER_BASENAMES = new Set(['cover', 'folder', 'front', 'album', 'artwork']);
 
-export function isPlaylistFilename(name) {
+export function isPlaylistFilename(name: string): boolean {
     const lower = String(name || '').toLowerCase();
     return PLAYLIST_EXTENSIONS.some((ext) => lower.endsWith(ext));
 }
 
-function normalizeRelPath(p) {
+function normalizeRelPath(p: string): string {
     const parts = String(p || '')
         .replace(/\\/g, '/')
         .split('/');
@@ -27,7 +27,7 @@ function normalizeRelPath(p) {
     return out.join('/');
 }
 
-function relativeFromDir(fromDir, toPath) {
+function relativeFromDir(fromDir: string, toPath: string): string {
     const fromParts = fromDir ? fromDir.replace(/\\/g, '/').split('/').filter(Boolean) : [];
     const toParts = toPath.replace(/\\/g, '/').split('/').filter(Boolean);
     let common = 0;
@@ -37,7 +37,7 @@ function relativeFromDir(fromDir, toPath) {
     return [...Array.from({ length: fromParts.length - common }, () => '..'), ...toParts.slice(common)].join('/');
 }
 
-function sanitizePlaylistFilename(name) {
+function sanitizePlaylistFilename(name: string): string {
     return (
         String(name || 'Playlist')
             .trim()
@@ -47,7 +47,7 @@ function sanitizePlaylistFilename(name) {
     );
 }
 
-export function serializeM3U8(playlistDir, tracks = []) {
+export function serializeM3U8(playlistDir: string, tracks: any[] = []): string {
     const lines = ['#EXTM3U'];
     for (const track of tracks) {
         const dur = Math.round(Number(track.duration) || -1);
@@ -65,7 +65,7 @@ export function serializeM3U8(playlistDir, tracks = []) {
     return lines.join('\n') + '\n';
 }
 
-export function parseM3U8Entries(text, playlistDir = '') {
+export function parseM3U8Entries(text: string, playlistDir = ''): Array<{ raw: string; isAbs: boolean; resolvedRel: string }> {
     const entries = [];
     for (const rawLine of String(text || '').split(/\r?\n/)) {
         const line = rawLine.trim();
@@ -81,12 +81,12 @@ export function parseM3U8Entries(text, playlistDir = '') {
     return entries;
 }
 
-export function isAudioFilename(name) {
+export function isAudioFilename(name: string): boolean {
     const lower = String(name || '').toLowerCase();
     return AUDIO_EXTENSIONS.some((ext) => lower.endsWith(ext));
 }
 
-export function findSiblingAssets(fileEntries, targetRelativePath) {
+export function findSiblingAssets(fileEntries: any[], targetRelativePath: string) {
     const lastSlash = targetRelativePath.lastIndexOf('/');
     const dir = lastSlash === -1 ? '' : targetRelativePath.slice(0, lastSlash);
     const filename = lastSlash === -1 ? targetRelativePath : targetRelativePath.slice(lastSlash + 1);
@@ -121,11 +121,11 @@ export function findSiblingAssets(fileEntries, targetRelativePath) {
     };
 }
 
-export function makeTrackId(folderId, relativePath) {
+export function makeTrackId(folderId: string, relativePath: string): string {
     return `local:${folderId}:${relativePath}`;
 }
 
-export function buildLibraryIndexes(tracks) {
+export function buildLibraryIndexes(tracks: any[]) {
     const trackById = new Map();
     const albumMap = new Map();
     const artistMap = new Map();
@@ -182,7 +182,7 @@ export function buildLibraryIndexes(tracks) {
     }
 
     for (const album of albumMap.values()) {
-        album.tracks.sort((a, b) => {
+        album.tracks.sort((a: any, b: any) => {
             const dA = a.discNumber || 1;
             const dB = b.discNumber || 1;
             if (dA !== dB) return dA - dB;
@@ -208,6 +208,24 @@ export function buildLibraryIndexes(tracks) {
 }
 
 export class LocalLibrary {
+    folders: any[];
+    tracksByFolder: Map<string, any[]>;
+    folderPlaylistsByFolder: Map<string, any[]>;
+    folderPlaylists: any[];
+    tracks: any[];
+    trackById: Map<string, any>;
+    albums: any[];
+    albumMap: Map<string, any>;
+    artists: any[];
+    artistMap: Map<string, any>;
+    _fuseTracks: Fuse<any> | null;
+    _fuseAlbums: Fuse<any> | null;
+    _fuseArtists: Fuse<any> | null;
+    _listeners: Set<(reason: string) => void>;
+    isScanning: boolean;
+    _pendingRescan: Set<string>;
+    _unsubscribeWatcher: (() => void) | null;
+
     constructor() {
         this.folders = []; // { id, name, path, addedAt, trackCount, scanning, error }
         this.tracksByFolder = new Map();
@@ -228,22 +246,24 @@ export class LocalLibrary {
         this._unsubscribeWatcher = null;
     }
 
-    subscribe(listener) {
+    subscribe(listener: (reason: string) => void): () => void {
         this._listeners.add(listener);
-        return () => this._listeners.delete(listener);
+        return () => {
+            this._listeners.delete(listener);
+        };
     }
 
     _emit(reason = 'update') {
         for (const fn of this._listeners) {
             try {
                 fn(reason);
-            } catch (err) {
+            } catch (err: any) {
                 console.error('[local-library] listener error:', err);
             }
         }
     }
 
-    _revokeTracks(tracks = []) {
+    _revokeTracks(tracks: any[] = []): void {
         for (const t of tracks) {
             if (t?._ownsCoverUrl && t.album?.cover?.startsWith('blob:')) {
                 try {
@@ -372,7 +392,7 @@ export class LocalLibrary {
         return added;
     }
 
-    async scanFolder(folderId, { incremental = true } = {}) {
+    async scanFolder(folderId: string, { incremental = true }: { incremental?: boolean } = {}): Promise<any[]> {
         const folder = this.folders.find((f) => f.id === folderId);
         if (!folder) return [];
         if (folder.scanning) {
@@ -391,7 +411,7 @@ export class LocalLibrary {
             const prevTracks = this.tracksByFolder.get(folder.id) || [];
             const prevByPath = new Map(prevTracks.map((t) => [t.relativePath, t]));
             const audioEntries = entries.filter((e) => isAudioFilename(e.name));
-            const newTracks = [];
+            const newTracks: any[] = [];
             const keptPaths = new Set();
             let changed = false;
             let readCount = 0;
@@ -458,7 +478,7 @@ export class LocalLibrary {
             // Parse .m3u / .m3u8 playlist files inside this folder
             const playlistEntries = entries.filter((e) => isPlaylistFilename(e.name));
             const trackByRel = new Map(newTracks.map((t) => [t.relativePath, t]));
-            const parsedPlaylists = [];
+            const parsedPlaylists: any[] = [];
             for (const pe of playlistEntries) {
                 try {
                     const text = await window.electronAPI.readText(pe.path);
@@ -483,7 +503,7 @@ export class LocalLibrary {
                         tracks,
                         isFilePlaylist: true,
                     });
-                } catch (err) {
+                } catch (err: any) {
                     console.warn('[local-library] failed to parse playlist:', pe.path, err);
                 }
             }
@@ -495,7 +515,7 @@ export class LocalLibrary {
                     if (
                         prevPls[j].filePath !== parsedPlaylists[j].filePath ||
                         prevPls[j].tracks.length !== parsedPlaylists[j].tracks.length ||
-                        prevPls[j].tracks.some((t, k) => t.id !== parsedPlaylists[j].tracks[k].id)
+                        prevPls[j].tracks.some((t: any, k: number) => t.id !== parsedPlaylists[j].tracks[k].id)
                     ) {
                         changed = true;
                         break;
@@ -526,7 +546,7 @@ export class LocalLibrary {
 
             this._emit(changed ? 'scan-complete' : 'scan-idle');
             return newTracks;
-        } catch (err) {
+        } catch (err: any) {
             console.error('[local-library] scan failed:', err);
             folder.error = err?.message || 'Failed to read folder';
             folder.scanning = false;
@@ -547,7 +567,7 @@ export class LocalLibrary {
         }
     }
 
-    async removeFolder(folderId) {
+    async removeFolder(folderId: string): Promise<void> {
         const folder = this.folders.find((f) => f.id === folderId);
         if (!folder) return;
 
@@ -573,11 +593,11 @@ export class LocalLibrary {
         this.folderPlaylists = list;
     }
 
-    getFolderPlaylist(id) {
+    getFolderPlaylist(id: string): any {
         return this.folderPlaylists.find((p) => p.id === id) || null;
     }
 
-    async createFolderPlaylist(folderId, name, initialTracks = []) {
+    async createFolderPlaylist(folderId: string, name: string, initialTracks: any[] = []): Promise<any> {
         const folder = this.folders.find((f) => f.id === folderId);
         if (!folder) throw new Error('Folder not found');
         const safeName = sanitizePlaylistFilename(name);
@@ -605,32 +625,32 @@ export class LocalLibrary {
         return playlist;
     }
 
-    async _writeFolderPlaylist(playlist) {
-        const tagged = playlist.tracks.map((t) => ({ ...t, _playlistFolderId: playlist.folderId }));
+    async _writeFolderPlaylist(playlist: any): Promise<void> {
+        const tagged = playlist.tracks.map((t: any) => ({ ...t, _playlistFolderId: playlist.folderId }));
         const content = serializeM3U8(playlist.dirPath || '', tagged);
         await window.electronAPI.writeText(playlist.filePath, content);
     }
 
-    async addTrackToFolderPlaylist(playlistId, track) {
+    async addTrackToFolderPlaylist(playlistId: string, track: any): Promise<any> {
         const pl = this.getFolderPlaylist(playlistId);
         if (!pl || !track) return null;
-        if (pl.tracks.some((t) => t.id === track.id)) return pl;
+        if (pl.tracks.some((t: any) => t.id === track.id)) return pl;
         pl.tracks.push(this.getTrackById(track.id) || track);
         await this._writeFolderPlaylist(pl);
         this._emit('playlists-changed');
         return pl;
     }
 
-    async removeTrackFromFolderPlaylist(playlistId, trackId) {
+    async removeTrackFromFolderPlaylist(playlistId: string, trackId: string): Promise<any> {
         const pl = this.getFolderPlaylist(playlistId);
         if (!pl) return null;
-        pl.tracks = pl.tracks.filter((t) => t.id !== trackId);
+        pl.tracks = pl.tracks.filter((t: any) => t.id !== trackId);
         await this._writeFolderPlaylist(pl);
         this._emit('playlists-changed');
         return pl;
     }
 
-    async deleteFolderPlaylist(playlistId) {
+    async deleteFolderPlaylist(playlistId: string): Promise<void> {
         const pl = this.getFolderPlaylist(playlistId);
         if (!pl) return;
         await window.electronAPI.deleteFile(pl.filePath);
@@ -640,27 +660,27 @@ export class LocalLibrary {
         this._emit('playlists-changed');
     }
 
-    getTrackById(id) {
+    getTrackById(id: string): any {
         return this.trackById.get(id) || null;
     }
 
-    getTracksByFolder(folderId) {
+    getTracksByFolder(folderId: string): any[] {
         return this.tracksByFolder.get(folderId) || [];
     }
 
-    hydrateTracks(tracks = []) {
+    hydrateTracks(tracks: any[] = []): any[] {
         return tracks.map((t) => this.trackById.get(t.id) || t).filter(Boolean);
     }
 
-    getAlbum(id) {
+    getAlbum(id: string): any {
         return this.albumMap.get(id) || null;
     }
 
-    getArtist(id) {
+    getArtist(id: string): any {
         return this.artistMap.get(id) || null;
     }
 
-    search(query) {
+    search(query: string) {
         const q = String(query || '').trim();
         if (!q) {
             return {

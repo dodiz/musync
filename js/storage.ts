@@ -1,15 +1,15 @@
-// js/storage.js - local-only preferences (themes, fonts, EQ, DSP, visualizer, playback)
+// js/storage.ts - local-only preferences (themes, fonts, EQ, DSP, visualizer, playback)
 
-function readJSON(key, fallback) {
+function readJSON<T>(key: string, fallback: T): T {
     try {
         const raw = localStorage.getItem(key);
-        return raw ? JSON.parse(raw) : fallback;
+        return raw ? (JSON.parse(raw) as T) : fallback;
     } catch {
         return fallback;
     }
 }
 
-function writeJSON(key, value) {
+function writeJSON(key: string, value: unknown): void {
     try {
         localStorage.setItem(key, JSON.stringify(value));
     } catch {
@@ -17,7 +17,7 @@ function writeJSON(key, value) {
     }
 }
 
-function readBool(key, defaultValue) {
+function readBool(key: string, defaultValue: boolean): boolean {
     try {
         const val = localStorage.getItem(key);
         return val === null ? defaultValue : val === 'true';
@@ -26,7 +26,7 @@ function readBool(key, defaultValue) {
     }
 }
 
-function writeBool(key, value) {
+function writeBool(key: string, value: boolean): void {
     try {
         localStorage.setItem(key, value ? 'true' : 'false');
     } catch {
@@ -34,7 +34,7 @@ function writeBool(key, value) {
     }
 }
 
-function readNum(key, defaultValue) {
+function readNum(key: string, defaultValue: number): number {
     try {
         const val = localStorage.getItem(key);
         const parsed = val === null ? NaN : parseFloat(val);
@@ -44,7 +44,7 @@ function readNum(key, defaultValue) {
     }
 }
 
-function writeNum(key, value) {
+function writeNum(key: string, value: number): void {
     try {
         localStorage.setItem(key, String(value));
     } catch {
@@ -56,7 +56,7 @@ export const themeManager = {
     STORAGE_KEY: 'player-theme',
     THEMES: ['system', 'dark', 'light', 'oled', 'midnight', 'rose', 'ocean', 'forest'],
 
-    getTheme() {
+    getTheme(): string {
         try {
             const val = localStorage.getItem(this.STORAGE_KEY) || 'dark';
             return this.THEMES.includes(val) ? val : 'dark';
@@ -65,14 +65,15 @@ export const themeManager = {
         }
     },
 
-    resolveTheme(theme = this.getTheme()) {
-        if (theme === 'system') {
+    resolveTheme(theme?: string): string {
+        const t = theme ?? this.getTheme();
+        if (t === 'system') {
             return window.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
         }
-        return theme;
+        return t;
     },
 
-    setTheme(theme) {
+    setTheme(theme: string): void {
         try {
             localStorage.setItem(this.STORAGE_KEY, theme);
         } catch {
@@ -81,9 +82,9 @@ export const themeManager = {
         this.applyTheme(theme);
     },
 
-    applyTheme(theme = this.getTheme()) {
-        const resolved = this.resolveTheme(theme);
-        const map = {
+    applyTheme(theme?: string): void {
+        const resolved = this.resolveTheme(theme ?? this.getTheme());
+        const map: Record<string, string> = {
             dark: 'dark',
             light: 'white',
             oled: 'oled',
@@ -113,7 +114,7 @@ export const fontSettings = {
         { id: 'serif', label: 'Serif', family: 'ui-serif, Georgia, Cambria, serif' },
     ],
 
-    getFont() {
+    getFont(): string {
         try {
             const val = localStorage.getItem(this.STORAGE_KEY);
             return val && this.FONTS.some((f) => f.id === val) ? val : 'inter';
@@ -122,7 +123,7 @@ export const fontSettings = {
         }
     },
 
-    setFont(fontId) {
+    setFont(fontId: string): void {
         try {
             localStorage.setItem(this.STORAGE_KEY, fontId);
         } catch {
@@ -131,8 +132,8 @@ export const fontSettings = {
         this.applyFont(fontId);
     },
 
-    applyFont(fontId = this.getFont()) {
-        const entry = this.FONTS.find((f) => f.id === fontId) || this.FONTS[0];
+    applyFont(fontId?: string): void {
+        const entry = this.FONTS.find((f) => f.id === (fontId ?? this.getFont())) || this.FONTS[0];
         document.documentElement.style.setProperty('--font-sans', entry.family);
         document.body.style.fontFamily = entry.family;
     },
@@ -140,35 +141,35 @@ export const fontSettings = {
 
 export const dynamicColorSettings = {
     isEnabled: () => readBool('dynamic-color-enabled', true),
-    setEnabled: (v) => writeBool('dynamic-color-enabled', v),
+    setEnabled: (v: boolean) => writeBool('dynamic-color-enabled', v),
 };
 
 export const disableBlurEffectsSettings = {
     ROOT_CLASS: 'disable-blur-effects',
     isEnabled: () => readBool('disable-blur-effects', false),
-    setEnabled(v) {
+    setEnabled(v: boolean) {
         writeBool('disable-blur-effects', v);
         this.apply(v);
     },
-    apply(v = this.isEnabled()) {
-        document.documentElement.classList.toggle(this.ROOT_CLASS, Boolean(v));
+    apply(v?: boolean) {
+        document.documentElement.classList.toggle(this.ROOT_CLASS, Boolean(v ?? this.isEnabled()));
     },
 };
 
 export const waveformSettings = {
     isEnabled: () => readBool('waveform-enabled', true),
-    setEnabled: (v) => writeBool('waveform-enabled', v),
+    setEnabled: (v: boolean) => writeBool('waveform-enabled', v),
 };
 
 export const replayGainSettings = {
-    getMode() {
+    getMode(): string {
         try {
             return localStorage.getItem('replaygain-mode') || 'off';
         } catch {
             return 'off';
         }
     },
-    setMode(mode) {
+    setMode(mode: string): void {
         try {
             localStorage.setItem('replaygain-mode', mode);
         } catch {
@@ -176,22 +177,22 @@ export const replayGainSettings = {
         }
     },
     getPreamp: () => readNum('replaygain-preamp', 0),
-    setPreamp: (db) => writeNum('replaygain-preamp', Math.max(-15, Math.min(15, Number(db) || 0))),
+    setPreamp: (db: number) => writeNum('replaygain-preamp', Math.max(-15, Math.min(15, Number(db) || 0))),
 };
 
 export const monoAudioSettings = {
     isEnabled: () => readBool('mono-audio-enabled', false),
-    setEnabled: (v) => writeBool('mono-audio-enabled', v),
+    setEnabled: (v: boolean) => writeBool('mono-audio-enabled', v),
 };
 
 export const exponentialVolumeSettings = {
     isEnabled: () => readBool('exponential-volume-enabled', true),
-    setEnabled: (v) => writeBool('exponential-volume-enabled', v),
-    applyCurve(value) {
+    setEnabled: (v: boolean) => writeBool('exponential-volume-enabled', v),
+    applyCurve(value: number): number {
         const v = Math.max(0, Math.min(1, value));
         return this.isEnabled() ? v * v * v : v;
     },
-    inverseCurve(value) {
+    inverseCurve(value: number): number {
         const v = Math.max(0, Math.min(1, value));
         return this.isEnabled() ? Math.cbrt(v) : v;
     },
@@ -199,9 +200,9 @@ export const exponentialVolumeSettings = {
 
 export const crossfadeSettings = {
     isEnabled: () => readBool('crossfade-enabled', false),
-    setEnabled: (v) => writeBool('crossfade-enabled', v),
+    setEnabled: (v: boolean) => writeBool('crossfade-enabled', v),
     getDuration: () => Math.max(1, Math.min(12, readNum('crossfade-duration', 5))),
-    setDuration: (s) => {
+    setDuration: (s: number) => {
         const n = Number(s);
         writeNum('crossfade-duration', Math.max(1, Math.min(12, Number.isFinite(n) ? n : 5)));
     },
@@ -209,22 +210,22 @@ export const crossfadeSettings = {
 
 export const silenceRemovalSettings = {
     isEnabled: () => readBool('silence-removal-enabled', false),
-    setEnabled: (v) => writeBool('silence-removal-enabled', v),
+    setEnabled: (v: boolean) => writeBool('silence-removal-enabled', v),
 };
 
 export const playbackSettings = {
     getVolume: () => Math.max(0, Math.min(1, readNum('player-volume', 0.85))),
-    setVolume: (v) => writeNum('player-volume', Math.max(0, Math.min(1, Number(v) || 0))),
+    setVolume: (v: number) => writeNum('player-volume', Math.max(0, Math.min(1, Number(v) || 0))),
     getSpeed: () => Math.max(0.25, Math.min(3, readNum('player-speed', 1))),
-    setSpeed: (v) => writeNum('player-speed', Math.max(0.25, Math.min(3, Number(v) || 1))),
-    getRepeat: () => {
+    setSpeed: (v: number) => writeNum('player-speed', Math.max(0.25, Math.min(3, Number(v) || 1))),
+    getRepeat(): string {
         try {
             return localStorage.getItem('player-repeat') || 'off';
         } catch {
             return 'off';
         }
     },
-    setRepeat: (v) => {
+    setRepeat(v: string): void {
         try {
             localStorage.setItem('player-repeat', v);
         } catch {
@@ -232,7 +233,7 @@ export const playbackSettings = {
         }
     },
     isShuffle: () => readBool('player-shuffle', false),
-    setShuffle: (v) => writeBool('player-shuffle', v),
+    setShuffle: (v: boolean) => writeBool('player-shuffle', v),
 };
 
 export const equalizerSettings = {
@@ -240,26 +241,27 @@ export const equalizerSettings = {
     MAX_BANDS: 32,
 
     isEnabled: () => readBool('eq-enabled', false),
-    setEnabled: (v) => writeBool('eq-enabled', v),
+    setEnabled: (v: boolean) => writeBool('eq-enabled', v),
 
     getBandCount: () => Math.max(3, Math.min(32, Math.round(readNum('eq-band-count', 10)))),
-    setBandCount: (n) => writeNum('eq-band-count', Math.max(3, Math.min(32, Math.round(Number(n) || 10)))),
+    setBandCount: (n: number) => writeNum('eq-band-count', Math.max(3, Math.min(32, Math.round(Number(n) || 10)))),
 
-    getFreqRange: () => readJSON('eq-freq-range', { min: 31, max: 16000 }),
-    getRange: () => readJSON('eq-freq-range', { min: 31, max: 16000 }),
-    setFreqRange: (min, max) => writeJSON('eq-freq-range', { min: Number(min) || 31, max: Number(max) || 16000 }),
+    getFreqRange: () => readJSON<{ min: number; max: number }>('eq-freq-range', { min: 31, max: 16000 }),
+    getRange: () => readJSON<{ min: number; max: number }>('eq-freq-range', { min: 31, max: 16000 }),
+    setFreqRange: (min: number, max: number) =>
+        writeJSON('eq-freq-range', { min: Number(min) || 31, max: Number(max) || 16000 }),
 
     getPreamp: () => readNum('eq-preamp', 0),
-    setPreamp: (db) => writeNum('eq-preamp', Math.max(-20, Math.min(20, Number(db) || 0))),
+    setPreamp: (db: number) => writeNum('eq-preamp', Math.max(-20, Math.min(20, Number(db) || 0))),
 
-    getPreset() {
+    getPreset(): string {
         try {
             return localStorage.getItem('eq-preset') || 'flat';
         } catch {
             return 'flat';
         }
     },
-    setPreset(key) {
+    setPreset(key: string): void {
         try {
             localStorage.setItem('eq-preset', key);
         } catch {
@@ -267,65 +269,68 @@ export const equalizerSettings = {
         }
     },
 
-    getGains(count = this.getBandCount()) {
-        const stored = readJSON('eq-gains', null);
-        if (Array.isArray(stored) && stored.length === count) return stored.map((v) => Number(v) || 0);
-        if (Array.isArray(stored) && stored.length > 0) return this.interpolateGains(stored, count);
-        return Array.from({ length: count }, () => 0);
+    getGains(count?: number): number[] {
+        const c = count ?? this.getBandCount();
+        const stored = readJSON<number[] | null>('eq-gains', null);
+        if (Array.isArray(stored) && stored.length === c) return stored.map((v) => Number(v) || 0);
+        if (Array.isArray(stored) && stored.length > 0) return this.interpolateGains(stored, c);
+        return Array.from({ length: c }, () => 0);
     },
-    setGains: (gains) => writeJSON('eq-gains', gains),
+    setGains: (gains: number[]) => writeJSON('eq-gains', gains),
 
-    getCustomFrequencies(count = this.getBandCount()) {
-        const stored = readJSON('eq-custom-freqs', null);
-        return Array.isArray(stored) && stored.length === count ? stored : null;
+    getCustomFrequencies(count?: number): number[] | null {
+        const c = count ?? this.getBandCount();
+        const stored = readJSON<number[] | null>('eq-custom-freqs', null);
+        return Array.isArray(stored) && stored.length === c ? stored : null;
     },
-    setCustomFrequencies: (freqs) => writeJSON('eq-custom-freqs', freqs),
+    setCustomFrequencies: (freqs: number[]) => writeJSON('eq-custom-freqs', freqs),
 
-    getBandTypes(count = this.getBandCount()) {
-        const stored = readJSON('eq-band-types', null);
-        return Array.isArray(stored) && stored.length === count
-            ? stored
-            : Array.from({ length: count }, () => 'peaking');
+    getBandTypes(count?: number): string[] {
+        const c = count ?? this.getBandCount();
+        const stored = readJSON<string[] | null>('eq-band-types', null);
+        return Array.isArray(stored) && stored.length === c ? stored : Array.from({ length: c }, () => 'peaking');
     },
-    setBandTypes: (types) => writeJSON('eq-band-types', types),
+    setBandTypes: (types: string[]) => writeJSON('eq-band-types', types),
 
-    getBandQs(count = this.getBandCount()) {
-        const stored = readJSON('eq-band-qs', null);
-        return Array.isArray(stored) && stored.length === count ? stored : Array.from({ length: count }, () => 1.4);
+    getBandQs(count?: number): number[] {
+        const c = count ?? this.getBandCount();
+        const stored = readJSON<number[] | null>('eq-band-qs', null);
+        return Array.isArray(stored) && stored.length === c ? stored : Array.from({ length: c }, () => 1.4);
     },
-    setBandQs: (qs) => writeJSON('eq-band-qs', qs),
+    setBandQs: (qs: number[]) => writeJSON('eq-band-qs', qs),
 
-    getBandChannels(count = this.getBandCount()) {
-        const stored = readJSON('eq-band-channels', null);
-        return Array.isArray(stored) && stored.length === count
-            ? stored
-            : Array.from({ length: count }, () => 'stereo');
+    getBandChannels(count?: number): string[] {
+        const c = count ?? this.getBandCount();
+        const stored = readJSON<string[] | null>('eq-band-channels', null);
+        return Array.isArray(stored) && stored.length === c ? stored : Array.from({ length: c }, () => 'stereo');
     },
-    setBandChannels: (channels) => writeJSON('eq-band-channels', channels),
+    setBandChannels: (channels: string[]) => writeJSON('eq-band-channels', channels),
 
     // Graphic EQ
     isGraphicEqEnabled: () => readBool('geq-enabled', false),
-    setGraphicEqEnabled: (v) => writeBool('geq-enabled', v),
+    setGraphicEqEnabled: (v: boolean) => writeBool('geq-enabled', v),
     getGraphicEqBandCount: () => Math.max(3, Math.min(32, Math.round(readNum('geq-band-count', 10)))),
-    setGraphicEqBandCount: (n) => writeNum('geq-band-count', Math.max(3, Math.min(32, Math.round(Number(n) || 10)))),
-    getGraphicEqFreqRange: () => readJSON('geq-freq-range', { min: 31, max: 16000 }),
-    setGraphicEqFreqRange: (min, max) =>
+    setGraphicEqBandCount: (n: number) =>
+        writeNum('geq-band-count', Math.max(3, Math.min(32, Math.round(Number(n) || 10)))),
+    getGraphicEqFreqRange: () => readJSON<{ min: number; max: number }>('geq-freq-range', { min: 31, max: 16000 }),
+    setGraphicEqFreqRange: (min: number, max: number) =>
         writeJSON('geq-freq-range', { min: Number(min) || 31, max: Number(max) || 16000 }),
     getGraphicEqPreamp: () => readNum('geq-preamp', 0),
-    setGraphicEqPreamp: (db) => writeNum('geq-preamp', Math.max(-20, Math.min(20, Number(db) || 0))),
-    getGraphicEqGains(count = this.getGraphicEqBandCount()) {
-        const stored = readJSON('geq-gains', null);
-        if (Array.isArray(stored) && stored.length === count) return stored.map((v) => Number(v) || 0);
-        if (Array.isArray(stored) && stored.length > 0) return this.interpolateGains(stored, count);
-        return Array.from({ length: count }, () => 0);
+    setGraphicEqPreamp: (db: number) => writeNum('geq-preamp', Math.max(-20, Math.min(20, Number(db) || 0))),
+    getGraphicEqGains(count?: number): number[] {
+        const c = count ?? this.getGraphicEqBandCount();
+        const stored = readJSON<number[] | null>('geq-gains', null);
+        if (Array.isArray(stored) && stored.length === c) return stored.map((v) => Number(v) || 0);
+        if (Array.isArray(stored) && stored.length > 0) return this.interpolateGains(stored, c);
+        return Array.from({ length: c }, () => 0);
     },
-    setGraphicEqGains: (gains) => writeJSON('geq-gains', gains),
+    setGraphicEqGains: (gains: number[]) => writeJSON('geq-gains', gains),
 
-    interpolateGains(oldGains, newCount) {
+    interpolateGains(oldGains: number[], newCount: number): number[] {
         if (!Array.isArray(oldGains) || oldGains.length === 0) return Array.from({ length: newCount }, () => 0);
         if (oldGains.length === newCount) return [...oldGains];
         if (oldGains.length === 1) return Array.from({ length: newCount }, () => oldGains[0]);
-        const result = [];
+        const result: number[] = [];
         for (let i = 0; i < newCount; i++) {
             const pos = (i / Math.max(1, newCount - 1)) * (oldGains.length - 1);
             const lo = Math.floor(pos);
@@ -339,19 +344,19 @@ export const equalizerSettings = {
 
 export const binauralDspSettings = {
     isEnabled: () => readBool('binaural-enabled', false),
-    setEnabled: (v) => writeBool('binaural-enabled', v),
+    setEnabled: (v: boolean) => writeBool('binaural-enabled', v),
     getCrossfeedEnabled: () => readBool('binaural-crossfeed-enabled', true),
-    setCrossfeedEnabled: (v) => writeBool('binaural-crossfeed-enabled', v),
+    setCrossfeedEnabled: (v: boolean) => writeBool('binaural-crossfeed-enabled', v),
     getCrossfeedLevel: () => readNum('binaural-crossfeed-level', 0.35),
-    setCrossfeedLevel: (v) => writeNum('binaural-crossfeed-level', v),
-    getHrtfPreset() {
+    setCrossfeedLevel: (v: number) => writeNum('binaural-crossfeed-level', v),
+    getHrtfPreset(): string {
         try {
             return localStorage.getItem('binaural-hrtf-preset') || 'neutral';
         } catch {
             return 'neutral';
         }
     },
-    setHrtfPreset(p) {
+    setHrtfPreset(p: string): void {
         try {
             localStorage.setItem('binaural-hrtf-preset', p);
         } catch {
@@ -359,36 +364,36 @@ export const binauralDspSettings = {
         }
     },
     getWideningEnabled: () => readBool('binaural-widening-enabled', false),
-    setWideningEnabled: (v) => writeBool('binaural-widening-enabled', v),
+    setWideningEnabled: (v: boolean) => writeBool('binaural-widening-enabled', v),
     getWideningAmount: () => readNum('binaural-widening-amount', 0.3),
-    setWideningAmount: (v) => writeNum('binaural-widening-amount', v),
+    setWideningAmount: (v: number) => writeNum('binaural-widening-amount', v),
 };
 
 export const visualizerSettings = {
     isEnabled: () => readBool('visualizer-enabled', true),
-    setEnabled: (v) => writeBool('visualizer-enabled', v),
-    getPreset() {
+    setEnabled: (v: boolean) => writeBool('visualizer-enabled', v),
+    getPreset(): string {
         try {
             return localStorage.getItem('visualizer-preset') || 'lcd';
         } catch {
             return 'lcd';
         }
     },
-    setPreset(p) {
+    setPreset(p: string): void {
         try {
             localStorage.setItem('visualizer-preset', p);
         } catch {
             // ignore
         }
     },
-    getMode() {
+    getMode(): string {
         try {
             return localStorage.getItem('visualizer-mode') || 'blended';
         } catch {
             return 'blended';
         }
     },
-    setMode(m) {
+    setMode(m: string): void {
         try {
             localStorage.setItem('visualizer-mode', m);
         } catch {
@@ -396,20 +401,20 @@ export const visualizerSettings = {
         }
     },
     getSensitivity: () => readNum('visualizer-sensitivity', 1.0),
-    setSensitivity: (v) => writeNum('visualizer-sensitivity', v),
+    setSensitivity: (v: number) => writeNum('visualizer-sensitivity', v),
     getDimAmount: () => readNum('visualizer-dim-amount', 0.3),
-    setDimAmount: (v) => writeNum('visualizer-dim-amount', v),
+    setDimAmount: (v: number) => writeNum('visualizer-dim-amount', v),
     isSmartIntensityEnabled: () => readBool('visualizer-smart-intensity', true),
-    setSmartIntensityEnabled: (v) => writeBool('visualizer-smart-intensity', v),
+    setSmartIntensityEnabled: (v: boolean) => writeBool('visualizer-smart-intensity', v),
     isButterchurnCycleEnabled: () => readBool('butterchurn-cycle', true),
-    setButterchurnCycleEnabled: (v) => writeBool('butterchurn-cycle', v),
+    setButterchurnCycleEnabled: (v: boolean) => writeBool('butterchurn-cycle', v),
     isButterchurnRandomizeEnabled: () => readBool('butterchurn-randomize', true),
-    setButterchurnRandomizeEnabled: (v) => writeBool('butterchurn-randomize', v),
+    setButterchurnRandomizeEnabled: (v: boolean) => writeBool('butterchurn-randomize', v),
     getButterchurnCycleDuration: () => readNum('butterchurn-cycle-duration', 25),
-    setButterchurnCycleDuration: (v) => writeNum('butterchurn-cycle-duration', v),
+    setButterchurnCycleDuration: (v: number) => writeNum('butterchurn-cycle-duration', v),
 };
 
 export const sidebarSettings = {
     isCollapsed: () => readBool('sidebar-collapsed', false),
-    setCollapsed: (v) => writeBool('sidebar-collapsed', v),
+    setCollapsed: (v: boolean) => writeBool('sidebar-collapsed', v),
 };

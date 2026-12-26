@@ -1,19 +1,33 @@
-// js/lyrics.js - offline-only embedded & sibling .lrc lyrics parser and viewer
+// js/lyrics.ts - offline-only embedded & sibling .lrc lyrics parser and viewer
 import { escapeHtml } from './utils.ts';
 
 const LRC_TIME_RE = /\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
 
-export function parseLRC(text) {
+export interface LyricLine {
+    time: number | null;
+    text: string;
+}
+
+export interface ParsedLyrics {
+    lines: LyricLine[];
+    synced: boolean;
+}
+
+interface LyricsContainerEntry {
+    container: HTMLElement;
+    onSeek?: (time: number) => void;
+}
+
+export function parseLRC(text: string): ParsedLyrics {
     if (!text || typeof text !== 'string') return { lines: [], synced: false };
 
-    const lines = [];
+    const lines: LyricLine[] = [];
     let synced = false;
 
     for (const rawLine of text.split(/\r?\n/)) {
         const trimmed = rawLine.trim();
         if (!trimmed) continue;
 
-        // Skip metadata tags like [ar:...], [ti:...], [al:...], [by:...], [offset:...]
         if (/^\[[a-z]+:/i.test(trimmed)) continue;
 
         const matches = [...trimmed.matchAll(LRC_TIME_RE)];
@@ -43,6 +57,12 @@ export function parseLRC(text) {
 }
 
 export class LyricsManager {
+    _cache: Map<string, ParsedLyrics | null>;
+    _currentTrackId: string | null;
+    _currentLyrics: ParsedLyrics | null;
+    _activeIndex: number;
+    _containers: Set<LyricsContainerEntry>;
+
     constructor() {
         this._cache = new Map();
         this._currentTrackId = null;
@@ -51,7 +71,7 @@ export class LyricsManager {
         this._containers = new Set();
     }
 
-    async loadForTrack(track) {
+    async loadForTrack(track: any): Promise<ParsedLyrics | null> {
         if (!track) {
             this._currentTrackId = null;
             this._currentLyrics = null;
@@ -60,7 +80,7 @@ export class LyricsManager {
             return null;
         }
 
-        if (this._currentTrackId === track.id && this._currentLyrics !== undefined) {
+        if (this._currentTrackId === track.id && this._currentLyrics !== null) {
             this.renderAll();
             return this._currentLyrics;
         }
@@ -69,12 +89,12 @@ export class LyricsManager {
         this._activeIndex = -1;
 
         if (this._cache.has(track.id)) {
-            this._currentLyrics = this._cache.get(track.id);
+            this._currentLyrics = this._cache.get(track.id) ?? null;
             this.renderAll();
             return this._currentLyrics;
         }
 
-        let raw = null;
+        let raw: string | null = null;
         if (track.lrcPath) {
             try {
                 raw = await window.electronAPI.readText(track.lrcPath);
@@ -95,20 +115,22 @@ export class LyricsManager {
         return parsed;
     }
 
-    attachContainer(container, onSeek) {
+    attachContainer(container: HTMLElement | null, onSeek?: (time: number) => void): () => void {
         if (!container) return () => {};
-        const entry = { container, onSeek };
+        const entry: LyricsContainerEntry = { container, onSeek };
         this._containers.add(entry);
         this._renderInto(entry);
-        return () => this._containers.delete(entry);
+        return () => {
+            this._containers.delete(entry);
+        };
     }
 
-    clearCache(trackId = null) {
+    clearCache(trackId: string | null = null): void {
         if (trackId) this._cache.delete(trackId);
         else this._cache.clear();
     }
 
-    sync(currentTime) {
+    sync(currentTime: number): void {
         const lyrics = this._currentLyrics;
         if (!lyrics || !lyrics.synced || lyrics.lines.length === 0) return;
 
@@ -135,13 +157,13 @@ export class LyricsManager {
         }
     }
 
-    renderAll() {
+    renderAll(): void {
         for (const entry of this._containers) {
             this._renderInto(entry);
         }
     }
 
-    _renderInto({ container, onSeek }) {
+    _renderInto({ container, onSeek }: LyricsContainerEntry): void {
         const lyrics = this._currentLyrics;
         if (!lyrics || lyrics.lines.length === 0) {
             container.innerHTML =
@@ -158,9 +180,9 @@ export class LyricsManager {
             .join('');
 
         if (onSeek && lyrics.synced) {
-            container.querySelectorAll('.lyric-line[data-time]').forEach((el) => {
+            container.querySelectorAll<HTMLElement>('.lyric-line[data-time]').forEach((el) => {
                 el.addEventListener('click', () => {
-                    const t = parseFloat(el.dataset.time);
+                    const t = parseFloat(el.dataset.time || '');
                     if (Number.isFinite(t)) onSeek(t);
                 });
             });

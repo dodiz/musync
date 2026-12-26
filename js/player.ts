@@ -1,4 +1,4 @@
-// js/player.js - 100% offline local-file audio player
+// js/player.ts - 100% offline local-file audio player
 import { REPEAT_MODE, getTrackArtists, getTrackTitle, getAlbumCover } from './utils.ts';
 import { playbackSettings, replayGainSettings, exponentialVolumeSettings, crossfadeSettings } from './storage.ts';
 import { audioContextManager } from './audio-context.ts';
@@ -7,10 +7,28 @@ import { db } from './db.ts';
 import { localLibrary } from './local-library.ts';
 import { showNotification } from './notifications.ts';
 
-export class Player {
-    static instance = null;
+type PlayerListener = (event: string, payload?: any) => void;
 
-    constructor(audioElement) {
+export class Player {
+    static instance: Player | null = null;
+
+    audio: HTMLAudioElement;
+    queue: any[];
+    originalQueue: any[];
+    currentIndex: number;
+    currentTrack: any;
+    currentObjectUrl: string | null;
+    repeatMode: string;
+    shuffle: boolean;
+    volume: number;
+    speed: number;
+    _listeners: Set<PlayerListener>;
+    _historyLoggedId: string | null;
+    _sleepTimer: ReturnType<typeof setTimeout> | null;
+    _sleepEndsAt: number | null;
+    _audioCtxInitialized: boolean;
+
+    constructor(audioElement: HTMLAudioElement) {
         this.audio = audioElement;
         this.queue = [];
         this.originalQueue = [];
@@ -35,19 +53,21 @@ export class Player {
         this.applyVolume();
     }
 
-    static initialize(audioElement) {
+    static initialize(audioElement: HTMLAudioElement): Player {
         if (!Player.instance) {
             Player.instance = new Player(audioElement);
         }
         return Player.instance;
     }
 
-    subscribe(fn) {
+    subscribe(fn: PlayerListener): () => void {
         this._listeners.add(fn);
-        return () => this._listeners.delete(fn);
+        return () => {
+            this._listeners.delete(fn);
+        };
     }
 
-    _emit(event, payload = {}) {
+    _emit(event: string, payload: Record<string, any> = {}): void {
         for (const fn of this._listeners) {
             try {
                 fn(event, payload);
@@ -57,7 +77,7 @@ export class Player {
         }
     }
 
-    _ensureAudioContext() {
+    _ensureAudioContext(): void {
         if (this._audioCtxInitialized) {
             if (audioContextManager.audioContext?.state === 'suspended') {
                 audioContextManager.audioContext.resume().catch(() => {});
@@ -73,7 +93,7 @@ export class Player {
         }
     }
 
-    _bindAudioEvents() {
+    _bindAudioEvents(): void {
         this.audio.addEventListener('play', () => {
             this._ensureAudioContext();
             this._updateMediaSessionState('playing');
@@ -125,17 +145,17 @@ export class Player {
         });
     }
 
-    get duration() {
+    get duration(): number {
         const d = this.audio.duration;
         if (Number.isFinite(d) && d > 0) return d;
         return this.currentTrack?.duration || 0;
     }
 
-    get isPlaying() {
+    get isPlaying(): boolean {
         return !this.audio.paused && !this.audio.ended;
     }
 
-    setQueue(tracks, startIndex = 0) {
+    setQueue(tracks: any[], startIndex = 0): void {
         const hydrated = localLibrary.hydrateTracks(tracks || []).filter(Boolean);
         this.originalQueue = [...hydrated];
         if (hydrated.length === 0) {
@@ -161,7 +181,7 @@ export class Player {
         this._emit('queue');
     }
 
-    enqueue(track, playNext = false) {
+    enqueue(track: any, playNext = false): void {
         if (!track) return;
         const t = localLibrary.getTrackById(track.id) || track;
         if (!this.queue.length) {
@@ -179,7 +199,7 @@ export class Player {
         this._emit('queue');
     }
 
-    removeFromQueue(index) {
+    removeFromQueue(index: number): void {
         if (index < 0 || index >= this.queue.length) return;
         const [removed] = this.queue.splice(index, 1);
         if (removed) {
@@ -199,20 +219,20 @@ export class Player {
         this._emit('queue');
     }
 
-    clearQueue() {
+    clearQueue(): void {
         this.queue = this.currentTrack ? [this.currentTrack] : [];
         this.originalQueue = [...this.queue];
         this.currentIndex = this.currentTrack ? 0 : -1;
         this._emit('queue');
     }
 
-    async playIndex(index) {
+    async playIndex(index: number): Promise<void> {
         if (index < 0 || index >= this.queue.length) return;
         this.currentIndex = index;
         await this.playCurrent();
     }
 
-    async playCurrent() {
+    async playCurrent(): Promise<void> {
         const track = this.queue[this.currentIndex];
         if (!track) return;
 
@@ -234,14 +254,14 @@ export class Player {
         try {
             this._ensureAudioContext();
             await this.audio.play();
-        } catch (err) {
+        } catch (err: any) {
             if (err?.name !== 'AbortError') {
                 console.warn('[player] play failed:', err);
             }
         }
     }
 
-    togglePlay() {
+    togglePlay(): void {
         if (!this.currentTrack) {
             if (this.queue.length > 0) this.playCurrent();
             return;
@@ -256,7 +276,7 @@ export class Player {
         }
     }
 
-    stop() {
+    stop(): void {
         this.audio.pause();
         this.audio.removeAttribute('src');
         this.currentTrack = null;
@@ -264,7 +284,7 @@ export class Player {
         this._emit('state', { playing: false });
     }
 
-    prev() {
+    prev(): void {
         if (this.queue.length === 0) return;
         if (this.audio.currentTime > 3) {
             this.audio.currentTime = 0;
@@ -281,7 +301,7 @@ export class Player {
         this.playCurrent();
     }
 
-    next(auto = false) {
+    next(auto = false): void {
         if (this.queue.length === 0) return;
         if (this.currentIndex + 1 < this.queue.length) {
             this.currentIndex++;
@@ -295,26 +315,26 @@ export class Player {
         }
     }
 
-    seek(seconds) {
+    seek(seconds: number): void {
         const d = this.duration;
         if (!Number.isFinite(d) || d <= 0) return;
         this.audio.currentTime = Math.max(0, Math.min(d, seconds));
     }
 
-    seekRatio(ratio) {
+    seekRatio(ratio: number): void {
         const d = this.duration;
         if (!Number.isFinite(d) || d <= 0) return;
         this.audio.currentTime = Math.max(0, Math.min(1, ratio)) * d;
     }
 
-    setVolume(value) {
+    setVolume(value: number): void {
         this.volume = Math.max(0, Math.min(1, Number(value) || 0));
         playbackSettings.setVolume(this.volume);
         this.applyVolume();
         this._emit('volume', { volume: this.volume });
     }
 
-    applyVolume() {
+    applyVolume(): void {
         const curved = exponentialVolumeSettings.applyCurve(this.volume);
         const rgScale = getReplayGainScale(this.currentTrack?.replayGain || null, {
             mode: replayGainSettings.getMode(),
@@ -329,14 +349,14 @@ export class Player {
         }
     }
 
-    setSpeed(rate) {
+    setSpeed(rate: number): void {
         this.speed = Math.max(0.25, Math.min(3, Number(rate) || 1));
         this.audio.playbackRate = this.speed;
         playbackSettings.setSpeed(this.speed);
         this._emit('speed', { speed: this.speed });
     }
 
-    toggleShuffle() {
+    toggleShuffle(): void {
         this.shuffle = !this.shuffle;
         playbackSettings.setShuffle(this.shuffle);
         if (this.queue.length > 1) {
@@ -351,27 +371,22 @@ export class Player {
                 this.currentIndex = current ? 0 : -1;
             } else {
                 this.queue = [...this.originalQueue];
-                this.currentIndex = current
-                    ? Math.max(
-                          0,
-                          this.queue.findIndex((t) => t.id === current.id)
-                      )
-                    : -1;
+                this.currentIndex = current ? Math.max(0, this.queue.findIndex((t) => t.id === current.id)) : -1;
             }
         }
         this._emit('shuffle', { shuffle: this.shuffle });
         this._emit('queue');
     }
 
-    cycleRepeat() {
+    cycleRepeat(): void {
         const order = [REPEAT_MODE.OFF, REPEAT_MODE.ALL, REPEAT_MODE.ONE];
-        const nextIdx = (order.indexOf(this.repeatMode) + 1) % order.length;
+        const nextIdx = (order.indexOf(this.repeatMode as any) + 1) % order.length;
         this.repeatMode = order[nextIdx];
         playbackSettings.setRepeat(this.repeatMode);
         this._emit('repeat', { repeatMode: this.repeatMode });
     }
 
-    setSleepTimer(minutes) {
+    setSleepTimer(minutes: number): void {
         this.clearSleepTimer();
         if (!minutes || minutes <= 0) return;
         this._sleepEndsAt = Date.now() + minutes * 60 * 1000;
@@ -389,16 +404,16 @@ export class Player {
         this._emit('sleep-timer', { endsAt: this._sleepEndsAt });
     }
 
-    clearSleepTimer() {
+    clearSleepTimer(): void {
         if (this._sleepTimer) clearTimeout(this._sleepTimer);
         this._sleepTimer = null;
         this._sleepEndsAt = null;
         this._emit('sleep-timer', { endsAt: null });
     }
 
-    _setupMediaSession() {
+    _setupMediaSession(): void {
         if (!('mediaSession' in navigator)) return;
-        const set = (action, handler) => {
+        const set = (action: MediaSessionAction, handler: MediaSessionActionHandler) => {
             try {
                 navigator.mediaSession.setActionHandler(action, handler);
             } catch {
@@ -414,18 +429,18 @@ export class Player {
         });
     }
 
-    _updateMediaSessionMetadata(track) {
+    _updateMediaSessionMetadata(track: any): void {
         if (!('mediaSession' in navigator) || typeof MediaMetadata === 'undefined') return;
         const cover = getAlbumCover(track);
         navigator.mediaSession.metadata = new MediaMetadata({
             title: getTrackTitle(track),
             artist: getTrackArtists(track),
             album: track.album?.title || '',
-            artwork: cover && cover.startsWith('blob:') ? [{ src: cover }] : [],
+            artwork: cover && (cover.startsWith('blob:') || cover.startsWith('local-media:')) ? [{ src: cover }] : [],
         });
     }
 
-    _updateMediaSessionState(state) {
+    _updateMediaSessionState(state: MediaSessionPlaybackState): void {
         if (!('mediaSession' in navigator)) return;
         try {
             navigator.mediaSession.playbackState = state;
@@ -434,7 +449,7 @@ export class Player {
         }
     }
 
-    _updatePositionState() {
+    _updatePositionState(): void {
         if (!('mediaSession' in navigator) || !navigator.mediaSession.setPositionState) return;
         const d = this.duration;
         if (!Number.isFinite(d) || d <= 0) return;
@@ -449,8 +464,7 @@ export class Player {
         }
     }
 
-    // Exported helper for crossfade toggle reference in UI
-    isCrossfadeEnabled() {
+    isCrossfadeEnabled(): boolean {
         return crossfadeSettings.isEnabled();
     }
 }

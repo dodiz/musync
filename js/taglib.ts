@@ -115,8 +115,8 @@ export async function addMetadataWithTagLib(
                                 worker.onmessage = (e: MessageEvent<TagLibFileResponse>) => {
                                     const { data, error } = e.data;
 
-                                    if (error) {
-                                        reject(new Error(error));
+                                    if (error || !data) {
+                                        reject(new Error(error || 'TagLib failed'));
                                     } else {
                                         resolve(data);
                                     }
@@ -169,8 +169,8 @@ export async function getMetadataWithTagLib(
                             worker.onmessage = (e: MessageEvent<TagLibMetadataResponse>) => {
                                 const { data, error } = e.data;
 
-                                if (error) {
-                                    reject(new Error(error));
+                                if (error || !data) {
+                                    reject(new Error(error || 'TagLib failed'));
                                 } else {
                                     resolve(data);
                                 }

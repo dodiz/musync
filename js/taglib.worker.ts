@@ -63,14 +63,16 @@ export async function addMetadataToAudio(message: _AddMetadataMessage): Promise<
 
     const ref =
         audioRef ??
-        (await doTimedAsync(
-            `Opening file (${audioData.constructor.name})`,
-            async () => await getFileRefFromAudioData(audioData)
-        ));
+        (audioData
+            ? await doTimedAsync(
+                  `Opening file (${audioData.constructor.name})`,
+                  async () => await getFileRefFromAudioData(audioData)
+              )
+            : null);
 
     if (!ref || !ref.isValid) {
         console.warn('taglib-ts: failed to open file');
-        return audioData;
+        return audioData ?? new Uint8Array();
     }
 
     const underlying = ref.file();
@@ -136,7 +138,7 @@ export async function addMetadataToAudio(message: _AddMetadataMessage): Promise<
         if (isrc) props.replace('ISRC', [isrc]);
         if (isrc && isMp4) {
             const mp4Tag = underlying.tag();
-            mp4Tag.setItem('xid ', Mp4Item.fromStringList([`:isrc:${isrc}`]));
+            mp4Tag?.setItem('xid ', Mp4Item.fromStringList([`:isrc:${isrc}`]));
         }
         if (upc) props.replace('UPC', [upc]);
         if (lyrics) props.replace('LYRICS', [lyrics.replace(/\r/g, '').replace(/\n/g, '\r\n')]);
@@ -145,7 +147,7 @@ export async function addMetadataToAudio(message: _AddMetadataMessage): Promise<
             if (isMp4) {
                 // rtng is a byte item - must be set directly on the Mp4Tag
                 const mp4Tag = underlying.tag();
-                mp4Tag.setItem('rtng', Mp4Item.fromByte(explicit ? 1 : 0));
+                mp4Tag?.setItem('rtng', Mp4Item.fromByte(explicit ? 1 : 0));
             } else {
                 props.replace('ITUNESADVISORY', [explicit ? '1' : '0']);
             }
@@ -153,7 +155,7 @@ export async function addMetadataToAudio(message: _AddMetadataMessage): Promise<
 
         if (stik != null && isMp4) {
             const mp4Tag = underlying.tag();
-            mp4Tag.setItem('stik', Mp4Item.fromByte(stik));
+            mp4Tag?.setItem('stik', Mp4Item.fromByte(stik));
         }
 
         for (const [key, value] of Object.entries(extra || {})) {
@@ -176,7 +178,7 @@ export async function addMetadataToAudio(message: _AddMetadataMessage): Promise<
     });
 
     const file = ref.file();
-    if (!file) return audioData;
+    if (!file) return audioData ?? new Uint8Array();
     const stream = file.stream();
 
     if (stream instanceof ChunkedByteVectorStream) {
@@ -201,7 +203,7 @@ export async function addMetadataToAudio(message: _AddMetadataMessage): Promise<
     }
 
     console.warn('taglib-ts: unexpected stream type after saving file', stream);
-    return audioData;
+    return audioData ?? new Uint8Array();
 }
 
 export async function getMetadataFromAudio(message: _GetMetadataMessage): Promise<TagLibReadMetadata> {
@@ -210,10 +212,12 @@ export async function getMetadataFromAudio(message: _GetMetadataMessage): Promis
 
     const ref =
         audioRef ??
-        (await doTimedAsync(
-            `Opening file (${audioData.constructor.name})`,
-            async () => await getFileRefFromAudioData(audioData)
-        ));
+        (audioData
+            ? await doTimedAsync(
+                  `Opening file (${audioData.constructor.name})`,
+                  async () => await getFileRefFromAudioData(audioData)
+              )
+            : null);
 
     if (!ref || !ref.isValid) return data;
 
@@ -262,9 +266,9 @@ export async function getMetadataFromAudio(message: _GetMetadataMessage): Promis
 
     if (isMp4) {
         const mp4Tag = underlying.tag();
-        data.explicit = mp4Tag.item('rtng')?.toByte() === 1;
+        data.explicit = mp4Tag?.item('rtng')?.toByte() === 1;
         if (!data.lyrics) {
-            const lyrItem = mp4Tag.item('©lyr');
+            const lyrItem = mp4Tag?.item('©lyr');
             const lyrText = lyrItem?.toStringList?.()?.[0];
             if (lyrText) data.lyrics = lyrText;
         }
@@ -314,9 +318,10 @@ if (isWorker) {
         }
 
         switch (event.data.type) {
-            case 'Add':
-                if ((event.data as AddMetadataMessage).cover?.data?.buffer instanceof ArrayBuffer) {
-                    transfer.push((event.data as AddMetadataMessage).cover.data.buffer);
+            case 'Add': {
+                const addMsg = event.data as AddMetadataMessage;
+                if (addMsg.cover?.data?.buffer instanceof ArrayBuffer) {
+                    transfer.push(addMsg.cover.data.buffer);
                 }
 
                 try {
@@ -346,6 +351,7 @@ if (isWorker) {
                     );
                 }
                 break;
+            }
 
             case 'Get':
                 try {

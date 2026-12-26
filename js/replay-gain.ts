@@ -1,11 +1,20 @@
-function finiteReplayGainNumber(value) {
+function finiteReplayGainNumber(value: unknown): number | null {
     if (typeof value === 'string' && value.trim() === '') return null;
     const parsed =
         typeof value === 'number' ? value : typeof value === 'string' ? Number.parseFloat(value) : Number.NaN;
     return Number.isFinite(parsed) ? parsed : null;
 }
 
-export function getReplayGainScale(rgValues = null, { mode = 'off', preampDb = 0 } = {}) {
+export function getReplayGainScale(
+    rgValues: {
+        trackReplayGain?: unknown;
+        albumReplayGain?: unknown;
+        programLoudnessLufs?: unknown;
+        trackPeakAmplitude?: unknown;
+        albumPeakAmplitude?: unknown;
+    } | null = null,
+    { mode = 'off', preampDb = 0 }: { mode?: string; preampDb?: unknown } = {}
+): number {
     if (mode === 'off' || !rgValues) return 1;
 
     const trackGainDb = finiteReplayGainNumber(rgValues.trackReplayGain);

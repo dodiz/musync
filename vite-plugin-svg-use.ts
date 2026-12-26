@@ -152,7 +152,7 @@ export default function viteSvgUsePlugin(): Plugin {
 
                         delete attrs['use'];
 
-                        const filePath = resolveSvg(config.root, ctx.filename || '', src);
+                        const filePath = resolveSvg(config.root, ctx.filename || '', src || '');
 
                         watched.add(filePath);
 

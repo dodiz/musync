@@ -12,7 +12,7 @@ const IR_LENGTH = 256; // samples
  * @param {number} azimuthRad - Azimuth in radians (0 = front, positive = right)
  * @returns {number} ITD in seconds (positive = right ear leads)
  */
-function calculateITD(azimuthRad) {
+function calculateITD(azimuthRad: number): number {
     const absAz = Math.abs(azimuthRad);
     if (absAz <= Math.PI / 2) {
         return (HEAD_RADIUS / SPEED_OF_SOUND) * (absAz + Math.sin(absAz));
@@ -28,7 +28,7 @@ function calculateITD(azimuthRad) {
  * @param {number} azimuthRad - Absolute azimuth in radians
  * @returns {number} Attenuation factor (0-1) for the shadowed ear
  */
-function calculateHeadShadow(frequency, azimuthRad) {
+function calculateHeadShadow(frequency: number, azimuthRad: number): number {
     const absAz = Math.abs(azimuthRad);
     if (absAz < 0.01) return 1.0; // Source in front, no shadow
 
@@ -48,7 +48,7 @@ function calculateHeadShadow(frequency, azimuthRad) {
  * @param {number} [elevationDeg=0] - Elevation in degrees (currently simplified)
  * @returns {AudioBuffer} Stereo AudioBuffer with HRTF IR
  */
-export function generateHRTF(audioContext, azimuthDeg, elevationDeg = 0) {
+export function generateHRTF(audioContext: BaseAudioContext, azimuthDeg: number, elevationDeg = 0): AudioBuffer {
     const sampleRate = audioContext.sampleRate;
     const buffer = audioContext.createBuffer(2, IR_LENGTH, sampleRate);
 
@@ -160,7 +160,10 @@ export const CHANNEL_ANGLES_51 = [
  * @param {string} [preset='studio'] - HRTF preset name
  * @returns {Promise<Map<number, {left: AudioBuffer, right: AudioBuffer, stereo: AudioBuffer}>>}
  */
-export async function generateHRTFSet(audioContext, preset = 'studio') {
+export async function generateHRTFSet(
+    audioContext: BaseAudioContext,
+    preset: keyof typeof HRTF_PRESETS = 'studio'
+) {
     const presetConfig = HRTF_PRESETS[preset] || HRTF_PRESETS.studio;
     const angleScale = presetConfig.angleScale;
     const results = new Map();
@@ -200,7 +203,7 @@ export async function generateHRTFSet(audioContext, preset = 'studio') {
  * Extract a single channel from a stereo buffer into a mono AudioBuffer.
  * ConvolverNode requires the IR buffer channel count to match input or be mono.
  */
-function extractChannel(audioContext, stereoBuffer, channelIndex) {
+function extractChannel(audioContext: BaseAudioContext, stereoBuffer: AudioBuffer, channelIndex: number): AudioBuffer {
     const mono = audioContext.createBuffer(1, stereoBuffer.length, audioContext.sampleRate);
     mono.copyToChannel(stereoBuffer.getChannelData(channelIndex), 0);
     return mono;

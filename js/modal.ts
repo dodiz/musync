@@ -1,7 +1,8 @@
-const escapeHtml = (str) =>
+// js/modal.ts - lightweight modal helper
+const escapeHtml = (str: unknown) =>
     String(str).replace(
         /[&<>"']/g,
-        (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]
+        (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] ?? c
     );
 
 const SVG_X =
@@ -23,16 +24,27 @@ const CLOSE_SELECTORS = [
 const FOCUSABLE =
     'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-const stack = [];
+interface ModalElement extends HTMLElement {
+    _modalClose?: () => void;
+}
+
+interface StackEntry {
+    el: ModalElement;
+    restore: Element | null;
+}
+
+const stack: StackEntry[] = [];
 let started = false;
 
-const isOpen = (el) => el.isConnected && el.classList.contains('active') && getComputedStyle(el).display !== 'none';
+const isOpen = (el: HTMLElement) =>
+    el.isConnected && el.classList.contains('active') && getComputedStyle(el).display !== 'none';
 
-const contentOf = (el) => el.querySelector(':scope > .modal-content') || el.querySelector('.modal-content') || el;
+const contentOf = (el: HTMLElement): HTMLElement =>
+    el.querySelector<HTMLElement>(':scope > .modal-content') || el.querySelector<HTMLElement>('.modal-content') || el;
 
-const visible = (el) => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+const visible = (el: HTMLElement) => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
 
-function decorate(el) {
+function decorate(el: HTMLElement) {
     const content = contentOf(el);
     if (content.hasAttribute('role')) return;
     content.setAttribute('role', 'dialog');
@@ -45,7 +57,7 @@ function decorate(el) {
     }
 }
 
-function onOpened(el) {
+function onOpened(el: ModalElement) {
     if (stack.some((e) => e.el === el)) return;
     decorate(el);
     stack.push({ el, restore: document.activeElement });
@@ -54,24 +66,24 @@ function onOpened(el) {
         if (!isOpen(el) || el.contains(document.activeElement)) return;
         const content = contentOf(el);
         const target =
-            content.querySelector('[autofocus]') ||
+            content.querySelector<HTMLElement>('[autofocus]') ||
             (matchMedia('(pointer: fine)').matches &&
-                [
-                    ...content.querySelectorAll(
+                Array.from(
+                    content.querySelectorAll<HTMLElement>(
                         'input:is([type="text"], [type="email"], [type="password"], [type="search"], [type="url"], :not([type])):not([disabled]), textarea'
-                    ),
-                ].find(visible)) ||
+                    )
+                ).find(visible)) ||
             content;
         target.focus({ preventScroll: true });
     });
 }
 
-function onClosed(entry) {
+function onClosed(entry: StackEntry) {
     const i = stack.indexOf(entry);
     if (i === -1) return;
     stack.splice(i, 1);
     if (!stack.length) document.documentElement.classList.remove('modal-open');
-    const { restore } = entry;
+    const restore = entry.restore as HTMLElement | null;
     if (restore?.isConnected && typeof restore.focus === 'function' && !stack.length) {
         restore.focus({ preventScroll: true });
     }
@@ -79,39 +91,39 @@ function onClosed(entry) {
 
 function sync() {
     for (const entry of stack.slice()) if (!isOpen(entry.el)) onClosed(entry);
-    document.querySelectorAll('.modal.active').forEach((el) => {
+    document.querySelectorAll<ModalElement>('.modal.active').forEach((el) => {
         if (isOpen(el)) onOpened(el);
     });
 }
 
-export function closeModal(el) {
+export function closeModal(el: ModalElement | null | undefined) {
     if (!el) return;
     if (typeof el._modalClose === 'function') return el._modalClose();
     const gone = () => !isOpen(el);
     for (const sel of CLOSE_SELECTORS) {
-        const btn = [...el.querySelectorAll(sel)].find(visible);
+        const btn = Array.from(el.querySelectorAll<HTMLElement>(sel)).find(visible);
         if (btn) {
             btn.click();
             if (gone()) return;
         }
     }
-    el.querySelector(':scope > .modal-overlay')?.click();
+    el.querySelector<HTMLElement>(':scope > .modal-overlay')?.click();
     if (gone()) return;
     el.classList.remove('active');
     if (!el.id) setTimeout(() => el.remove(), 160);
 }
 
-export function openModal(el) {
+export function openModal(el: HTMLElement | null | undefined) {
     el?.classList.add('active');
 }
 
-export const topModal = () => stack.at(-1)?.el ?? null;
+export const topModal = (): ModalElement | null => stack.at(-1)?.el ?? null;
 
-function onKeydown(e) {
+function onKeydown(e: KeyboardEvent) {
     const top = topModal();
     if (!top) return;
     if (e.key === 'Escape') {
-        if (e.isComposing || e.target?.tagName === 'SELECT') return;
+        if (e.isComposing || (e.target as HTMLElement | null)?.tagName === 'SELECT') return;
         e.preventDefault();
         e.stopImmediatePropagation();
         closeModal(top);
@@ -119,14 +131,14 @@ function onKeydown(e) {
     }
     if (e.key === 'Tab') {
         const content = contentOf(top);
-        const items = [...content.querySelectorAll(FOCUSABLE)].filter(visible);
+        const items = Array.from(content.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(visible);
         if (!items.length) {
             e.preventDefault();
             content.focus();
             return;
         }
         const first = items[0];
-        const last = items.at(-1);
+        const last = items.at(-1)!;
         if (!content.contains(document.activeElement)) {
             e.preventDefault();
             first.focus();
@@ -161,9 +173,32 @@ export function initModals() {
     sync();
 }
 
-export function createModal({ title, content, description, size = 'md', actions = [], className = '', onClose } = {}) {
+export interface ModalAction {
+    label: string;
+    variant?: 'primary' | 'danger' | 'secondary';
+    close?: boolean;
+    onClick?: (ctx: { close: () => void; modal: HTMLElement; body: HTMLElement }) => unknown;
+}
+
+export function createModal({
+    title,
+    content,
+    description,
+    size = 'md',
+    actions = [],
+    className = '',
+    onClose,
+}: {
+    title?: string;
+    content?: string | Node;
+    description?: string;
+    size?: string;
+    actions?: ModalAction[];
+    className?: string;
+    onClose?: () => void;
+} = {}) {
     initModals();
-    const modal = document.createElement('div');
+    const modal = document.createElement('div') as ModalElement;
     modal.className = 'modal';
     modal.innerHTML = `
         <div class="modal-overlay"></div>
@@ -179,7 +214,7 @@ export function createModal({ title, content, description, size = 'md', actions 
             ${actions.length ? '<div class="modal-actions"></div>' : ''}
         </div>`;
 
-    const body = modal.querySelector('.modal-body');
+    const body = modal.querySelector<HTMLElement>('.modal-body')!;
     if (typeof content === 'string') body.innerHTML = content;
     else if (content instanceof Node) body.appendChild(content);
 
@@ -193,7 +228,7 @@ export function createModal({ title, content, description, size = 'md', actions 
     };
     modal._modalClose = close;
 
-    const footer = modal.querySelector('.modal-actions');
+    const footer = modal.querySelector<HTMLElement>('.modal-actions');
     for (const a of actions) {
         const btn = document.createElement('button');
         btn.type = 'button';
@@ -204,18 +239,18 @@ export function createModal({ title, content, description, size = 'md', actions 
             const keepOpen = (await a.onClick?.({ close, modal, body })) === false;
             if (a.close !== false && !keepOpen) close();
         });
-        footer.appendChild(btn);
+        footer?.appendChild(btn);
     }
 
-    modal.querySelector('.modal-overlay').addEventListener('click', close);
-    modal.querySelector('.modal-x').addEventListener('click', close);
+    modal.querySelector('.modal-overlay')?.addEventListener('click', close);
+    modal.querySelector('.modal-x')?.addEventListener('click', close);
 
     document.body.appendChild(modal);
     modal.classList.add('active');
     return { modal, body, close };
 }
 
-export function removeModal(el) {
+export function removeModal(el: HTMLElement | null | undefined) {
     if (!el) return;
     el.classList.remove('active');
     setTimeout(() => el.remove(), 160);

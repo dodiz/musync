@@ -4306,7 +4306,7 @@ const RAW_FLAT_LINE = `
  * @param {string} raw - Raw text data
  * @returns {Array<{freq: number, gain: number}>}
  */
-function parseRawData(raw) {
+function parseRawData(raw: string): Array<{ freq: number; gain: number }> {
     if (!raw) return [];
 
     const lines = raw.trim().split('\n');
@@ -4316,7 +4316,7 @@ function parseRawData(raw) {
     const firstLine = lines[0].trim();
 
     // Determine separator
-    let delimiter = /\s+/;
+    let delimiter: string | RegExp = /\s+/;
     if (firstLine.indexOf(';') > -1) delimiter = ';';
     else if (firstLine.indexOf(',') > -1) delimiter = ',';
     else if (firstLine.indexOf('\t') > -1) delimiter = '\t';
@@ -4327,16 +4327,16 @@ function parseRawData(raw) {
 
     const hasHeader = /[a-zA-Z]/.test(firstLine);
     if (hasHeader) {
-        const headers = firstLine.split(delimiter).map((h) => h.trim().toLowerCase().replace(/['"]+/g, ''));
-        const fIdx = headers.findIndex((h) => h.includes('freq') || h === 'f');
+        const headers = firstLine.split(delimiter).map((h: string) => h.trim().toLowerCase().replace(/['"]+/g, ''));
+        const fIdx = headers.findIndex((h: string) => h.includes('freq') || h === 'f');
         if (fIdx > -1) freqIdx = fIdx;
 
-        const rIdx = headers.findIndex((h) => h === 'raw');
+        const rIdx = headers.findIndex((h: string) => h === 'raw');
         if (rIdx > -1) {
             gainIdx = rIdx;
         } else {
             const splIdx = headers.findIndex(
-                (h) => h.includes('spl') || h.includes('gain') || h.includes('db') || h.includes('mag')
+                (h: string) => h.includes('spl') || h.includes('gain') || h.includes('db') || h.includes('mag')
             );
             if (splIdx > -1 && splIdx !== freqIdx) gainIdx = splIdx;
         }

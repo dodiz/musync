@@ -1,6 +1,6 @@
 const ISO = /^P(?:(\d+(?:\.\d+)?)D)?(?:T(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?)?$/i;
 
-export function toSeconds(value) {
+export function toSeconds(value: unknown): number {
     if (typeof value === 'number') return Number.isFinite(value) && value > 0 ? value : 0;
     if (typeof value !== 'string') return 0;
     const s = value.trim();
@@ -12,7 +12,7 @@ export function toSeconds(value) {
     return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
-export function normalizeTrackDurations(tracks) {
+export function normalizeTrackDurations(tracks: any[]): boolean {
     let changed = false;
     if (!Array.isArray(tracks)) return changed;
     for (const t of tracks) {

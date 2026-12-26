@@ -1,16 +1,76 @@
-// js/metadata.js - Electron local audio metadata reader via TagLib WASM
+// js/metadata.ts - Electron local audio metadata reader via TagLib WASM
 import { getMetadataWithTagLib } from './taglib.ts';
 
 export const COVER_PLACEHOLDER = '/images/cover-placeholder.svg';
 
-function parseReplayGainDb(val) {
+export interface ReplayGainValues {
+    trackReplayGain: number | null;
+    albumReplayGain: number | null;
+    trackPeakAmplitude: number | null;
+    albumPeakAmplitude: number | null;
+}
+
+export interface Track {
+    id: string;
+    title: string;
+    artists: Array<{ name: string }>;
+    artist: { name: string };
+    album: {
+        id: string;
+        title: string;
+        artist: { name: string };
+        cover: string;
+        releaseDate: string | null;
+    };
+    trackNumber: number | null;
+    discNumber: number | null;
+    duration: number;
+    bpm: number | null;
+    copyright: string | null;
+    explicit: boolean;
+    replayGain: ReplayGainValues | null;
+    lyrics: string | null;
+    lrcPath: string | null;
+    isLocal: boolean;
+    filePath: string;
+    mediaUrl: string;
+    filename: string;
+    folderId: string;
+    folderName: string;
+    relativePath: string;
+    dirPath: string;
+    lastModified: number;
+    size: number;
+    _ownsCoverUrl: boolean;
+    _playlistFolderId?: string;
+}
+
+export interface FileEntry {
+    path: string;
+    name: string;
+    relativePath: string;
+    dir: string;
+    size: number;
+    lastModified: number;
+    file?: File;
+}
+
+export interface ReadTrackOptions {
+    id?: string;
+    folderId?: string;
+    folderName?: string;
+    siblingCoverPath?: string | null;
+    siblingLrcPath?: string | null;
+}
+
+function parseReplayGainDb(val: unknown): number | null {
     if (val === null || val === undefined) return null;
     if (typeof val === 'number') return Number.isFinite(val) ? val : null;
     const parsed = Number.parseFloat(String(val));
     return Number.isFinite(parsed) ? parsed : null;
 }
 
-function splitArtists(raw) {
+function splitArtists(raw: unknown): string[] {
     if (!raw) return [];
     return String(raw)
         .split(/\s*(?:;|\/|,|\bfeat\.?\b|\bft\.?\b)\s*/i)
@@ -20,17 +80,15 @@ function splitArtists(raw) {
 
 /**
  * Reads metadata from a local audio file via Electron IPC + TagLib WASM.
- * @param {object} fileEntry - { path, name, relativePath, dir, size, lastModified }
- * @param {object} opts - { id, folderId, folderName, siblingCoverPath, siblingLrcPath }
  */
-export async function readTrackMetadata(fileEntry, opts = {}) {
+export async function readTrackMetadata(fileEntry: FileEntry, opts: ReadTrackOptions = {}): Promise<Track> {
     const filename = fileEntry.name || 'Unknown Track';
     const relativePath = fileEntry.relativePath || filename;
     const folderId = opts.folderId || 'local';
     const folderName = opts.folderName || 'Local Folder';
     const api = window.electronAPI;
 
-    const metadata = {
+    const metadata: Track = {
         id: opts.id || `local:${folderId}:${relativePath}`,
         title: filename.replace(/\.[^/.]+$/, ''),
         artists: [{ name: 'Unknown Artist' }],
@@ -112,7 +170,8 @@ export async function readTrackMetadata(fileEntry, opts = {}) {
             }
 
             if (data.cover?.data?.length) {
-                const blob = new Blob([data.cover.data], { type: data.cover.type || 'image/jpeg' });
+                const coverBytes = new Uint8Array(data.cover.data);
+                const blob = new Blob([coverBytes], { type: data.cover.type || 'image/jpeg' });
                 metadata.album.cover = URL.createObjectURL(blob);
                 metadata._ownsCoverUrl = true;
             }

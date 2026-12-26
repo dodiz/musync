@@ -18,7 +18,22 @@ const DB_DIVISOR = 40;
  * @param {number} sr - Sample rate
  * @returns {number} Magnitude in dB
  */
-function calculateBiquadResponse(f, band, sr = DEFAULT_SR) {
+interface FreqPoint {
+    freq: number;
+    gain: number;
+}
+
+interface EqBand {
+    id?: number;
+    type: string;
+    freq: number;
+    gain: number;
+    q: number;
+    enabled: boolean;
+    channel?: string;
+}
+
+function calculateBiquadResponse(f: number, band: EqBand, sr = DEFAULT_SR): number {
     if (!band.enabled) return 0;
     if (!band.type || band.type.length === 0) return 0;
     const w = (2 * PI * band.freq) / sr;
@@ -81,7 +96,7 @@ function calculateBiquadResponse(f, band, sr = DEFAULT_SR) {
  * @param {Array<{freq: number, gain: number}>} data - Frequency response data
  * @returns {number} Interpolated gain value
  */
-function interpolate(freq, data) {
+function interpolate(freq: number, data: FreqPoint[]): number {
     if (data.length === 0) return 0;
     if (freq <= data[0].freq) return data[0].gain;
     if (freq >= data[data.length - 1].freq) return data[data.length - 1].gain;
@@ -105,7 +120,7 @@ function interpolate(freq, data) {
  * @param {Array<{freq: number, gain: number}>} [target] - Optional target curve
  * @returns {number} Midrange average, or alignment offset when target is provided
  */
-function getNormalizationOffset(measurement, target) {
+function getNormalizationOffset(measurement: FreqPoint[], target?: FreqPoint[]): number {
     if (!target) {
         let sum = 0,
             count = 0;
@@ -144,9 +159,9 @@ function getNormalizationOffset(measurement, target) {
  * @returns {Array<{id: number, type: string, freq: number, gain: number, q: number, enabled: boolean}>}
  */
 function runAutoEqAlgorithm(
-    measurement,
-    target,
-    bandCount,
+    measurement: FreqPoint[],
+    target: FreqPoint[],
+    bandCount: number,
     maxFreq = 16000,
     minFreq = 20,
     maxQ = 5.0,

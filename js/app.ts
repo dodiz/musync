@@ -1,4 +1,4 @@
-// js/app.js - offline Electron desktop music player entry point
+// js/app.ts - offline Electron desktop music player entry point
 import '@fontsource-variable/inter';
 import { db } from './db.ts';
 import { localLibrary } from './local-library.ts';
@@ -20,7 +20,7 @@ async function boot() {
 
     await db.open();
 
-    const audioEl = document.getElementById('audio-player');
+    const audioEl = document.getElementById('audio-player') as HTMLAudioElement;
     const player = Player.initialize(audioEl);
     const ui = new UIRenderer(player);
     await ui.init();
@@ -37,7 +37,7 @@ async function boot() {
             playing: player.isPlaying,
         });
     };
-    player.subscribe((ev) => {
+    player.subscribe((ev: string) => {
         if (ev === 'track') updateTabTitle(player);
         if (ev === 'track' || ev === 'state') pushTrayState();
     });

@@ -1,26 +1,58 @@
-// js/db.js - Local IndexedDB persistence (folders, likes, playlists, history, settings)
+// js/db.ts - Local IndexedDB persistence (folders, likes, playlists, history, settings)
+
+export interface LocalFolderRecord {
+    id: string;
+    name: string;
+    path?: string;
+    handle?: any;
+    addedAt: number;
+    trackCount: number;
+}
+
+export interface PlaylistRecord {
+    id: string;
+    name: string;
+    description: string;
+    tracks: any[];
+    createdAt: number;
+    updatedAt: number;
+    isFilePlaylist?: boolean;
+}
+
+export interface PinnedItem {
+    id: string;
+    title: string;
+    href: string;
+    pinnedAt?: number;
+}
 
 export class MusicDatabase {
+    dbName: string;
+    version: number;
+    db: IDBDatabase | null;
+
     constructor() {
         this.dbName = 'LocalMusicPlayerDB';
         this.version = 1;
         this.db = null;
     }
 
-    async open() {
+    async open(): Promise<IDBDatabase> {
         if (this.db) return this.db;
 
         return new Promise((resolve, reject) => {
             const request = indexedDB.open(this.dbName, this.version);
 
-            request.onerror = (event) => {
-                console.error('[db] open error:', event.target.error);
-                reject(event.target.error);
+            request.onerror = (event: Event) => {
+                const err = (event.target as IDBOpenDBRequest).error;
+                console.error('[db] open error:', err);
+                reject(err);
             };
 
-            request.onsuccess = (event) => {
-                this.db = event.target.result;
-                this.db.onversionchange = () => {
+            request.onsuccess = (event: Event) => {
+                const db = (event.target as IDBOpenDBRequest).result;
+                this.db = db;
+                db.onversionchange = () => {
                     try {
                         this.db?.close();
                     } catch {
@@ -28,14 +60,14 @@ export class MusicDatabase {
                     }
                     this.db = null;
                 };
-                this.db.onclose = () => {
+                db.onclose = () => {
                     this.db = null;
                 };
-                resolve(this.db);
+                resolve(db);
             };
 
-            request.onupgradeneeded = (event) => {
-                const db = event.target.result;
+            request.onupgradeneeded = (event: IDBVersionChangeEvent) => {
+                const db = (event.target as IDBOpenDBRequest).result;
 
                 if (!db.objectStoreNames.contains('local_folders')) {
                     const s = db.createObjectStore('local_folders', { keyPath: 'id' });
@@ -76,14 +108,14 @@ export class MusicDatabase {
         });
     }
 
-    async _tx(storeName, mode, fn) {
+    async _tx<T = any>(storeName: string, mode: IDBTransactionMode, fn: (store: IDBObjectStore) => IDBRequest<T> | void): Promise<T> {
         const db = await this.open();
         return new Promise((resolve, reject) => {
             const tx = db.transaction([storeName], mode);
             const store = tx.objectStore(storeName);
             const req = fn(store);
             if (!req) {
-                tx.oncomplete = () => resolve();
+                tx.oncomplete = () => resolve(undefined as T);
                 tx.onerror = () => reject(tx.error);
                 return;
             }
@@ -92,8 +124,7 @@ export class MusicDatabase {
         });
     }
 
-    // --- Strip non-serializable fields (File handles / live blobs) before saving ---
-    _minifyTrack(track) {
+    _minifyTrack(track: any): any {
         if (!track) return null;
         return {
             id: track.id,
@@ -118,41 +149,38 @@ export class MusicDatabase {
         };
     }
 
-    // --- Local Folders ---
-    async getLocalFolders() {
-        const list = await this._tx('local_folders', 'readonly', (s) => s.getAll());
+    async getLocalFolders(): Promise<LocalFolderRecord[]> {
+        const list = await this._tx<LocalFolderRecord[]>('local_folders', 'readonly', (s) => s.getAll());
         return (list || []).sort((a, b) => (a.addedAt || 0) - (b.addedAt || 0));
     }
 
-    async saveLocalFolder(folder) {
+    async saveLocalFolder(folder: LocalFolderRecord): Promise<IDBValidKey> {
         return this._tx('local_folders', 'readwrite', (s) => s.put(folder));
     }
 
-    async deleteLocalFolder(id) {
+    async deleteLocalFolder(id: string): Promise<undefined> {
         return this._tx('local_folders', 'readwrite', (s) => s.delete(id));
     }
 
-    // --- Settings ---
-    async getSetting(key) {
+    async getSetting<T = any>(key: string): Promise<T | undefined> {
         return this._tx('settings', 'readonly', (s) => s.get(key));
     }
 
-    async saveSetting(key, value) {
+    async saveSetting(key: string, value: unknown): Promise<IDBValidKey> {
         return this._tx('settings', 'readwrite', (s) => s.put(value, key));
     }
 
-    async deleteSetting(key) {
+    async deleteSetting(key: string): Promise<undefined> {
         return this._tx('settings', 'readwrite', (s) => s.delete(key));
     }
 
-    // --- Favorites ---
-    async isFavorite(type, id) {
+    async isFavorite(type: string, id: string): Promise<boolean> {
         const storeName = `favorites_${type}s`;
         const item = await this._tx(storeName, 'readonly', (s) => s.get(id));
         return Boolean(item);
     }
 
-    async toggleFavorite(type, item) {
+    async toggleFavorite(type: string, item: any): Promise<boolean> {
         const storeName = `favorites_${type}s`;
         const id = item.id;
         const exists = await this.isFavorite(type, id);
@@ -168,21 +196,19 @@ export class MusicDatabase {
         return true;
     }
 
-    async getFavorites(type) {
+    async getFavorites(type: string): Promise<any[]> {
         const storeName = `favorites_${type}s`;
-        const list = await this._tx(storeName, 'readonly', (s) => s.getAll());
+        const list = await this._tx<any[]>(storeName, 'readonly', (s) => s.getAll());
         return (list || []).sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
     }
 
-    // --- History ---
-    async addToHistory(track) {
+    async addToHistory(track: any): Promise<void> {
         if (!track?.id) return;
         const db = await this.open();
-        // Remove previous entry for the same track so recents stay deduplicated
         const existing = await this.getHistory(500);
         const dupes = existing.filter((e) => e.id === track.id);
         if (dupes.length > 0) {
-            await new Promise((resolve, reject) => {
+            await new Promise<void>((resolve, reject) => {
                 const tx = db.transaction(['history_tracks'], 'readwrite');
                 const store = tx.objectStore('history_tracks');
                 dupes.forEach((d) => store.delete(d.timestamp));
@@ -193,7 +219,6 @@ export class MusicDatabase {
         const entry = { ...this._minifyTrack(track), timestamp: Date.now() };
         await this._tx('history_tracks', 'readwrite', (s) => s.put(entry));
 
-        // Cap at 500 entries
         const all = await this.getHistory(600);
         if (all.length > 500) {
             const toDelete = all.slice(500);
@@ -203,28 +228,27 @@ export class MusicDatabase {
         }
     }
 
-    async getHistory(limit = 200) {
-        const list = await this._tx('history_tracks', 'readonly', (s) => s.getAll());
+    async getHistory(limit = 200): Promise<any[]> {
+        const list = await this._tx<any[]>('history_tracks', 'readonly', (s) => s.getAll());
         return (list || []).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0)).slice(0, limit);
     }
 
-    async clearHistory() {
+    async clearHistory(): Promise<undefined> {
         return this._tx('history_tracks', 'readwrite', (s) => s.clear());
     }
 
-    // --- User Playlists ---
-    async getPlaylists() {
-        const list = await this._tx('user_playlists', 'readonly', (s) => s.getAll());
+    async getPlaylists(): Promise<PlaylistRecord[]> {
+        const list = await this._tx<PlaylistRecord[]>('user_playlists', 'readonly', (s) => s.getAll());
         return (list || []).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     }
 
-    async getPlaylist(id) {
+    async getPlaylist(id: string): Promise<PlaylistRecord | undefined> {
         return this._tx('user_playlists', 'readonly', (s) => s.get(id));
     }
 
-    async createPlaylist(name, description = '') {
+    async createPlaylist(name: string, description = ''): Promise<PlaylistRecord> {
         const id = `pl-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-        const playlist = {
+        const playlist: PlaylistRecord = {
             id,
             name: String(name || 'Untitled Playlist').trim(),
             description: String(description || '').trim(),
@@ -236,17 +260,17 @@ export class MusicDatabase {
         return playlist;
     }
 
-    async updatePlaylist(playlist) {
+    async updatePlaylist(playlist: PlaylistRecord): Promise<PlaylistRecord> {
         playlist.updatedAt = Date.now();
         await this._tx('user_playlists', 'readwrite', (s) => s.put(playlist));
         return playlist;
     }
 
-    async deletePlaylist(id) {
+    async deletePlaylist(id: string): Promise<undefined> {
         return this._tx('user_playlists', 'readwrite', (s) => s.delete(id));
     }
 
-    async addTrackToPlaylist(playlistId, track) {
+    async addTrackToPlaylist(playlistId: string, track: any): Promise<PlaylistRecord | null> {
         const pl = await this.getPlaylist(playlistId);
         if (!pl) return null;
         if (pl.tracks.some((t) => t.id === track.id)) return pl;
@@ -254,39 +278,37 @@ export class MusicDatabase {
         return this.updatePlaylist(pl);
     }
 
-    async removeTrackFromPlaylist(playlistId, trackId) {
+    async removeTrackFromPlaylist(playlistId: string, trackId: string): Promise<PlaylistRecord | null> {
         const pl = await this.getPlaylist(playlistId);
         if (!pl) return null;
         pl.tracks = pl.tracks.filter((t) => t.id !== trackId);
         return this.updatePlaylist(pl);
     }
 
-    // --- Playlist Folders ---
-    async getFolders() {
-        const list = await this._tx('user_folders', 'readonly', (s) => s.getAll());
+    async getFolders(): Promise<any[]> {
+        const list = await this._tx<any[]>('user_folders', 'readonly', (s) => s.getAll());
         return (list || []).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
     }
 
-    async saveFolder(folder) {
+    async saveFolder(folder: any): Promise<IDBValidKey> {
         return this._tx('user_folders', 'readwrite', (s) => s.put(folder));
     }
 
-    async deleteFolder(id) {
+    async deleteFolder(id: string): Promise<undefined> {
         return this._tx('user_folders', 'readwrite', (s) => s.delete(id));
     }
 
-    // --- Pinned Items ---
-    async getPinnedItems() {
-        const list = await this._tx('pinned_items', 'readonly', (s) => s.getAll());
+    async getPinnedItems(): Promise<PinnedItem[]> {
+        const list = await this._tx<PinnedItem[]>('pinned_items', 'readonly', (s) => s.getAll());
         return (list || []).sort((a, b) => (a.pinnedAt || 0) - (b.pinnedAt || 0));
     }
 
-    async isPinned(id) {
+    async isPinned(id: string): Promise<boolean> {
         const item = await this._tx('pinned_items', 'readonly', (s) => s.get(id));
         return Boolean(item);
     }
 
-    async togglePin(item) {
+    async togglePin(item: PinnedItem): Promise<boolean> {
         const exists = await this.isPinned(item.id);
         if (exists) {
             await this._tx('pinned_items', 'readwrite', (s) => s.delete(item.id));
@@ -296,8 +318,7 @@ export class MusicDatabase {
         return true;
     }
 
-    // --- Export / Import JSON Backup ---
-    async exportData() {
+    async exportData(): Promise<Record<string, any>> {
         const [
             favorites_tracks,
             favorites_albums,
@@ -316,7 +337,7 @@ export class MusicDatabase {
             this.getPinnedItems(),
         ]);
 
-        const localStorageData = {};
+        const localStorageData: Record<string, string | null> = {};
         for (let i = 0; i < localStorage.length; i++) {
             const k = localStorage.key(i);
             if (k) localStorageData[k] = localStorage.getItem(k);
@@ -336,7 +357,7 @@ export class MusicDatabase {
         };
     }
 
-    async importData(data) {
+    async importData(data: any): Promise<void> {
         if (!data || typeof data !== 'object') throw new Error('Invalid backup file');
         const db = await this.open();
         const stores = [
@@ -351,7 +372,7 @@ export class MusicDatabase {
         for (const name of stores) {
             const rows = data[name];
             if (!Array.isArray(rows)) continue;
-            await new Promise((resolve, reject) => {
+            await new Promise<void>((resolve, reject) => {
                 const tx = db.transaction([name], 'readwrite');
                 const store = tx.objectStore(name);
                 for (const row of rows) {
@@ -368,7 +389,7 @@ export class MusicDatabase {
         }
     }
 
-    async clearAllData() {
+    async clearAllData(): Promise<void> {
         const db = await this.open();
         const names = Array.from(db.objectStoreNames);
         await Promise.all(names.map((name) => this._tx(name, 'readwrite', (s) => s.clear())));

@@ -1,15 +1,17 @@
-// js/utils.js - local-only utility helpers
+// js/utils.ts - local-only utility helpers
 export { createModal } from './modal.ts';
 
 export const REPEAT_MODE = {
     OFF: 'off',
     ALL: 'all',
     ONE: 'one',
-};
+} as const;
 
-export const trackDataStore = new WeakMap();
+export type RepeatMode = (typeof REPEAT_MODE)[keyof typeof REPEAT_MODE];
 
-export function escapeHtml(str) {
+export const trackDataStore = new WeakMap<object, any>();
+
+export function escapeHtml(str: unknown): string {
     return String(str ?? '')
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
@@ -18,7 +20,7 @@ export function escapeHtml(str) {
         .replace(/'/g, '&#39;');
 }
 
-export function formatTime(seconds) {
+export function formatTime(seconds: unknown): string {
     const s = Math.max(0, Math.floor(Number(seconds) || 0));
     const h = Math.floor(s / 3600);
     const m = Math.floor((s % 3600) / 60);
@@ -27,7 +29,7 @@ export function formatTime(seconds) {
     return `${m}:${String(rem).padStart(2, '0')}`;
 }
 
-export function formatBytes(bytes) {
+export function formatBytes(bytes: unknown): string {
     const n = Number(bytes) || 0;
     if (n < 1024) return `${n} B`;
     if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
@@ -35,33 +37,33 @@ export function formatBytes(bytes) {
     return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
-export function debounce(fn, delay = 150) {
-    let timer = null;
-    return (...args) => {
-        clearTimeout(timer);
+export function debounce<T extends (...args: any[]) => any>(fn: T, delay = 150) {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    return (...args: Parameters<T>) => {
+        if (timer) clearTimeout(timer);
         timer = setTimeout(() => fn(...args), delay);
     };
 }
 
-export function getTrackTitle(track) {
+export function getTrackTitle(track: any): string {
     return track?.title || 'Unknown Track';
 }
 
-export function getTrackArtists(track) {
+export function getTrackArtists(track: any): string {
     if (Array.isArray(track?.artists) && track.artists.length > 0) {
         return track.artists
-            .map((a) => (typeof a === 'string' ? a : a?.name))
+            .map((a: any) => (typeof a === 'string' ? a : a?.name))
             .filter(Boolean)
             .join(', ');
     }
     return track?.artist?.name || 'Unknown Artist';
 }
 
-export function getAlbumCover(item) {
+export function getAlbumCover(item: any): string {
     return item?.album?.cover || item?.cover || '/images/cover-placeholder.svg';
 }
 
-export function positionMenu(menu, x, y) {
+export function positionMenu(menu: HTMLElement | null, x: number, y: number): void {
     if (!menu) return;
     menu.style.display = 'block';
     const rect = menu.getBoundingClientRect();
@@ -71,7 +73,7 @@ export function positionMenu(menu, x, y) {
     menu.style.top = `${Math.max(8, Math.min(y, maxY))}px`;
 }
 
-export function downloadJsonFile(filename, data) {
+export function downloadJsonFile(filename: string, data: unknown): void {
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');

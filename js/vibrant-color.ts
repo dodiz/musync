@@ -3,16 +3,16 @@
  * Assumes r, g, and b are contained in the set [0, 255] and
  * returns h, s, and l in the set [0, 1].
  */
-function rgbToHsl(r, g, b) {
+function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
     r /= 255;
     g /= 255;
     b /= 255;
 
     const max = Math.max(r, g, b);
     const min = Math.min(r, g, b);
-    let h,
-        s,
-        l = (max + min) / 2;
+    let h = 0,
+        s = 0;
+    const l = (max + min) / 2;
 
     if (max === min) {
         h = s = 0; // achromatic
@@ -40,13 +40,13 @@ function rgbToHsl(r, g, b) {
 /**
  * Converts an HSL color value to RGB hex string.
  */
-function hslToHex(h, s, l) {
+function hslToHex(h: number, s: number, l: number): string {
     let r, g, b;
 
     if (s === 0) {
         r = g = b = l; // achromatic
     } else {
-        const hue2rgb = (p, q, t) => {
+        const hue2rgb = (p: number, q: number, t: number) => {
             if (t < 0) t += 1;
             if (t > 1) t -= 1;
             if (t < 1 / 6) return p + (q - p) * 6 * t;
@@ -62,7 +62,7 @@ function hslToHex(h, s, l) {
         b = hue2rgb(p, q, h - 1 / 3);
     }
 
-    const toHex = (x) => {
+    const toHex = (x: number) => {
         const hex = Math.round(x * 255).toString(16);
         return hex.length === 1 ? '0' + hex : hex;
     };
@@ -70,7 +70,7 @@ function hslToHex(h, s, l) {
     return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
 }
 
-export function getVibrantColorFromImage(imgElement) {
+export function getVibrantColorFromImage(imgElement: HTMLImageElement): string | null {
     const canvas = document.createElement('canvas');
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;

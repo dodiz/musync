@@ -2,7 +2,7 @@ import { expect, test, describe, beforeEach, afterEach } from 'bun:test';
 import { MusicDatabase } from '../db.ts';
 
 describe('MusicDatabase', () => {
-    let db;
+    let db: MusicDatabase;
     const TEST_DB_NAME = 'TestMusyncDB';
 
     beforeEach(async () => {
@@ -68,10 +68,10 @@ describe('MusicDatabase', () => {
 
         await db.addTrackToPlaylist(pl.id, { id: 't1', title: 'One' });
         await db.addTrackToPlaylist(pl.id, { id: 't2', title: 'Two' });
-        expect((await db.getPlaylist(pl.id)).tracks).toHaveLength(2);
+        expect((await db.getPlaylist(pl.id))?.tracks).toHaveLength(2);
 
         await db.removeTrackFromPlaylist(pl.id, 't1');
-        expect((await db.getPlaylist(pl.id)).tracks.map((t) => t.id)).toEqual(['t2']);
+        expect((await db.getPlaylist(pl.id))?.tracks.map((t) => t.id)).toEqual(['t2']);
 
         await db.deletePlaylist(pl.id);
         expect(await db.getPlaylist(pl.id)).toBeUndefined();

@@ -59,7 +59,7 @@ describe('local-library.js', () => {
         expect(albums).toHaveLength(1);
         expect(albums[0].cover).toBe('blob:1');
         expect(albums[0].duration).toBe(220);
-        expect(albums[0].tracks.map((t) => t.title)).toEqual(['One', 'Two']);
+        expect(albums[0].tracks.map((t: any) => t.title)).toEqual(['One', 'Two']);
         expect(artists).toHaveLength(1);
         expect(artists[0].name).toBe('Artist A');
     });
