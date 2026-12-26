@@ -22,11 +22,11 @@ export function Slider({ value, min = 0, max = 1, step = 0.01, onValueChange, cl
       className={cn('relative flex w-full touch-none select-none items-center', className)}
     >
       <BaseSlider.Control className="flex w-full cursor-pointer items-center py-2">
-        <BaseSlider.Track className="relative h-1 w-full rounded-full bg-[var(--border)]">
-          <BaseSlider.Indicator className="h-full rounded-full bg-[var(--primary)]" />
+        <BaseSlider.Track className="relative h-1 w-full rounded-full bg-border">
+          <BaseSlider.Indicator className="h-full rounded-full bg-primary" />
           <BaseSlider.Thumb
             aria-label={props['aria-label']}
-            className="size-3 rounded-full bg-[var(--primary)] shadow-sm outline-none transition-transform hover:scale-110 focus-visible:ring-2 focus-visible:ring-[var(--primary)]/50"
+            className="size-3 rounded-full bg-primary shadow-sm outline-none transition-transform hover:scale-110 focus-visible:ring-2 focus-visible:ring-primary/50"
           />
         </BaseSlider.Track>
       </BaseSlider.Control>

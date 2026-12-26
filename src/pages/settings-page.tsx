@@ -24,8 +24,8 @@ import {
 
 function SettingsGroup({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <div className="mb-5 flex flex-col gap-3 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--card)] p-4">
-      <h3 className="m-0 border-b border-[var(--border)] pb-2.5 text-[15px] font-semibold text-[var(--fg)]">{title}</h3>
+    <div className="mb-5 flex flex-col gap-3 rounded-app border border-border bg-card p-4">
+      <h3 className="m-0 border-b border-border pb-2.5 text-heading font-semibold text-fg">{title}</h3>
       {children}
     </div>
   );
@@ -43,8 +43,8 @@ function SettingRow({
   return (
     <div className="flex flex-wrap items-center justify-between gap-4 py-1">
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <strong className="text-[13px] font-medium text-[var(--fg)]">{title}</strong>
-        <span className="text-xs text-[var(--muted)]">{description}</span>
+        <strong className="text-body font-medium text-fg">{title}</strong>
+        <span className="text-xs text-muted">{description}</span>
       </div>
       <div className="shrink-0">{children}</div>
     </div>
@@ -84,9 +84,11 @@ export function SettingsPage() {
 
   return (
     <div>
-      <div className="mb-6">
-        <h1 className="m-0 text-[28px] font-bold tracking-[-0.025em]">Settings</h1>
-        <p className="m-0 mt-1 text-[13px] text-[var(--muted)]">All preferences stay in local storage</p>
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">Settings</h1>
+          <p className="page-subtitle">All preferences stay in local storage</p>
+        </div>
       </div>
 
       <SettingsGroup title="Appearance">
@@ -270,7 +272,7 @@ export function SettingsPage() {
                   }}
                   className="eq-vertical h-28 cursor-pointer"
                 />
-                <span className="text-[10px] text-[var(--muted)] tabular-nums">{label}</span>
+                <span className="text-[10px] text-muted tabular-nums">{label}</span>
               </div>
             );
           })}

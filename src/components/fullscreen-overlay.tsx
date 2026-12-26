@@ -103,7 +103,7 @@ export function FullscreenOverlay() {
   };
 
   return (
-    <div className="fixed inset-0 z-[70] flex flex-col bg-[var(--bg)]">
+    <div className="fixed inset-0 z-[70] flex flex-col bg-bg">
       <canvas ref={canvasRef} className="pointer-events-none absolute inset-0 h-full w-full" />
       <div className="pointer-events-none absolute inset-0 bg-black/55 backdrop-blur-md" />
 
@@ -124,23 +124,21 @@ export function FullscreenOverlay() {
           <img
             src={cover}
             alt=""
-            className="aspect-square w-full max-w-[340px] rounded-[var(--radius)] border border-white/10 bg-[var(--card)] object-cover shadow-2xl"
+            className="aspect-square w-full max-w-[340px] rounded-app border border-white/10 bg-card object-cover shadow-2xl"
           />
-          <div className="mt-2 w-full truncate text-2xl font-bold text-[var(--fg)]">
+          <div className="mt-2 w-full truncate text-2xl font-bold text-fg">
             {currentTrack ? getTrackTitle(currentTrack) : 'No track playing'}
           </div>
-          <div className="w-full truncate text-sm text-[var(--muted)]">
-            {currentTrack ? getTrackArtists(currentTrack) : ''}
-          </div>
+          <div className="w-full truncate text-sm text-muted">{currentTrack ? getTrackArtists(currentTrack) : ''}</div>
           {currentTrack?.album?.title && (
-            <div className="w-full truncate text-xs text-[var(--muted)]/80">{currentTrack.album.title}</div>
+            <div className="w-full truncate text-xs text-muted/80">{currentTrack.album.title}</div>
           )}
 
           <div className="mt-2 flex w-full flex-col gap-1.5">
             <div onClick={handleSeek} className="h-1.5 w-full cursor-pointer overflow-hidden rounded-full bg-white/20">
-              <div className="h-full rounded-full bg-[var(--primary)]" style={{ width: `${pct}%` }} />
+              <div className="h-full rounded-full bg-primary" style={{ width: `${pct}%` }} />
             </div>
-            <div className="flex justify-between text-xs text-[var(--muted)] tabular-nums">
+            <div className="flex justify-between text-xs text-muted tabular-nums">
               <span>{formatTime(currentTime)}</span>
               <span>{formatTime(duration)}</span>
             </div>

@@ -30,7 +30,7 @@ export function TopBar() {
   };
 
   return (
-    <header className="flex h-[60px] shrink-0 items-center gap-3 border-b border-[var(--border)] bg-[var(--bg)] px-5">
+    <header className="flex h-topbar shrink-0 items-center gap-3 border-b border-border bg-bg px-5">
       <Button variant="ghost" size="icon" title="Menu" className="md:hidden" onClick={() => setMobileMenuOpen(true)}>
         <Menu size={20} />
       </Button>
@@ -47,9 +47,9 @@ export function TopBar() {
       <form
         onSubmit={handleSubmit}
         role="search"
-        className="flex h-9 max-w-[480px] flex-1 items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--card)] px-3 focus-within:border-[var(--primary)]"
+        className="flex h-9 max-w-[480px] flex-1 items-center gap-2 rounded-full border border-border bg-card px-3 focus-within:border-primary"
       >
-        <Search size={16} className="shrink-0 text-[var(--muted)]" />
+        <Search size={16} className="shrink-0 text-muted" />
         <input
           id="search-input"
           type="search"
@@ -58,7 +58,7 @@ export function TopBar() {
           placeholder="Search local tracks, albums, artists..."
           autoComplete="off"
           spellCheck={false}
-          className="min-w-0 flex-1 border-0 bg-transparent text-[13px] text-[var(--fg)] outline-none placeholder:text-[var(--muted)]"
+          className="min-w-0 flex-1 border-0 bg-transparent text-body text-fg outline-none placeholder:text-muted"
         />
         {searchQuery && (
           <Button variant="ghost" size="icon-sm" title="Clear" onClick={handleClear}>

@@ -30,27 +30,27 @@ export function Select({ value, onValueChange, options, placeholder, className, 
         id={id}
         aria-label={props['aria-label']}
         className={cn(
-          'inline-flex h-8.5 min-w-[140px] cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--card)] px-3 text-[13px] text-[var(--fg)] outline-none hover:bg-[var(--card-hover)] focus-visible:border-[var(--primary)]',
+          'inline-flex h-8.5 min-w-[140px] cursor-pointer items-center justify-between gap-2 rounded-app-sm border border-border bg-card px-3 text-body text-fg outline-none hover:bg-card-hover focus-visible:border-primary',
           className
         )}
       >
         <span className="truncate">{selectedLabel}</span>
-        <BaseSelect.Icon className="text-[var(--muted)] shrink-0">
+        <BaseSelect.Icon className="text-muted shrink-0">
           <ChevronDown size={14} />
         </BaseSelect.Icon>
       </BaseSelect.Trigger>
       <BaseSelect.Portal>
         <BaseSelect.Positioner sideOffset={6} className="z-[100]">
-          <BaseSelect.Popup className="max-h-72 min-w-[var(--anchor-width)] overflow-y-auto rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-elevated)] p-1 shadow-2xl outline-none">
+          <BaseSelect.Popup className="max-h-72 min-w-[var(--anchor-width)] overflow-y-auto rounded-app-sm border border-border bg-bg-elevated p-1 shadow-2xl outline-none">
             {options.map((opt) => (
               <BaseSelect.Item
                 key={opt.value}
                 value={opt.value}
-                className="flex cursor-pointer items-center justify-between gap-2 rounded-sm px-2.5 py-1.5 text-[13px] text-[var(--fg)] outline-none data-[highlighted]:bg-[var(--card-hover)] data-[selected]:font-medium"
+                className="flex cursor-pointer items-center justify-between gap-2 rounded-sm px-2.5 py-1.5 text-body text-fg outline-none data-[highlighted]:bg-card-hover data-[selected]:font-medium"
               >
                 <BaseSelect.ItemText>{opt.label}</BaseSelect.ItemText>
                 <BaseSelect.ItemIndicator>
-                  <Check size={14} className="text-[var(--primary)]" />
+                  <Check size={14} className="text-primary" />
                 </BaseSelect.ItemIndicator>
               </BaseSelect.Item>
             ))}

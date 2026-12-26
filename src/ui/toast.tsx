@@ -30,13 +30,13 @@ export function ToastViewport() {
   return (
     <div
       aria-live="polite"
-      className="fixed bottom-[96px] right-5 z-[120] flex w-[320px] max-w-[calc(100vw-32px)] flex-col gap-2 pointer-events-none"
+      className="fixed bottom-[96px] right-5 z-[120] flex w-panel max-w-[calc(100vw-32px)] flex-col gap-2 pointer-events-none"
     >
       {toasts.map((toast) => (
         <div
           key={toast.id}
           className={cn(
-            'pointer-events-auto flex items-center justify-between gap-2.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-[13px] text-[var(--fg)] shadow-xl',
+            'pointer-events-auto flex items-center justify-between gap-2.5 rounded-app-sm border border-border bg-bg-elevated px-3.5 py-2.5 text-body text-fg shadow-xl',
             toast.isError && 'border-red-500/40 bg-red-950/90 text-red-100'
           )}
         >
@@ -45,7 +45,7 @@ export function ToastViewport() {
             type="button"
             onClick={() => dismiss(toast.id)}
             aria-label="Dismiss"
-            className="shrink-0 cursor-pointer rounded p-0.5 text-[var(--muted)] hover:bg-white/10 hover:text-[var(--fg)]"
+            className="shrink-0 cursor-pointer rounded p-0.5 text-muted hover:bg-white/10 hover:text-fg"
           >
             <X size={14} />
           </button>

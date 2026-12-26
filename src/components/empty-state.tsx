@@ -13,13 +13,13 @@ export function EmptyState({ icon, title, description, actions, className }: Emp
   return (
     <div
       className={cn(
-        'flex flex-col items-center justify-center gap-3 rounded-[var(--radius)] border border-dashed border-[var(--border)] bg-[var(--card)]/40 px-6 py-14 text-center',
+        'flex flex-col items-center justify-center gap-3 rounded-app border border-dashed border-border bg-card/40 px-6 py-14 text-center',
         className
       )}
     >
-      {icon && <div className="text-[var(--muted)]">{icon}</div>}
-      {title && <h3 className="m-0 text-base font-semibold text-[var(--fg)]">{title}</h3>}
-      {description && <p className="m-0 max-w-md text-[13px] text-[var(--muted)]">{description}</p>}
+      {icon && <div className="text-muted">{icon}</div>}
+      {title && <h3 className="m-0 text-base font-semibold text-fg">{title}</h3>}
+      {description && <p className="m-0 max-w-md text-body text-muted">{description}</p>}
       {actions && <div className="mt-1 flex flex-wrap items-center justify-center gap-2">{actions}</div>}
     </div>
   );

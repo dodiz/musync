@@ -19,7 +19,7 @@ export function LyricsView({ className }: { className?: string }) {
     <div
       ref={containerRef}
       className={cn(
-        'flex flex-col gap-2 text-base leading-relaxed text-[var(--muted)] [&_.lyric-line]:cursor-pointer [&_.lyric-line]:rounded [&_.lyric-line]:px-2 [&_.lyric-line]:py-1 [&_.lyric-line]:transition-colors [&_.lyric-line:hover]:text-[var(--fg)] [&_.lyric-line.active]:text-[var(--fg)] [&_.lyric-line.active]:font-semibold [&_.lyrics-empty]:py-10 [&_.lyrics-empty]:text-center [&_.lyrics-empty]:text-sm [&_.lyrics-empty]:text-[var(--muted)]',
+        'flex flex-col gap-2 text-base leading-relaxed text-muted [&_.lyric-line]:cursor-pointer [&_.lyric-line]:rounded [&_.lyric-line]:px-2 [&_.lyric-line]:py-1 [&_.lyric-line]:transition-colors [&_.lyric-line:hover]:text-fg [&_.lyric-line.active]:text-fg [&_.lyric-line.active]:font-semibold [&_.lyrics-empty]:py-10 [&_.lyrics-empty]:text-center [&_.lyrics-empty]:text-sm [&_.lyrics-empty]:text-muted',
         className
       )}
     />

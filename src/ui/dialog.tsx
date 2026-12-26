@@ -16,7 +16,7 @@ export function DialogContent({
       <BaseDialog.Backdrop className="fixed inset-0 z-[90] bg-black/65 backdrop-blur-sm" />
       <BaseDialog.Popup
         className={cn(
-          'fixed left-1/2 top-1/2 z-[95] w-[calc(100%-32px)] max-w-[440px] -translate-x-1/2 -translate-y-1/2 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--bg-elevated)] p-5 shadow-2xl outline-none flex flex-col gap-3.5',
+          'fixed left-1/2 top-1/2 z-[95] w-[calc(100%-32px)] max-w-[440px] -translate-x-1/2 -translate-y-1/2 rounded-app border border-border bg-bg-elevated p-5 shadow-2xl outline-none flex flex-col gap-3.5',
           className
         )}
         {...props}
@@ -32,11 +32,11 @@ export function DialogHeader({ className, ...props }: React.HTMLAttributes<HTMLD
 }
 
 export function DialogTitle({ className, ...props }: BaseDialog.Title.Props) {
-  return <BaseDialog.Title className={cn('m-0 text-lg font-semibold text-[var(--fg)]', className)} {...props} />;
+  return <BaseDialog.Title className={cn('m-0 text-lg font-semibold text-fg', className)} {...props} />;
 }
 
 export function DialogDescription({ className, ...props }: BaseDialog.Description.Props) {
-  return <BaseDialog.Description className={cn('m-0 text-xs text-[var(--muted)]', className)} {...props} />;
+  return <BaseDialog.Description className={cn('m-0 text-xs text-muted', className)} {...props} />;
 }
 
 export function DialogFooter({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {

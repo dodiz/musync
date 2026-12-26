@@ -81,7 +81,7 @@ export function PlaylistModals() {
             value={desc}
             onChange={(e) => setDesc(e.target.value)}
           />
-          <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
+          <label className="flex flex-col gap-1 text-xs text-muted">
             Save location
             <Select value={folderId} onValueChange={setFolderId} options={locationOptions} className="w-full" />
           </label>
@@ -103,7 +103,7 @@ export function PlaylistModals() {
           </DialogHeader>
           <div className="flex max-h-[260px] flex-col gap-1.5 overflow-y-auto">
             {allPlaylists.length === 0 ? (
-              <p className="m-0 text-sm text-[var(--muted)]">No playlists yet.</p>
+              <p className="m-0 text-sm text-muted">No playlists yet.</p>
             ) : (
               allPlaylists.map((pl: any) => (
                 <Button

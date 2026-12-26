@@ -22,10 +22,10 @@ export function RecentPage() {
 
   return (
     <div>
-      <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
+      <div className="page-header">
         <div>
-          <h1 className="m-0 text-[28px] font-bold tracking-[-0.025em]">Recently Played</h1>
-          <p className="m-0 mt-1 text-[13px] text-[var(--muted)]">{history.length} entries stored locally</p>
+          <h1 className="page-title">Recently Played</h1>
+          <p className="page-subtitle">{history.length} entries stored locally</p>
         </div>
         {history.length > 0 && (
           <Button

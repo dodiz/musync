@@ -48,18 +48,16 @@ export function PlaylistPage({ playlistId }: { playlistId: string }) {
 
   return (
     <div>
-      <div className="mb-6 flex flex-wrap items-end gap-6">
-        <div className="flex size-48 shrink-0 items-center justify-center rounded-[var(--radius)] border border-[var(--border)] bg-[var(--card)] text-[var(--muted)]">
+      <div className="detail-header">
+        <div className="detail-cover flex items-center justify-center text-muted">
           <ListMusic size={56} />
         </div>
-        <div className="flex min-w-0 flex-1 flex-col gap-2">
-          <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--muted)]">
-            {playlist.isFilePlaylist ? 'Folder Playlist (.m3u8)' : 'Playlist'}
-          </span>
-          <h1 className="m-0 text-[32px] font-bold tracking-[-0.025em]">{playlist.name}</h1>
-          {playlist.description && <div className="text-[13px] text-[var(--muted)]">{playlist.description}</div>}
-          <div className="text-[13px] text-[var(--muted)]">{tracks.length} tracks</div>
-          <div className="mt-2 flex flex-wrap items-center gap-2.5">
+        <div className="detail-info">
+          <span className="detail-eyebrow">{playlist.isFilePlaylist ? 'Folder Playlist (.m3u8)' : 'Playlist'}</span>
+          <h1 className="detail-title">{playlist.name}</h1>
+          {playlist.description && <div className="detail-meta">{playlist.description}</div>}
+          <div className="detail-meta">{tracks.length} tracks</div>
+          <div className="detail-actions">
             {tracks.length > 0 && (
               <Button
                 variant="primary"

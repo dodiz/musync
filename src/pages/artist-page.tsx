@@ -27,19 +27,15 @@ export function ArtistPage({ artistId }: { artistId: string }) {
 
   return (
     <div>
-      <div className="mb-6 flex flex-wrap items-end gap-6">
-        <img
-          src={artist.cover || COVER_PLACEHOLDER}
-          alt=""
-          className="size-48 shrink-0 rounded-full border border-[var(--border)] bg-[var(--card)] object-cover"
-        />
-        <div className="flex min-w-0 flex-1 flex-col gap-2">
-          <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--muted)]">Artist</span>
-          <h1 className="m-0 text-[32px] font-bold tracking-[-0.025em]">{artist.name}</h1>
-          <div className="text-[13px] text-[var(--muted)]">
+      <div className="detail-header">
+        <img src={artist.cover || COVER_PLACEHOLDER} alt="" className="detail-cover detail-cover-round" />
+        <div className="detail-info">
+          <span className="detail-eyebrow">Artist</span>
+          <h1 className="detail-title">{artist.name}</h1>
+          <div className="detail-meta">
             {artist.albums.length} albums · {artist.tracks.length} tracks
           </div>
-          <div className="mt-2 flex flex-wrap items-center gap-2.5">
+          <div className="detail-actions">
             <Button
               variant="primary"
               onClick={() => {
@@ -54,9 +50,9 @@ export function ArtistPage({ artistId }: { artistId: string }) {
         </div>
       </div>
 
-      <h2 className="mb-3 mt-6 text-base font-semibold">Albums</h2>
+      <h2 className="section-heading">Albums</h2>
       <AlbumGrid albums={artist.albums} />
-      <h2 className="mb-3 mt-6 text-base font-semibold">Tracks</h2>
+      <h2 className="section-heading">Tracks</h2>
       <TrackList tracks={artist.tracks} />
     </div>
   );

@@ -49,12 +49,10 @@ export function LibraryPage({ initialTab = 'tracks' }: { initialTab?: string }) 
 
   return (
     <div>
-      <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
+      <div className="page-header">
         <div>
-          <h1 className="m-0 text-[28px] font-bold tracking-[-0.025em]">
-            {tab === 'playlists' ? 'Playlists' : 'Library'}
-          </h1>
-          <p className="m-0 mt-1 text-[13px] text-[var(--muted)]">Indexed from your local folders</p>
+          <h1 className="page-title">{tab === 'playlists' ? 'Playlists' : 'Library'}</h1>
+          <p className="page-subtitle">Indexed from your local folders</p>
         </div>
         <div className="flex gap-2">
           {tab === 'playlists' ? (
@@ -128,14 +126,14 @@ export function LibraryPage({ initialTab = 'tracks' }: { initialTab?: string }) 
               <div
                 key={pl.id}
                 onClick={() => navigate(`/playlist/${encodeURIComponent(pl.id)}`)}
-                className="flex cursor-pointer flex-col gap-2.5 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--card)] p-3 transition-colors hover:bg-[var(--card-hover)]"
+                className="media-card"
               >
-                <div className="flex aspect-square items-center justify-center rounded-[var(--radius-sm)] bg-[var(--bg-elevated)] text-[var(--muted)]">
+                <div className="flex aspect-square items-center justify-center rounded-app-sm bg-bg-elevated text-muted">
                   <ListMusic size={42} />
                 </div>
                 <div className="min-w-0">
-                  <h3 className="m-0 truncate text-sm font-semibold text-[var(--fg)]">{pl.name}</h3>
-                  <p className="m-0 mt-0.5 truncate text-xs text-[var(--muted)]">
+                  <h3 className="m-0 truncate text-sm font-semibold text-fg">{pl.name}</h3>
+                  <p className="m-0 mt-0.5 truncate text-xs text-muted">
                     {pl.tracks.length} tracks
                     {pl.isFilePlaylist ? ` · ${pl.folderName} (.m3u8)` : ''}
                   </p>

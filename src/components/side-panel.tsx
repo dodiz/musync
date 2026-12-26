@@ -12,8 +12,8 @@ export function SidePanel() {
   if (!sidePanelOpen) return null;
 
   return (
-    <aside className="flex w-[320px] shrink-0 flex-col border-l border-[var(--border)] bg-[var(--bg-elevated)] max-lg:fixed max-lg:inset-y-0 max-lg:right-0 max-lg:bottom-[82px] max-lg:z-30 max-lg:shadow-2xl">
-      <div className="flex items-center justify-between border-b border-[var(--border)] px-3 pt-1">
+    <aside className="flex w-panel shrink-0 flex-col border-l border-border bg-bg-elevated max-lg:fixed max-lg:inset-y-0 max-lg:right-0 max-lg:bottom-player max-lg:z-30 max-lg:shadow-2xl">
+      <div className="flex items-center justify-between border-b border-border px-3 pt-1">
         <Tabs value={activePanelTab} onValueChange={(v) => openSidePanel(v as PanelTab)} className="flex-1">
           <TabsList className="mb-0 border-b-0">
             <TabsTrigger value="queue">Queue</TabsTrigger>
@@ -28,11 +28,11 @@ export function SidePanel() {
       <div className="flex-1 overflow-y-auto p-3">
         {activePanelTab === 'queue' ? (
           queue.length === 0 ? (
-            <div className="py-10 text-center text-sm text-[var(--muted)]">Queue is empty</div>
+            <div className="py-10 text-center text-sm text-muted">Queue is empty</div>
           ) : (
             <div className="flex flex-col gap-1">
               <div className="mb-2 flex items-center justify-between px-1">
-                <span className="text-xs text-[var(--muted)]">{queue.length} tracks</span>
+                <span className="text-xs text-muted">{queue.length} tracks</span>
                 <Button variant="secondary" size="sm" onClick={() => player?.clearQueue()}>
                   Clear
                 </Button>
@@ -42,26 +42,21 @@ export function SidePanel() {
                   key={`${t.id}-${idx}`}
                   onClick={() => player?.playIndex(idx)}
                   className={cn(
-                    'flex cursor-pointer items-center gap-2.5 rounded-[var(--radius-sm)] p-1.5 transition-colors hover:bg-[var(--card)]',
-                    idx === currentIndex && 'bg-[var(--card-hover)]'
+                    'flex cursor-pointer items-center gap-2.5 rounded-app-sm p-1.5 transition-colors hover:bg-card',
+                    idx === currentIndex && 'bg-card-hover'
                   )}
                 >
                   <img
                     src={getAlbumCover(t)}
                     alt=""
                     loading="lazy"
-                    className="size-10 shrink-0 rounded-[5px] bg-[var(--card)] object-cover"
+                    className="size-10 shrink-0 rounded-[5px] bg-card object-cover"
                   />
                   <div className="min-w-0 flex-1">
-                    <div
-                      className={cn(
-                        'truncate text-[13px] font-medium',
-                        idx === currentIndex && 'text-[var(--primary)]'
-                      )}
-                    >
+                    <div className={cn('truncate text-body font-medium', idx === currentIndex && 'text-primary')}>
                       {getTrackTitle(t)}
                     </div>
-                    <div className="truncate text-xs text-[var(--muted)]">{getTrackArtists(t)}</div>
+                    <div className="truncate text-xs text-muted">{getTrackArtists(t)}</div>
                   </div>
                   <Button
                     variant="ghost"

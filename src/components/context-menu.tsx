@@ -94,7 +94,7 @@ export function ContextMenu() {
     <div
       ref={menuRef}
       style={{ left, top }}
-      className="fixed z-[110] flex w-[196px] flex-col gap-0.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-elevated)] p-1 shadow-2xl"
+      className="fixed z-[110] flex w-[196px] flex-col gap-0.5 rounded-app-sm border border-border bg-bg-elevated p-1 shadow-2xl"
     >
       {items.map((item) => (
         <button
@@ -105,8 +105,8 @@ export function ContextMenu() {
             void item.action();
           }}
           className={cn(
-            'w-full cursor-pointer rounded-sm px-2.5 py-1.5 text-left text-[13px] transition-colors hover:bg-[var(--card-hover)]',
-            item.danger ? 'text-[var(--danger)]' : 'text-[var(--fg)]'
+            'w-full cursor-pointer rounded-sm px-2.5 py-1.5 text-left text-body transition-colors hover:bg-card-hover',
+            item.danger ? 'text-danger' : 'text-fg'
           )}
         >
           {item.label}

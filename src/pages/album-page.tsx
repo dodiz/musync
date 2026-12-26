@@ -27,21 +27,17 @@ export function AlbumPage({ albumId }: { albumId: string }) {
 
   return (
     <div>
-      <div className="mb-6 flex flex-wrap items-end gap-6">
-        <img
-          src={album.cover || COVER_PLACEHOLDER}
-          alt=""
-          className="size-48 shrink-0 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--card)] object-cover"
-        />
-        <div className="flex min-w-0 flex-1 flex-col gap-2">
-          <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--muted)]">Album</span>
-          <h1 className="m-0 text-[32px] font-bold tracking-[-0.025em]">{album.title}</h1>
-          <div className="text-[13px] text-[var(--muted)]">
+      <div className="detail-header">
+        <img src={album.cover || COVER_PLACEHOLDER} alt="" className="detail-cover" />
+        <div className="detail-info">
+          <span className="detail-eyebrow">Album</span>
+          <h1 className="detail-title">{album.title}</h1>
+          <div className="detail-meta">
             {album.artist?.name || ''}
             {album.releaseDate ? ` · ${album.releaseDate}` : ''} · {album.tracks.length} tracks ·{' '}
             {formatTime(album.duration)}
           </div>
-          <div className="mt-2 flex flex-wrap items-center gap-2.5">
+          <div className="detail-actions">
             <Button
               variant="primary"
               onClick={() => {

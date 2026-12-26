@@ -35,32 +35,24 @@ export function TrackList({ tracks, emptyText = 'No tracks here yet.', playlistI
               showTrackContextMenu(track, e.clientX, e.clientY, playlistId);
             }}
             className={cn(
-              'grid cursor-pointer grid-cols-[32px_40px_minmax(0,2fr)_minmax(0,1.2fr)_56px_76px] items-center gap-3 rounded-[var(--radius-sm)] px-2.5 py-1.5 transition-colors hover:bg-[var(--card)] max-sm:grid-cols-[40px_minmax(0,1fr)_auto]',
-              isPlaying && 'bg-[var(--card-hover)]'
+              'grid min-w-0 cursor-pointer grid-cols-[40px_minmax(0,2fr)_minmax(0,1.2fr)_56px_68px] items-center gap-3 overflow-hidden rounded-app-sm px-2.5 py-1.5 transition-colors hover:bg-card max-md:grid-cols-[40px_minmax(0,1fr)_52px_64px] max-sm:grid-cols-[40px_minmax(0,1fr)_auto]',
+              isPlaying && 'bg-card-hover'
             )}
           >
-            <div className="text-center text-xs text-[var(--muted)] tabular-nums max-sm:hidden">
-              {track.trackNumber || idx + 1}
-            </div>
             <img
               src={getAlbumCover(track)}
               alt=""
               loading="lazy"
-              className="size-10 rounded-[6px] bg-[var(--bg-elevated)] object-cover"
+              className="size-10 rounded-app-sm bg-bg-elevated object-cover"
             />
             <div className="min-w-0">
-              <div
-                className={cn(
-                  'truncate text-[13px] font-medium',
-                  isPlaying ? 'text-[var(--primary)]' : 'text-[var(--fg)]'
-                )}
-              >
+              <div className={cn('truncate text-body font-medium', isPlaying ? 'text-primary' : 'text-fg')}>
                 {getTrackTitle(track)}
               </div>
-              <div className="truncate text-xs text-[var(--muted)]">{getTrackArtists(track)}</div>
+              <div className="truncate text-meta text-muted">{getTrackArtists(track)}</div>
             </div>
-            <div className="truncate text-xs text-[var(--muted)] max-sm:hidden">{track.album?.title || ''}</div>
-            <div className="text-right text-xs text-[var(--muted)] tabular-nums max-sm:hidden">
+            <div className="truncate text-meta text-muted max-md:hidden">{track.album?.title || ''}</div>
+            <div className="text-right text-meta text-muted tabular-nums max-sm:hidden">
               {formatTime(track.duration)}
             </div>
             <div className="flex items-center justify-end gap-0.5">

@@ -12,10 +12,10 @@ export function FoldersPage() {
 
   return (
     <div>
-      <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
+      <div className="page-header">
         <div>
-          <h1 className="m-0 text-[28px] font-bold tracking-[-0.025em]">Local Folders</h1>
-          <p className="m-0 mt-1 text-[13px] text-[var(--muted)]">
+          <h1 className="page-title">Local Folders</h1>
+          <p className="page-subtitle">
             {folders.length} {folders.length === 1 ? 'folder' : 'folders'} · {tracks.length} tracks
             {tracks.length > 0 ? ` · ${totalSize}` : ''} · Desktop offline
           </p>
@@ -51,21 +51,19 @@ export function FoldersPage() {
           {folders.map((f) => (
             <div
               key={f.id}
-              className="flex flex-col gap-3 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--card)] p-4 transition-colors hover:bg-[var(--card-hover)]"
+              className="flex flex-col gap-3 rounded-app border border-border bg-card p-4 transition-colors hover:bg-card-hover"
             >
               <div
                 onClick={() => navigate(`/folder/${encodeURIComponent(f.id)}`)}
                 className="flex cursor-pointer items-center gap-3"
               >
-                <div className="flex size-11 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-elevated)] text-[var(--primary)]">
+                <div className="flex size-11 shrink-0 items-center justify-center rounded-app-sm border border-border bg-bg-elevated text-primary">
                   <Folder size={22} />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <div className="truncate text-[15px] font-semibold text-[var(--fg)]">{f.name}</div>
-                  <div className="mt-0.5 text-xs text-[var(--muted)]">
-                    {f.scanning ? 'Scanning…' : `${f.trackCount} tracks`}
-                  </div>
-                  <div className="mt-0.5 truncate text-xs text-[var(--muted)]" title={f.path}>
+                  <div className="truncate text-heading font-semibold text-fg">{f.name}</div>
+                  <div className="mt-0.5 text-xs text-muted">{f.scanning ? 'Scanning…' : `${f.trackCount} tracks`}</div>
+                  <div className="mt-0.5 truncate text-xs text-muted" title={f.path}>
                     {f.path}
                   </div>
                 </div>

@@ -52,13 +52,13 @@ function AppShell() {
   };
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-[var(--bg)] text-[var(--fg)]">
+    <div className="flex h-full flex-col overflow-hidden bg-bg text-fg">
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <Sidebar />
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <TopBar />
-          <main ref={mainViewRef} className="flex-1 overflow-y-auto px-7 pb-9 pt-6 max-sm:px-4">
-            <div className="mx-auto max-w-[1280px]">{renderPage()}</div>
+          <main ref={mainViewRef} className="main-view">
+            <div className="page-container">{renderPage()}</div>
           </main>
         </div>
         <SidePanel />
