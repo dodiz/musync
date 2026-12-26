@@ -1,5 +1,7 @@
 import { defineConfig } from 'vite';
-import svgUse from './vite-plugin-svg-use.js';
+import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
+import path from 'node:path';
 
 export default defineConfig({
     base: '/',
@@ -8,7 +10,7 @@ export default defineConfig({
     },
     resolve: {
         alias: {
-            '!lucide': '/node_modules/lucide-static/icons',
+            '@': path.resolve(__dirname, 'src'),
             '!': '/node_modules',
             events: '/node_modules/events/events.js',
         },
@@ -26,5 +28,5 @@ export default defineConfig({
             treeshake: true,
         },
     },
-    plugins: [svgUse()],
+    plugins: [react(), tailwindcss()],
 });

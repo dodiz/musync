@@ -1,5 +1,9 @@
-// js/utils.ts - local-only utility helpers
-export { createModal } from './modal.ts';
+import { clsx, type ClassValue } from 'clsx';
+import { twMerge } from 'tailwind-merge';
+
+export function cn(...inputs: ClassValue[]) {
+    return twMerge(clsx(inputs));
+}
 
 export const REPEAT_MODE = {
     OFF: 'off',
@@ -61,16 +65,6 @@ export function getTrackArtists(track: any): string {
 
 export function getAlbumCover(item: any): string {
     return item?.album?.cover || item?.cover || '/images/cover-placeholder.svg';
-}
-
-export function positionMenu(menu: HTMLElement | null, x: number, y: number): void {
-    if (!menu) return;
-    menu.style.display = 'block';
-    const rect = menu.getBoundingClientRect();
-    const maxX = window.innerWidth - rect.width - 8;
-    const maxY = window.innerHeight - rect.height - 8;
-    menu.style.left = `${Math.max(8, Math.min(x, maxX))}px`;
-    menu.style.top = `${Math.max(8, Math.min(y, maxY))}px`;
 }
 
 export function downloadJsonFile(filename: string, data: unknown): void {

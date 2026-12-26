@@ -28,21 +28,6 @@ interface Window {
     webkitAudioContext?: typeof AudioContext;
 }
 
-declare module '*.svg?svg&icon' {
-    const iconFn: (size?: number, attrs?: Record<string, string>) => string;
-    export default iconFn;
-}
-
-declare module '*.svg?svg&icon&class=heart-icon' {
-    const iconFn: (size?: number, attrs?: Record<string, string>) => string;
-    export default iconFn;
-}
-
-declare module '*.svg?svg&icon&class=heart-icon+filled' {
-    const iconFn: (size?: number, attrs?: Record<string, string>) => string;
-    export default iconFn;
-}
-
 declare module 'butterchurn' {
     const butterchurn: {
         createVisualizer: (ctx: AudioContext, canvas: HTMLCanvasElement, opts: Record<string, any>) => any;
