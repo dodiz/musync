@@ -16,7 +16,7 @@ export function TabsTrigger({ className, ...props }: BaseTabs.Tab.Props) {
   return (
     <BaseTabs.Tab
       className={cn(
-        'cursor-pointer whitespace-nowrap border-0 border-b-2 border-transparent bg-transparent px-3.5 py-2.5 text-body font-medium text-muted transition-colors hover:text-fg data-[selected]:border-primary data-[selected]:text-fg outline-none',
+        'cursor-pointer whitespace-nowrap border-0 border-b-2 border-transparent bg-transparent px-3.5 py-2.5 text-body font-medium text-muted transition-colors hover:text-fg data-selected:border-primary data-selected:text-fg outline-none',
         className
       )}
       {...props}

@@ -30,7 +30,7 @@ export function ToastViewport() {
   return (
     <div
       aria-live="polite"
-      className="fixed bottom-[176px] right-4 z-[120] flex w-panel max-w-[calc(100vw-32px)] flex-col gap-2 pointer-events-none md:bottom-[108px]"
+      className="fixed bottom-44 right-4 z-120 flex w-panel max-w-[calc(100vw-32px)] flex-col gap-2 pointer-events-none md:bottom-27"
     >
       {toasts.map((toast) => (
         <div
@@ -40,7 +40,7 @@ export function ToastViewport() {
             toast.isError && 'border-red-500/40 bg-red-950/90 text-red-100'
           )}
         >
-          <span className="min-w-0 break-words">{toast.message}</span>
+          <span className="min-w-0 wrap-break-word">{toast.message}</span>
           <button
             type="button"
             onClick={() => dismiss(toast.id)}

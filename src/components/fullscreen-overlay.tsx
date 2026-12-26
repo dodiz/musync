@@ -103,7 +103,7 @@ export function FullscreenOverlay() {
   };
 
   return (
-    <div className="fixed inset-0 z-[70] flex flex-col bg-bg">
+    <div className="fixed inset-0 z-70 flex flex-col bg-bg">
       <canvas ref={canvasRef} className="pointer-events-none absolute inset-0 h-full w-full" />
       <div className="pointer-events-none absolute inset-0 bg-black/55 backdrop-blur-md" />
 
@@ -120,11 +120,11 @@ export function FullscreenOverlay() {
       </div>
 
       <div className="relative z-10 grid flex-1 grid-cols-1 items-center gap-10 overflow-hidden px-10 pb-10 md:grid-cols-2">
-        <div className="mx-auto flex w-full max-w-[420px] flex-col items-center gap-3 text-center">
+        <div className="mx-auto flex w-full max-w-105 flex-col items-center gap-3 text-center">
           <img
             src={cover}
             alt=""
-            className="aspect-square w-full max-w-[340px] rounded-app border border-white/10 bg-card object-cover shadow-2xl"
+            className="aspect-square w-full max-w-85 rounded-app border border-white/10 bg-card object-cover shadow-2xl"
           />
           <div className="mt-2 w-full truncate text-2xl font-bold text-fg">
             {currentTrack ? getTrackTitle(currentTrack) : 'No track playing'}

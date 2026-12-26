@@ -94,7 +94,7 @@ export function ContextMenu() {
     <div
       ref={menuRef}
       style={{ left, top }}
-      className="fixed z-[110] flex w-[196px] flex-col gap-0.5 rounded-app-sm border border-border bg-bg-elevated p-1 shadow-2xl"
+      className="fixed z-110 flex w-49 flex-col gap-0.5 rounded-app-sm border border-border bg-bg-elevated p-1 shadow-2xl"
     >
       {items.map((item) => (
         <button

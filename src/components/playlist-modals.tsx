@@ -101,7 +101,7 @@ export function PlaylistModals() {
           <DialogHeader>
             <DialogTitle>Add to Playlist</DialogTitle>
           </DialogHeader>
-          <div className="flex max-h-[260px] flex-col gap-1.5 overflow-y-auto">
+          <div className="flex max-h-65 flex-col gap-1.5 overflow-y-auto">
             {allPlaylists.length === 0 ? (
               <p className="m-0 text-sm text-muted">No playlists yet.</p>
             ) : (

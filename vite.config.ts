@@ -28,5 +28,12 @@ export default defineConfig({
       treeshake: true,
     },
   },
-  plugins: [react(), tailwindcss()],
+  plugins: [
+    react({
+      babel: {
+        plugins: ['babel-plugin-react-compiler'],
+      },
+    }),
+    tailwindcss(),
+  ],
 });

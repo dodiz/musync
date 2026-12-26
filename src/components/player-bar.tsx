@@ -125,7 +125,7 @@ export function PlayerBar() {
       </div>
 
       {/* Progress / waveform seek bar */}
-      <div className="floating-player-progress flex min-w-0 w-full max-w-[560px] items-center gap-2.5 justify-self-center">
+      <div className="floating-player-progress flex min-w-0 w-full max-w-140 items-center gap-2.5 justify-self-center">
         <span className="w-9 shrink-0 text-right text-eyebrow text-muted tabular-nums">{formatTime(currentTime)}</span>
         <div
           role="slider"

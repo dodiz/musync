@@ -12,7 +12,7 @@ export function SidePanel() {
   if (!sidePanelOpen) return null;
 
   return (
-    <aside className="flex w-panel shrink-0 flex-col border-l border-border bg-bg-elevated pb-[106px] max-lg:fixed max-lg:inset-y-0 max-lg:right-0 max-lg:bottom-0 max-lg:z-30 max-lg:shadow-2xl max-md:pb-[176px]">
+    <aside className="flex w-panel shrink-0 flex-col border-l border-border bg-bg-elevated pb-26.5 max-lg:fixed max-lg:inset-y-0 max-lg:right-0 max-lg:bottom-0 max-lg:z-30 max-lg:shadow-2xl max-md:pb-44">
       <div className="flex items-center justify-between border-b border-border px-3 pt-1">
         <Tabs value={activePanelTab} onValueChange={(v) => openSidePanel(v as PanelTab)} className="flex-1">
           <TabsList className="mb-0 border-b-0">
@@ -50,7 +50,7 @@ export function SidePanel() {
                     src={getAlbumCover(t)}
                     alt=""
                     loading="lazy"
-                    className="size-10 shrink-0 rounded-[5px] bg-card object-cover"
+                    className="size-10 shrink-0 rounded-app-sm bg-card object-cover"
                   />
                   <div className="min-w-0 flex-1">
                     <div className={cn('truncate text-body font-medium', idx === currentIndex && 'text-primary')}>

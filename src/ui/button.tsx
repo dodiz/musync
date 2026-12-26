@@ -16,9 +16,9 @@ export const buttonVariants = cva(
       size: {
         default: 'h-9 px-3.5 rounded-app-sm text-body',
         sm: 'h-7.5 px-2.5 rounded-app-sm text-xs',
-        icon: 'size-[34px] rounded-full p-0 shrink-0',
+        icon: 'size-8.5 rounded-full p-0 shrink-0',
         'icon-sm': 'size-7 rounded-full p-0 shrink-0',
-        circle: 'size-[38px] rounded-full p-0 shrink-0',
+        circle: 'size-9.5 rounded-full p-0 shrink-0',
         'circle-lg': 'size-14 rounded-full p-0 shrink-0',
       },
     },

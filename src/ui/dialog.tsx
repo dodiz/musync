@@ -13,10 +13,10 @@ export function DialogContent({
 }: BaseDialog.Popup.Props & { children: React.ReactNode }) {
   return (
     <BaseDialog.Portal>
-      <BaseDialog.Backdrop className="fixed inset-0 z-[90] bg-black/65 backdrop-blur-sm" />
+      <BaseDialog.Backdrop className="fixed inset-0 z-90 bg-black/65 backdrop-blur-sm" />
       <BaseDialog.Popup
         className={cn(
-          'fixed left-1/2 top-1/2 z-[95] w-[calc(100%-32px)] max-w-[440px] -translate-x-1/2 -translate-y-1/2 rounded-app border border-border bg-bg-elevated p-5 shadow-2xl outline-none flex flex-col gap-3.5',
+          'fixed left-1/2 top-1/2 z-95 w-[calc(100%-32px)] max-w-110 -translate-x-1/2 -translate-y-1/2 rounded-app border border-border bg-bg-elevated p-5 shadow-2xl outline-none flex flex-col gap-3.5',
           className
         )}
         {...props}

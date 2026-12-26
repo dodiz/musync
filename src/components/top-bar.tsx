@@ -53,7 +53,7 @@ export function TopBar() {
       <form
         onSubmit={handleSubmit}
         role="search"
-        className="flex h-9 min-w-0 max-w-[480px] flex-1 items-center gap-2 rounded-full border border-border bg-card px-3 focus-within:border-primary"
+        className="flex h-9 min-w-0 max-w-120 flex-1 items-center gap-2 rounded-full border border-border bg-card px-3 focus-within:border-primary"
       >
         <Search size={16} className="shrink-0 text-muted" />
         <input
