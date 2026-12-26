@@ -213,7 +213,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const next = parseRoute(window.location.pathname);
       setRoute(next);
       setMobileMenuOpen(false);
-      if (next.page === 'search') setSearchQuery(next.param);
+      if (next.page === 'search') {
+        setSearchQuery((prev) => (prev.trim() === next.param ? prev : next.param));
+      }
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
@@ -387,7 +389,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const tag = document.activeElement?.tagName;
       const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
 
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      if (
+        ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') ||
+        (!typing && e.shiftKey && (e.code === 'Slash' || e.key === '/' || e.key === '?'))
+      ) {
         e.preventDefault();
         document.getElementById('search-input')?.focus();
         return;
