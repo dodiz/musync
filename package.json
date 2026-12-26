@@ -12,6 +12,7 @@
     "electron:start": "bun run build && bunx electron .",
     "electron:pack": "bun run build && bunx electron-builder --dir",
     "electron:dist": "bun run build && bunx electron-builder",
+    "electron:pacman": "bun run build && bunx electron-builder --linux pacman",
     "test": "bun test",
     "test:watch": "bun test --watch",
     "lint:js": "oxlint",
