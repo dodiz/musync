@@ -201,7 +201,10 @@ export const crossfadeSettings = {
     isEnabled: () => readBool('crossfade-enabled', false),
     setEnabled: (v) => writeBool('crossfade-enabled', v),
     getDuration: () => Math.max(1, Math.min(12, readNum('crossfade-duration', 5))),
-    setDuration: (s) => writeNum('crossfade-duration', Math.max(1, Math.min(12, Number(s) || 5))),
+    setDuration: (s) => {
+        const n = Number(s);
+        writeNum('crossfade-duration', Math.max(1, Math.min(12, Number.isFinite(n) ? n : 5)));
+    },
 };
 
 export const silenceRemovalSettings = {

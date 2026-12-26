@@ -3,8 +3,8 @@
  * WebGL-based audio visualization using the Butterchurn library
  */
 import butterchurn from 'butterchurn';
-import { visualizerSettings } from '../storage.js';
-import { audioContextManager } from '../audio-context.js';
+import { visualizerSettings } from '../storage.ts';
+import { audioContextManager } from '../audio-context.ts';
 
 // Module-level preset cache - loads immediately when this file is imported
 let cachedPresets = null;

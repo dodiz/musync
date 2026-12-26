@@ -1,5 +1,5 @@
-import { expect, test, describe, beforeEach, afterEach } from 'vitest';
-import { MusicDatabase } from '../db.js';
+import { expect, test, describe, beforeEach, afterEach } from 'bun:test';
+import { MusicDatabase } from '../db.ts';
 
 describe('MusicDatabase', () => {
     let db;

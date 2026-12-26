@@ -2,7 +2,7 @@
 // Binaural DSP engine: multichannel HRTF rendering, crossfeed, and stereo widening.
 // Placed before EQ in the audio chain.
 
-import { generateHRTFSet, HRTF_PRESETS, CHANNEL_ANGLES_51 } from './hrtf-generator.js';
+import { generateHRTFSet, HRTF_PRESETS, CHANNEL_ANGLES_51 } from './hrtf-generator.ts';
 
 /**
  * Crossfeed presets (Bauer bs2b-style)

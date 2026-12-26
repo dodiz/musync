@@ -1,11 +1,11 @@
 // js/player.js - 100% offline local-file audio player
-import { REPEAT_MODE, getTrackArtists, getTrackTitle, getAlbumCover } from './utils.js';
-import { playbackSettings, replayGainSettings, exponentialVolumeSettings, crossfadeSettings } from './storage.js';
-import { audioContextManager } from './audio-context.js';
-import { getReplayGainScale } from './replay-gain.js';
-import { db } from './db.js';
-import { localLibrary } from './local-library.js';
-import { showNotification } from './notifications.js';
+import { REPEAT_MODE, getTrackArtists, getTrackTitle, getAlbumCover } from './utils.ts';
+import { playbackSettings, replayGainSettings, exponentialVolumeSettings, crossfadeSettings } from './storage.ts';
+import { audioContextManager } from './audio-context.ts';
+import { getReplayGainScale } from './replay-gain.ts';
+import { db } from './db.ts';
+import { localLibrary } from './local-library.ts';
+import { showNotification } from './notifications.ts';
 
 export class Player {
     static instance = null;

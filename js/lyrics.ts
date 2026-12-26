@@ -1,5 +1,5 @@
 // js/lyrics.js - offline-only embedded & sibling .lrc lyrics parser and viewer
-import { escapeHtml } from './utils.js';
+import { escapeHtml } from './utils.ts';
 
 const LRC_TIME_RE = /\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
 

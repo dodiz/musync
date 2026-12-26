@@ -1,5 +1,5 @@
 // js/router.js - local-only client-side router
-import { getTrackArtists } from './utils.js';
+import { getTrackArtists } from './utils.ts';
 
 export const APP_TITLE = 'Musync';
 

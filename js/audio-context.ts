@@ -2,8 +2,8 @@
 // Shared Audio Context Manager - handles EQ and provides context for visualizer
 // Supports 3-32 parametric EQ bands
 
-import { equalizerSettings, monoAudioSettings, binauralDspSettings } from './storage.js';
-import { BinauralDSP } from './binaural-dsp.js';
+import { equalizerSettings, monoAudioSettings, binauralDspSettings } from './storage.ts';
+import { BinauralDSP } from './binaural-dsp.ts';
 
 const _ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
 const isIos = /iPad|iPhone|iPod/.test(_ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);

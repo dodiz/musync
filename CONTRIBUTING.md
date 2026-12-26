@@ -38,6 +38,6 @@ bun fmt:check         # check formatting (oxfmt)
 bun fmt               # auto-format (oxfmt)
 bun lint:js           # lint JS/TS (oxlint)
 bun lint              # run oxlint, stylelint, and htmlhint
-bun run test:headless # run Vitest browser tests
+bun test              # run unit tests (bun test)
 bun run build         # verify production Vite build
 ```

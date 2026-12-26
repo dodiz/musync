@@ -1,11 +1,11 @@
-import { describe, test, expect, beforeEach } from 'vitest';
+import { describe, test, expect, beforeEach } from 'bun:test';
 import {
     themeManager,
     fontSettings,
     exponentialVolumeSettings,
     crossfadeSettings,
     equalizerSettings,
-} from '../storage.js';
+} from '../storage.ts';
 
 describe('storage.js', () => {
     beforeEach(() => {

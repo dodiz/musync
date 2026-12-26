@@ -5,19 +5,17 @@
         "moduleResolution": "Bundler",
         "lib": ["ESNext", "DOM", "DOM.Iterable", "webworker"],
         "types": ["vite/client", "node", "@types/wicg-file-system-access"],
-        "baseUrl": ".",
         "paths": {
-            "!/*": ["node_modules/*"]
+            "!/*": ["./node_modules/*"]
         },
-        "allowJs": true,
-        "checkJs": false,
+        "allowImportingTsExtensions": true,
         "resolveJsonModule": true,
         "isolatedModules": true,
-        "verbatimModuleSyntax": true,
+        "verbatimModuleSyntax": false,
         "ignoreDeprecations": "6.0",
         "skipLibCheck": true,
         "noEmit": true
     },
-    "include": ["**/*.ts", "*.ts", "**/*.js", "*.js"],
-    "exclude": ["**/node_modules/*"]
+    "include": ["**/*.ts"],
+    "exclude": ["node_modules", "dist", "release"]
 }

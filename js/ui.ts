@@ -1,16 +1,16 @@
 // js/ui.js - clean offline UI renderer for Musync
-import { db } from './db.js';
-import { localLibrary } from './local-library.js';
-import { COVER_PLACEHOLDER } from './metadata.js';
-import { lyricsManager } from './lyrics.js';
-import { waveformGenerator } from './waveform.js';
-import { showNotification } from './notifications.js';
-import { navigate } from './router.js';
-import { Visualizer } from './visualizer.js';
-import { audioContextManager, getPresetsForBandCount } from './audio-context.js';
-import { parseRawData, TARGETS } from './autoeq-data.js';
-import { runAutoEqAlgorithm } from './autoeq-engine.js';
-import { getVibrantColorFromImage } from './vibrant-color.js';
+import { db } from './db.ts';
+import { localLibrary } from './local-library.ts';
+import { COVER_PLACEHOLDER } from './metadata.ts';
+import { lyricsManager } from './lyrics.ts';
+import { waveformGenerator } from './waveform.ts';
+import { showNotification } from './notifications.ts';
+import { navigate } from './router.ts';
+import { Visualizer } from './visualizer.ts';
+import { audioContextManager, getPresetsForBandCount } from './audio-context.ts';
+import { parseRawData, TARGETS } from './autoeq-data.ts';
+import { runAutoEqAlgorithm } from './autoeq-engine.ts';
+import { getVibrantColorFromImage } from './vibrant-color.ts';
 import {
     themeManager,
     fontSettings,
@@ -24,7 +24,7 @@ import {
     binauralDspSettings,
     visualizerSettings,
     sidebarSettings,
-} from './storage.js';
+} from './storage.ts';
 import {
     REPEAT_MODE,
     escapeHtml,
@@ -35,7 +35,7 @@ import {
     getAlbumCover,
     positionMenu,
     downloadJsonFile,
-} from './utils.js';
+} from './utils.ts';
 import {
     SVG_FOLDER,
     SVG_FOLDER_PLUS,
@@ -53,7 +53,7 @@ import {
     SVG_TRASH,
     SVG_VOLUME,
     SVG_VOLUME_1,
-} from './icons.js';
+} from './icons.ts';
 
 export class UIRenderer {
     constructor(player) {

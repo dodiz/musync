@@ -1,5 +1,5 @@
-import { describe, expect, test } from 'vitest';
-import { getReplayGainScale } from './replay-gain.js';
+import { describe, expect, test } from 'bun:test';
+import { getReplayGainScale } from './replay-gain.ts';
 
 describe('getReplayGainScale', () => {
     test('adds numeric-string gain and preamp values arithmetically', () => {

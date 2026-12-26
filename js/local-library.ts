@@ -1,8 +1,8 @@
 // js/local-library.js - Electron native multi-folder library scanner, index, and Fuse search
 import Fuse from 'fuse.js';
-import { db } from './db.js';
-import { readTrackMetadata, COVER_PLACEHOLDER } from './metadata.js';
-import { lyricsManager } from './lyrics.js';
+import { db } from './db.ts';
+import { readTrackMetadata, COVER_PLACEHOLDER } from './metadata.ts';
+import { lyricsManager } from './lyrics.ts';
 
 export const AUDIO_EXTENSIONS = ['.flac', '.mp3', '.m4a', '.wav', '.ogg', '.aac', '.opus', '.webm'];
 const IMAGE_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp'];

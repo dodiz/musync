@@ -1,6 +1,6 @@
 // js/visualizer.js
-import { visualizerSettings } from './storage.js';
-import { audioContextManager } from './audio-context.js';
+import { visualizerSettings } from './storage.ts';
+import { audioContextManager } from './audio-context.ts';
 
 export class Visualizer {
     constructor(canvas, audio) {
@@ -59,11 +59,11 @@ export class Visualizer {
      */
     async initPresets() {
         this.presets = {
-            lcd: new (await import('./visualizers/lcd.js')).LCDPreset(),
-            particles: new (await import('./visualizers/particles.js')).ParticlesPreset(),
-            'unknown-pleasures': new (await import('./visualizers/unknown_pleasures_webgl.js')).UnknownPleasuresWebGL(),
-            butterchurn: new (await import('./visualizers/butterchurn.js')).ButterchurnPreset(),
-            kawarp: new (await import('./visualizers/kawarp.js')).KawarpPreset(),
+            lcd: new (await import('./visualizers/lcd.ts')).LCDPreset(),
+            particles: new (await import('./visualizers/particles.ts')).ParticlesPreset(),
+            'unknown-pleasures': new (await import('./visualizers/unknown_pleasures_webgl.ts')).UnknownPleasuresWebGL(),
+            butterchurn: new (await import('./visualizers/butterchurn.ts')).ButterchurnPreset(),
+            kawarp: new (await import('./visualizers/kawarp.ts')).KawarpPreset(),
         };
     }
 

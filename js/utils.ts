@@ -1,5 +1,5 @@
 // js/utils.js - local-only utility helpers
-export { createModal } from './modal.js';
+export { createModal } from './modal.ts';
 
 export const REPEAT_MODE = {
     OFF: 'off',

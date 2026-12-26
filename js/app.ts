@@ -1,13 +1,13 @@
 // js/app.js - offline Electron desktop music player entry point
 import '@fontsource-variable/inter';
-import { db } from './db.js';
-import { localLibrary } from './local-library.js';
-import { Player } from './player.js';
-import { UIRenderer } from './ui.js';
-import { createRouter, updateTabTitle } from './router.js';
-import { getTrackTitle, getTrackArtists } from './utils.js';
-import { themeManager, fontSettings, disableBlurEffectsSettings } from './storage.js';
-import { hapticLight } from './haptics.js';
+import { db } from './db.ts';
+import { localLibrary } from './local-library.ts';
+import { Player } from './player.ts';
+import { UIRenderer } from './ui.ts';
+import { createRouter, updateTabTitle } from './router.ts';
+import { getTrackTitle, getTrackArtists } from './utils.ts';
+import { themeManager, fontSettings, disableBlurEffectsSettings } from './storage.ts';
+import { hapticLight } from './haptics.ts';
 
 async function boot() {
     themeManager.applyTheme();

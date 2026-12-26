@@ -1,6 +1,6 @@
-import { describe, test, expect } from 'vitest';
-import { isAudioFilename, findSiblingAssets, buildLibraryIndexes, makeTrackId } from '../local-library.js';
-import { parseLRC } from '../lyrics.js';
+import { describe, test, expect } from 'bun:test';
+import { isAudioFilename, findSiblingAssets, buildLibraryIndexes, makeTrackId } from '../local-library.ts';
+import { parseLRC } from '../lyrics.ts';
 
 describe('local-library.js', () => {
     test('isAudioFilename recognizes common local audio formats', () => {

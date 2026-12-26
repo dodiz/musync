@@ -1,5 +1,5 @@
 // js/notifications.js - lightweight local toast notifications
-import { SVG_CLOSE } from './icons.js';
+import { SVG_CLOSE } from './icons.ts';
 
 function getContainer() {
     let container = document.getElementById('toast-notifications');
