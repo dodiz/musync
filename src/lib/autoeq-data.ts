@@ -4307,88 +4307,88 @@ const RAW_FLAT_LINE = `
  * @returns {Array<{freq: number, gain: number}>}
  */
 function parseRawData(raw: string): Array<{ freq: number; gain: number }> {
-    if (!raw) return [];
+  if (!raw) return [];
 
-    const lines = raw.trim().split('\n');
-    if (lines.length === 0) return [];
+  const lines = raw.trim().split('\n');
+  if (lines.length === 0) return [];
 
-    const points = [];
-    const firstLine = lines[0].trim();
+  const points = [];
+  const firstLine = lines[0].trim();
 
-    // Determine separator
-    let delimiter: string | RegExp = /\s+/;
-    if (firstLine.indexOf(';') > -1) delimiter = ';';
-    else if (firstLine.indexOf(',') > -1) delimiter = ',';
-    else if (firstLine.indexOf('\t') > -1) delimiter = '\t';
+  // Determine separator
+  let delimiter: string | RegExp = /\s+/;
+  if (firstLine.indexOf(';') > -1) delimiter = ';';
+  else if (firstLine.indexOf(',') > -1) delimiter = ',';
+  else if (firstLine.indexOf('\t') > -1) delimiter = '\t';
 
-    // Determine column indices
-    let freqIdx = 0;
-    let gainIdx = 1;
+  // Determine column indices
+  let freqIdx = 0;
+  let gainIdx = 1;
 
-    const hasHeader = /[a-zA-Z]/.test(firstLine);
-    if (hasHeader) {
-        const headers = firstLine.split(delimiter).map((h: string) => h.trim().toLowerCase().replace(/['"]+/g, ''));
-        const fIdx = headers.findIndex((h: string) => h.includes('freq') || h === 'f');
-        if (fIdx > -1) freqIdx = fIdx;
+  const hasHeader = /[a-zA-Z]/.test(firstLine);
+  if (hasHeader) {
+    const headers = firstLine.split(delimiter).map((h: string) => h.trim().toLowerCase().replace(/['"]+/g, ''));
+    const fIdx = headers.findIndex((h: string) => h.includes('freq') || h === 'f');
+    if (fIdx > -1) freqIdx = fIdx;
 
-        const rIdx = headers.findIndex((h: string) => h === 'raw');
-        if (rIdx > -1) {
-            gainIdx = rIdx;
-        } else {
-            const splIdx = headers.findIndex(
-                (h: string) => h.includes('spl') || h.includes('gain') || h.includes('db') || h.includes('mag')
-            );
-            if (splIdx > -1 && splIdx !== freqIdx) gainIdx = splIdx;
-        }
+    const rIdx = headers.findIndex((h: string) => h === 'raw');
+    if (rIdx > -1) {
+      gainIdx = rIdx;
+    } else {
+      const splIdx = headers.findIndex(
+        (h: string) => h.includes('spl') || h.includes('gain') || h.includes('db') || h.includes('mag')
+      );
+      if (splIdx > -1 && splIdx !== freqIdx) gainIdx = splIdx;
+    }
+  }
+
+  for (const line of lines) {
+    const cleanLine = line.trim();
+    if (!cleanLine) continue;
+    if (!/^[\d\-.]/u.test(cleanLine)) continue;
+
+    const parts = typeof delimiter === 'string' ? cleanLine.split(delimiter) : cleanLine.split(delimiter);
+    if (parts.length <= Math.max(freqIdx, gainIdx)) continue;
+
+    let freqStr = parts[freqIdx].trim();
+    let gainStr = parts[gainIdx].trim();
+
+    if (delimiter !== ',') {
+      if (freqStr.includes(',')) freqStr = freqStr.replace(',', '.');
+      if (gainStr.includes(',')) gainStr = gainStr.replace(',', '.');
     }
 
-    for (const line of lines) {
-        const cleanLine = line.trim();
-        if (!cleanLine) continue;
-        if (!/^[\d\-.]/u.test(cleanLine)) continue;
+    const freq = parseFloat(freqStr);
+    const gain = parseFloat(gainStr);
 
-        const parts = typeof delimiter === 'string' ? cleanLine.split(delimiter) : cleanLine.split(delimiter);
-        if (parts.length <= Math.max(freqIdx, gainIdx)) continue;
-
-        let freqStr = parts[freqIdx].trim();
-        let gainStr = parts[gainIdx].trim();
-
-        if (delimiter !== ',') {
-            if (freqStr.includes(',')) freqStr = freqStr.replace(',', '.');
-            if (gainStr.includes(',')) gainStr = gainStr.replace(',', '.');
-        }
-
-        const freq = parseFloat(freqStr);
-        const gain = parseFloat(gainStr);
-
-        if (!isNaN(freq) && !isNaN(gain)) {
-            points.push({ freq, gain });
-        }
+    if (!isNaN(freq) && !isNaN(gain)) {
+      points.push({ freq, gain });
     }
+  }
 
-    return points.sort((a, b) => a.freq - b.freq);
+  return points.sort((a, b) => a.freq - b.freq);
 }
 
 // --- PARSED TARGET CURVES ---
 const TARGETS = [
-    { id: 'harman_oe_2018', label: 'Harman Over-Ear 2018', data: parseRawData(RAW_HARMAN_OE_2018) },
-    { id: 'harman_ie_2019', label: 'Harman In-Ear 2019', data: parseRawData(RAW_HARMAN_IE_2019) },
-    { id: 'diffuse_field', label: 'Diffuse Field', data: parseRawData(RAW_DIFFUSE_FIELD) },
-    { id: 'knowles', label: 'Knowles', data: parseRawData(RAW_KNOWLES) },
-    { id: 'moondrop', label: 'Moondrop VDSF', data: parseRawData(RAW_MOONDROP_VDSF) },
-    { id: 'hifi_endgame', label: 'HiFi Endgame 2026', data: parseRawData(RAW_HIFI_ENDGAME_2026) },
-    { id: 'hifi_endgame_mkii', label: 'HiFi Endgame 2026 MKII', data: parseRawData(RAW_HIFI_ENDGAME_2026_MKII) },
-    { id: 'peqdb_ultra', label: 'PEQdB Ultra', data: parseRawData(RAW_PEQDB_ULTRA) },
-    { id: 'peqdb_diamond_beta', label: 'PEQdB Diamond β', data: parseRawData(RAW_PEQDB_DIAMOND_BETA) },
-    { id: 'seap', label: 'SEAP', data: parseRawData(RAW_SEAP) },
-    { id: 'seap_bass', label: 'SEAP Bass', data: parseRawData(RAW_SEAP_BASS) },
-    { id: 'flat', label: 'Flat (Calibration)', data: parseRawData(RAW_FLAT_LINE) },
+  { id: 'harman_oe_2018', label: 'Harman Over-Ear 2018', data: parseRawData(RAW_HARMAN_OE_2018) },
+  { id: 'harman_ie_2019', label: 'Harman In-Ear 2019', data: parseRawData(RAW_HARMAN_IE_2019) },
+  { id: 'diffuse_field', label: 'Diffuse Field', data: parseRawData(RAW_DIFFUSE_FIELD) },
+  { id: 'knowles', label: 'Knowles', data: parseRawData(RAW_KNOWLES) },
+  { id: 'moondrop', label: 'Moondrop VDSF', data: parseRawData(RAW_MOONDROP_VDSF) },
+  { id: 'hifi_endgame', label: 'HiFi Endgame 2026', data: parseRawData(RAW_HIFI_ENDGAME_2026) },
+  { id: 'hifi_endgame_mkii', label: 'HiFi Endgame 2026 MKII', data: parseRawData(RAW_HIFI_ENDGAME_2026_MKII) },
+  { id: 'peqdb_ultra', label: 'PEQdB Ultra', data: parseRawData(RAW_PEQDB_ULTRA) },
+  { id: 'peqdb_diamond_beta', label: 'PEQdB Diamond β', data: parseRawData(RAW_PEQDB_DIAMOND_BETA) },
+  { id: 'seap', label: 'SEAP', data: parseRawData(RAW_SEAP) },
+  { id: 'seap_bass', label: 'SEAP Bass', data: parseRawData(RAW_SEAP_BASS) },
+  { id: 'flat', label: 'Flat (Calibration)', data: parseRawData(RAW_FLAT_LINE) },
 ];
 
 const SPEAKER_TARGETS = [
-    { id: 'harman_room', label: 'Harman In-Room (2013)', data: parseRawData(RAW_HARMAN_SPEAKER) },
-    { id: 'seap_bass', label: 'SEAP Bass (Room)', data: parseRawData(RAW_SEAP_BASS) },
-    { id: 'flat', label: 'Flat', data: parseRawData(RAW_FLAT_LINE) },
+  { id: 'harman_room', label: 'Harman In-Room (2013)', data: parseRawData(RAW_HARMAN_SPEAKER) },
+  { id: 'seap_bass', label: 'SEAP Bass (Room)', data: parseRawData(RAW_SEAP_BASS) },
+  { id: 'flat', label: 'Flat', data: parseRawData(RAW_FLAT_LINE) },
 ];
 
 export { parseRawData, TARGETS, SPEAKER_TARGETS };

@@ -1,8 +1,8 @@
 {
-    "tabWidth": 4,
-    "singleQuote": true,
-    "semi": true,
-    "printWidth": 120,
-    "trailingComma": "es5",
-    "ignorePatterns": ["dist/**", "release/**", "node_modules/**", "public/lib/**", "bun.lock"]
+  "tabWidth": 2,
+  "singleQuote": true,
+  "semi": true,
+  "printWidth": 120,
+  "trailingComma": "es5",
+  "ignorePatterns": ["dist/**", "release/**", "node_modules/**", "public/lib/**", "bun.lock"]
 }
