@@ -1,159 +1,73 @@
+// js/router.js - local-only client-side router
 import { getTrackArtists } from './utils.js';
-import { loadProfile } from './profile.js';
-import { renderDownloadPage } from './app-downloads.js';
+
+export const APP_TITLE = 'Local Player';
 
 export function navigate(path) {
-    if (path === window.location.pathname) {
-        return;
-    }
-    window.history.pushState({}, '', path);
+    const normalized = path.startsWith('/') ? path : `/${path}`;
+    if (normalized === window.location.pathname) return;
+    window.history.pushState({}, '', normalized);
     window.dispatchEvent(new PopStateEvent('popstate'));
 }
 
 export function createRouter(ui) {
-    const router = async () => {
+    return async () => {
         if (window.location.hash && window.location.hash.length > 1) {
-            const hash = window.location.hash.substring(1);
-            if (hash.includes('/')) {
-                const newPath = hash.startsWith('/') ? hash : '/' + hash;
-                window.history.replaceState(null, '', newPath);
+            const hash = window.location.hash.slice(1);
+            if (hash.startsWith('/')) {
+                window.history.replaceState(null, '', hash);
             }
         }
 
-        let path = window.location.pathname;
-
-        if (path.startsWith('/')) path = path.substring(1);
-        if (path.endsWith('/')) path = path.substring(0, path.length - 1);
-        if (path === '' || path === 'index.html') path = 'home';
+        let path = window.location.pathname.replace(/^\/+|\/+$/g, '');
+        if (!path || path === 'index.html' || path === 'home') path = 'folders';
 
         const parts = path.split('/');
         const page = parts[0];
         const param = parts.slice(1).join('/');
 
-        const extractProviderAndId = (p) => {
-            if (p.startsWith('t/')) {
-                return { provider: 'legacy', id: p.slice(2) };
-            }
-            if (p.startsWith('tracks/')) {
-                return { provider: 'tracks', id: p.slice(7) };
-            }
-            if (p.startsWith('mono/')) {
-                return { provider: 'tracks', id: p.slice(5) };
-            }
-            if (p.startsWith('monochrome/')) {
-                return { provider: 'tracks', id: p.slice(11) };
-            }
-            return { provider: null, id: p.replace(/%3A/gi, ':') };
-        };
-
         switch (page) {
-            case 'parties':
-                await ui.renderPartiesPage();
-                break;
-            case 'party':
-                await ui.renderPartyDetailPage(param);
-                break;
-            case 'search':
-                await ui.renderSearchPage(decodeURIComponent(param));
-                break;
-            case 'album': {
-                const { provider, id } = extractProviderAndId(param);
-                await ui.renderAlbumPage(id, provider);
-                break;
-            }
-            case 'artist': {
-                const { provider, id } = extractProviderAndId(param);
-                await ui.renderArtistPage(id, provider);
-                break;
-            }
-            case 'playlist': {
-                const { provider, id } = extractProviderAndId(param);
-                await ui.renderPlaylistPage(id, 'api', provider);
-                break;
-            }
-            case 'userplaylist':
-                await ui.renderPlaylistPage(param, 'user');
+            case 'folders':
+                await ui.renderFoldersPage();
                 break;
             case 'folder':
-                await ui.renderFolderPage(param);
+                await ui.renderLocalFolderPage(decodeURIComponent(param));
                 break;
-            case 'mix': {
-                const { provider, id } = extractProviderAndId(param);
-                await ui.renderMixPage(id, provider);
-                break;
-            }
-            case 'track': {
-                const { provider, id } = extractProviderAndId(param);
-                if (id.startsWith('tracker-')) {
-                    await ui.renderTrackerTrackPage(id);
-                } else {
-                    await ui.renderTrackPage(id, provider);
-                }
-                break;
-            }
             case 'library':
-                await ui.renderLibraryPage();
+                await ui.renderLibraryPage(param || undefined);
+                break;
+            case 'playlists':
+                await ui.renderLibraryPage('playlists');
+                break;
+            case 'playlist':
+                await ui.renderPlaylistPage(decodeURIComponent(param));
+                break;
+            case 'album':
+                await ui.renderAlbumPage(decodeURIComponent(param));
+                break;
+            case 'artist':
+                await ui.renderArtistPage(decodeURIComponent(param));
                 break;
             case 'recent':
                 await ui.renderRecentPage();
                 break;
-            case 'unreleased':
-                if (param) {
-                    const parts = param.split('/');
-                    const sheetId = parts[0];
-                    const projectName = parts[1] ? decodeURIComponent(parts[1]) : null;
-                    if (projectName) {
-                        await ui.renderTrackerProjectPage(sheetId, projectName);
-                    } else {
-                        await ui.renderTrackerArtistPage(sheetId);
-                    }
-                } else {
-                    await ui.renderUnreleasedPage();
-                }
+            case 'search':
+                await ui.renderSearchPage(decodeURIComponent(param));
                 break;
-            case 'podcasts':
-                if (param) {
-                    await ui.renderPodcastPage(param);
-                } else {
-                    await ui.renderPodcastsBrowsePage();
-                }
-                break;
-            case 'home':
-                await ui.renderHomePage();
-                break;
-            case 'reset-password':
-                await ui.renderResetPasswordPage();
-                break;
-            case 'donate':
-                ui.showPage('donate');
-                break;
-            case 'download':
-                await ui.showPage('download');
-                await renderDownloadPage();
-                break;
-            case 'user':
-                if (param && param.startsWith('@') && !param.includes('/')) {
-                    await loadProfile(decodeURIComponent(param.slice(1)));
-                }
+            case 'settings':
+                await ui.renderSettingsPage();
                 break;
             default:
-                ui.showPage(page);
+                await ui.renderFoldersPage();
                 break;
         }
     };
-
-    return router;
 }
 
 export function updateTabTitle(player) {
-    if (player.currentTrack) {
-        const track = player.currentTrack;
-        document.title = `${track.title} • ${getTrackArtists(track)}`;
+    if (player?.currentTrack) {
+        document.title = `${player.currentTrack.title} • ${getTrackArtists(player.currentTrack)}`;
     } else {
-        const path = window.location.pathname;
-        if (path.startsWith('/album/') || path.startsWith('/playlist/') || path.startsWith('/track/')) {
-            return;
-        }
-        document.title = 'Monochrome Music';
+        document.title = APP_TITLE;
     }
 }

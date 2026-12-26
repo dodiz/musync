@@ -2,10 +2,12 @@
 // Shared Audio Context Manager - handles EQ and provides context for visualizer
 // Supports 3-32 parametric EQ bands
 
-import { isIos, isSafari } from './platform-detection.js';
 import { equalizerSettings, monoAudioSettings, binauralDspSettings } from './storage.js';
 import { BinauralDSP } from './binaural-dsp.js';
-import { isNativeAudio, makeNativeManager } from './native-audio.js';
+
+const _ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+const isIos = /iPad|iPhone|iPod/.test(_ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isSafari = /^((?!chrome|android).)*safari/i.test(_ua);
 
 // Generate frequency array for given number of bands using logarithmic spacing
 function generateFrequencies(bandCount, minFreq = 20, maxFreq = 20000) {
@@ -1631,9 +1633,7 @@ class AudioContextManager {
 }
 
 // Export singleton instance
-export const audioContextManager = isNativeAudio
-    ? new (makeNativeManager(AudioContextManager))()
-    : new AudioContextManager();
+export const audioContextManager = new AudioContextManager();
 
 // Export presets and helper functions for settings UI
 export {

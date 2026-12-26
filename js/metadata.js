@@ -1,283 +1,138 @@
-import {
-    getCoverBlob,
-    getTrackTitle,
-    getFullArtistString,
-    getMimeType,
-    getTrackCoverId,
-    getFullArtistArray,
-} from './utils.js';
-import { addMetadataWithTagLib, getMetadataWithTagLib } from './taglib.ts';
-import { LyricsManager } from './lyrics.js';
-import { Mp4Stik } from './taglib.types.ts';
-import { modernSettings } from './ModernSettings.js';
+// js/metadata.js - local-only audio metadata reader via TagLib WASM
+import { getMetadataWithTagLib } from './taglib.ts';
 
-/**
- * @typedef {import('./container-classes.ts').Track} Track
- * @typedef {import('./container-classes.ts').EnrichedTrack} EnrichedTrack
- * @typedef {import("./taglib.types.ts").TagLibMetadata} TagLibMetadata
- */
+export const COVER_PLACEHOLDER = 'images/cover-placeholder.svg';
 
-export function prefetchMetadataObjects(track, api, coverBlob = null) {
-    const coverId = getTrackCoverId(track);
-    const coverFetch = coverBlob
-        ? Promise.resolve(coverBlob)
-        : coverId
-          ? getCoverBlob(api, coverId).catch(console.error)
-          : Promise.resolve(null);
-    const lyricsFetch = LyricsManager.instance.fetchLyrics?.(track.id, track)?.catch(console.error);
+function parseReplayGainDb(val) {
+    if (val === null || val === undefined) return null;
+    if (typeof val === 'number') return Number.isFinite(val) ? val : null;
+    const parsed = Number.parseFloat(String(val));
+    return Number.isFinite(parsed) ? parsed : null;
+}
 
-    return { coverFetch, lyricsFetch };
+function splitArtists(raw) {
+    if (!raw) return [];
+    return String(raw)
+        .split(/\s*(?:;|\/|,|\bfeat\.?\b|\bft\.?\b)\s*/i)
+        .map((s) => s.trim())
+        .filter(Boolean);
 }
 
 /**
- * Adds metadata tags to audio files (FLAC, M4A or MP3)
- * @param {Blob} audioBlob - The audio file blob
- * @param {Track | EnrichedTrack} track - Track metadata
- * @param {Object} api - API instance for fetching album art
- * @param {string} quality - Audio quality
- * @returns {Promise<Blob>} - Audio blob with embedded metadata
+ * Reads metadata from a local audio File.
+ * @param {File} file
+ * @param {object} [opts]
+ * @param {string} [opts.id]
+ * @param {string} [opts.folderId]
+ * @param {string} [opts.folderName]
+ * @param {string} [opts.relativePath]
+ * @param {File | null} [opts.siblingCoverFile]
+ * @param {File | null} [opts.siblingLrcFile]
+ * @param {boolean} [opts.allowBlobCover]
  */
-export async function addMetadataToAudio(audioBlob, track, _api, _quality, prefetchPromises) {
-    const { coverFetch, lyricsFetch } = prefetchPromises;
+export async function readTrackMetadata(file, opts = {}) {
+    const filename = opts.filename || file?.name || 'Unknown Track';
+    const relativePath = opts.relativePath || filename;
+    const folderId = opts.folderId || 'session';
+    const folderName = opts.folderName || 'Local Folder';
+    const dirPath = relativePath.includes('/') ? relativePath.slice(0, relativePath.lastIndexOf('/')) : '';
 
-    /**
-     * @type {TagLibMetadata}
-     */
-    const data = {
-        writeArtistsSeparately: modernSettings.writeArtistsSeparately,
-    };
-
-    try {
-        data.title = getTrackTitle(track);
-        data.artist = getFullArtistArray(track);
-        data.albumTitle = track.album?.title;
-        // Only use a real album artist — never fall back to the track artist,
-        // otherwise ALBUMARTIST is written identical to ARTIST.
-        data.albumArtist = track.album?.artist?.name ?? track.album?.artists?.[0]?.name ?? undefined;
-        data.trackNumber = track.trackNumber;
-        data.discNumber = track.volumeNumber ?? track.discNumber;
-        data.totalTracks = track.album?.numberOfTracksOnDisc ?? track.album?.numberOfTracks;
-        data.totalDiscs = track.album?.totalDiscs;
-        data.copyright = track.copyright;
-        data.isrc = track.isrc;
-        data.upc = track.album?.upc;
-        data.explicit = Boolean(track.explicit);
-        data.stik = track.type?.toLowerCase().includes('video') ? Mp4Stik.MusicVideo : Mp4Stik.Normal;
-        data.extra = {
-            TIDAL_TRACK_ID: track.id ? String(track.id) : undefined,
-            TIDAL_ALBUM_ID: track.album?.id ? String(track.album?.id) : undefined,
-            TIDAL_TRACK_URL: track.url?.trim() || undefined,
-            TIDAL_ALBUM_URL: track.album?.url?.trim() || undefined,
-            ALBUM_RELEASE_DATE: track.album?.releaseDate?.trim() || undefined,
-            TIDAL_DATA: JSON.stringify(track, null, 2).replace(/\n/g, '\r\n'),
-        };
-
-        if (track.bpm != null) {
-            const bpm = Number(track.bpm);
-            if (Number.isFinite(bpm)) {
-                data.bpm = Math.round(bpm);
-            }
-        }
-
-        if (track.replayGain) {
-            const { albumReplayGain, albumPeakAmplitude, trackReplayGain, trackPeakAmplitude } = track.replayGain;
-            data.replayGain = {
-                albumReplayGain: `${Number(albumReplayGain)} dB`,
-                trackReplayGain: `${Number(trackReplayGain)} dB`,
-                albumPeakAmplitude: albumPeakAmplitude ? Number(albumPeakAmplitude) : undefined,
-                trackPeakAmplitude: trackPeakAmplitude ? Number(trackPeakAmplitude) : undefined,
-            };
-        }
-
-        const releaseDateStr =
-            track.album?.releaseDate?.trim() || track?.streamStartDate?.split('T')?.[0]?.trim() || undefined;
-
-        if (releaseDateStr) {
-            try {
-                const year = Number(releaseDateStr.split('-')[0]);
-                if (!isNaN(year)) {
-                    data.releaseDate = String(releaseDateStr);
-                }
-            } catch {
-                // Invalid date, skip
-                console.warn('Invalid date', releaseDateStr);
-            }
-        }
-
-        try {
-            const coverBlob = await coverFetch;
-
-            if (coverBlob) {
-                const coverBuffer = new Uint8Array(await coverBlob.arrayBuffer());
-                data.cover = {
-                    data: coverBuffer,
-                    type: getMimeType(coverBuffer),
-                };
-            }
-        } catch (e) {
-            console.warn('Error setting cover metadata.', track, e);
-        }
-
-        try {
-            const lyrics = await lyricsFetch;
-            data.lyrics = lyrics?.subtitles || lyrics?.plainLyrics;
-        } catch (e) {
-            console.warn('Error setting lyrics metadata', track, e);
-        }
-
-        return await addMetadataWithTagLib(
-            audioBlob,
-            {
-                ...data,
-            },
-            undefined,
-            true,
-            true
-        );
-    } catch (err) {
-        console.error(err);
-    }
-
-    return audioBlob;
-}
-
-/**
- * Reads metadata from a file
- * @param {Uint8Array | Blob | File | FileSystemFileHandle | FileSystemFileEntry} file
- * @returns {Promise<Object>} Track metadata
- */
-export async function readTrackMetadata(file, { filename = file?.name || 'Unknown Title', siblings } = {}) {
     const metadata = {
-        title: filename?.replace(/\.[^/.]+$/, ''),
-        artists: [],
-        artist: { name: 'Unknown Artist' }, // For fallback/compatibility
-        album: { title: 'Unknown Album', cover: 'assets/appicon.png', releaseDate: null },
+        id: opts.id || `local:${folderId}:${relativePath}`,
+        title: filename.replace(/\.[^/.]+$/, ''),
+        artists: [{ name: 'Unknown Artist' }],
+        artist: { name: 'Unknown Artist' },
+        album: {
+            id: '',
+            title: 'Unknown Album',
+            artist: { name: 'Unknown Artist' },
+            cover: COVER_PLACEHOLDER,
+            releaseDate: null,
+        },
+        trackNumber: null,
+        discNumber: null,
         duration: 0,
-        isrc: null,
+        bpm: null,
         copyright: null,
         explicit: false,
+        replayGain: null,
+        lyrics: null,
+        lrcFile: opts.siblingLrcFile || null,
         isLocal: true,
-        file: file,
-        id: `local-${filename}-${file.lastModified}`,
+        file,
+        filename,
+        folderId,
+        folderName,
+        relativePath,
+        dirPath,
+        lastModified: file?.lastModified || 0,
+        size: file?.size || 0,
     };
 
     try {
         const data = await getMetadataWithTagLib(file, filename, true);
-
         if (data) {
-            metadata.title = data.title || metadata.title;
-            const artistNames = (data.artist || '')
-                .split(';')
-                .map((a) => a.trim())
-                .filter((a) => a);
+            if (data.title) metadata.title = data.title.trim() || metadata.title;
 
+            const artistNames = splitArtists(data.artist);
             if (artistNames.length > 0) {
                 metadata.artists = artistNames.map((name) => ({ name }));
                 metadata.artist = metadata.artists[0];
             }
 
-            metadata.album.title = data.albumTitle || metadata.album.title;
-            metadata.album.releaseDate = data.releaseDate || metadata.album.releaseDate;
+            if (data.albumTitle) {
+                metadata.album.title = data.albumTitle.trim() || metadata.album.title;
+            }
+            if (data.releaseDate) metadata.album.releaseDate = data.releaseDate;
 
-            if (data.albumArtist) {
-                metadata.album.artist = { name: data.albumArtist };
+            const albumArtistName = data.albumArtist?.trim();
+            if (albumArtistName) {
+                metadata.album.artist = { name: albumArtistName };
             } else if (metadata.artist.name !== 'Unknown Artist') {
                 metadata.album.artist = { name: metadata.artist.name };
             }
 
-            if (data.cover) {
-                const blob = new Blob([data.cover.data], { type: data.cover.type });
-                metadata.album.cover = URL.createObjectURL(blob);
-            }
+            metadata.trackNumber = data.trackNumber || null;
+            metadata.discNumber = data.discNumber || null;
+            metadata.duration = Number.isFinite(data.duration) ? data.duration : 0;
+            metadata.bpm = data.bpm || null;
+            metadata.copyright = data.copyright || null;
+            metadata.explicit = Boolean(data.explicit);
+            metadata.lyrics = data.lyrics || null;
 
-            metadata.duration = data.duration;
-            metadata.isrc = data.isrc || metadata.isrc;
-            metadata.copyright = data.copyright || metadata.copyright;
-            metadata.explicit = !!data.explicit;
-
-            // parse TIDAL_DATA if present
-            if (data.extra?.TIDAL_DATA) {
-                try {
-                    // parse as JSON if it's a string and then filter it
-                    const parsed = JSON.parse(data.extra.TIDAL_DATA);
-                    metadata.tidalData = filterTidalTrack(parsed);
-                } catch {
-                    // filter TIDAL_DATA if it's already an object
-                    if (typeof data.extra.TIDAL_DATA === 'object') {
-                        metadata.tidalData = filterTidalTrack(data.extra.TIDAL_DATA);
-                    } else {
-                        metadata.tidalData = data.extra.TIDAL_DATA; // raw string fallback
-                        console.warn('TIDAL_DATA is not valid JSON or object, storing as raw string');
-                    }
+            if (data.replayGain) {
+                const trackGain = parseReplayGainDb(data.replayGain.trackReplayGain);
+                const albumGain = parseReplayGainDb(data.replayGain.albumReplayGain);
+                const trackPeak = parseReplayGainDb(data.replayGain.trackPeakAmplitude);
+                const albumPeak = parseReplayGainDb(data.replayGain.albumPeakAmplitude);
+                if (trackGain !== null || albumGain !== null) {
+                    metadata.replayGain = {
+                        trackReplayGain: trackGain,
+                        albumReplayGain: albumGain,
+                        trackPeakAmplitude: trackPeak,
+                        albumPeakAmplitude: albumPeak,
+                    };
                 }
             }
 
-            // Reusable filtering function
-            // if you want to add more fields in the future, just add them to this function
-            // it will be applied to both parsed and raw TIDAL_DATA
-            function filterTidalTrack(full) {
-                return {
-                    id: full.id,
-                    title: full.title,
-                    duration: full.duration,
-                    replayGain: full.replayGain,
-                    peak: full.peak,
-                    djReady: full.djReady,
-                    stemReady: full.stemReady,
-                    streamStartDate: full.streamStartDate,
-                    trackNumber: full.trackNumber,
-                    volumeNumber: full.volumeNumber,
-                    version: full.version,
-                    popularity: full.popularity,
-                    copyright: full.copyright,
-                    bpm: full.bpm,
-                    key: full.key,
-                    keyScale: full.keyScale,
-                    url: full.url,
-                    isrc: full.isrc,
-                    explicit: full.explicit,
-                    audioQuality: full.audioQuality,
-                    audioModes: full.audioModes,
-                    mediaMetadata: full.mediaMetadata,
-                    spotlighted: full.spotlighted,
-                    ai: full.ai,
-                    artist: full.artist,
-                    artists: full.artists,
-                    mixes: full.mixes,
-                    album: full.album
-                        ? {
-                              id: full.album.id,
-                              title: full.album.title,
-                              cover: full.album.cover,
-                              vibrantColor: full.album.vibrantColor,
-                              videoCover: full.album.videoCover,
-                              releaseDate: full.album.releaseDate,
-                              albumURL: full.album.url,
-                          }
-                        : undefined,
-                };
+            if (opts.allowBlobCover !== false && data.cover?.data?.length) {
+                const blob = new Blob([data.cover.data], { type: data.cover.type || 'image/jpeg' });
+                metadata.album.cover = URL.createObjectURL(blob);
+                metadata._ownsCoverUrl = true;
             }
         }
-    } catch (e) {
-        console.warn('Error reading metadata for', filename, e);
+    } catch (err) {
+        console.warn('[metadata] Failed to read tags for', relativePath, err);
     }
 
-    if (metadata.album.cover === 'assets/appicon.png' && siblings?.length > 0) {
-        const baseName = filename.substring(0, filename.lastIndexOf('.'));
-        const imageExtensions = ['.jpg', '.jpeg', '.png', '.webp'];
-        const coverFile = siblings.find((f) => {
-            const fName = f.name;
-            const lastDot = fName.lastIndexOf('.');
-            if (lastDot === -1) return false;
-            const fBase = fName.substring(0, lastDot);
-            const fExt = fName.substring(lastDot).toLowerCase();
-            return fBase === baseName && imageExtensions.includes(fExt);
-        });
-
-        if (coverFile) {
-            metadata.album.cover = URL.createObjectURL(coverFile);
-        }
+    if (metadata.album.cover === COVER_PLACEHOLDER && opts.siblingCoverFile && opts.allowBlobCover !== false) {
+        metadata.album.cover = URL.createObjectURL(opts.siblingCoverFile);
+        metadata._ownsCoverUrl = true;
     }
+
+    const albumArtistKey = (metadata.album.artist?.name || metadata.artist?.name || 'unknown').toLowerCase();
+    const albumTitleKey = (metadata.album.title || 'unknown').toLowerCase();
+    metadata.album.id = `album:${albumArtistKey}::${albumTitleKey}`;
 
     return metadata;
 }

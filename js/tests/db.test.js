@@ -1,107 +1,87 @@
-import { expect, test, describe, beforeEach, afterEach, vi } from 'vitest';
+import { expect, test, describe, beforeEach, afterEach } from 'vitest';
 import { MusicDatabase } from '../db.js';
 
 describe('MusicDatabase', () => {
     let db;
-    const TEST_DB_NAME = 'TestMonochromeDB';
+    const TEST_DB_NAME = 'TestLocalPlayerDB';
 
     beforeEach(async () => {
         db = new MusicDatabase();
         db.dbName = TEST_DB_NAME;
-        const req = indexedDB.deleteDatabase(TEST_DB_NAME);
         await new Promise((resolve) => {
+            const req = indexedDB.deleteDatabase(TEST_DB_NAME);
             req.onsuccess = resolve;
             req.onerror = resolve;
         });
     });
 
     afterEach(async () => {
-        if (db.db) {
-            db.db.close();
-        }
-        const req = indexedDB.deleteDatabase(TEST_DB_NAME);
+        if (db.db) db.db.close();
         await new Promise((resolve) => {
+            const req = indexedDB.deleteDatabase(TEST_DB_NAME);
             req.onsuccess = resolve;
             req.onerror = resolve;
         });
     });
 
-    test('opens database and creates stores', async () => {
-        const openedDb = await db.open();
-        expect(openedDb.name).toBe(TEST_DB_NAME);
-        expect(openedDb.objectStoreNames.contains('favorites_tracks')).toBe(true);
-        expect(openedDb.objectStoreNames.contains('history_tracks')).toBe(true);
-        expect(openedDb.objectStoreNames.contains('user_playlists')).toBe(true);
+    test('opens database and creates local stores', async () => {
+        const opened = await db.open();
+        expect(opened.name).toBe(TEST_DB_NAME);
+        expect(opened.objectStoreNames.contains('local_folders')).toBe(true);
+        expect(opened.objectStoreNames.contains('favorites_tracks')).toBe(true);
+        expect(opened.objectStoreNames.contains('history_tracks')).toBe(true);
+        expect(opened.objectStoreNames.contains('user_playlists')).toBe(true);
     });
 
-    test('toggleFavorite adds and removes items', async () => {
-        const track = { id: 'track1', title: 'Test Track', artist: { name: 'Artist' } };
+    test('saves and deletes local folders', async () => {
+        await db.saveLocalFolder({ id: 'f1', name: 'Music', handle: null, addedAt: 1, trackCount: 3 });
+        const list = await db.getLocalFolders();
+        expect(list).toHaveLength(1);
+        expect(list[0].name).toBe('Music');
 
-        const added = await db.toggleFavorite('track', track);
-        expect(added).toBe(true);
-        const favorites = await db.getFavorites('track');
-        expect(favorites.length).toBe(1);
-        expect(favorites[0].id).toBe('track1');
-
-        const removed = await db.toggleFavorite('track', track);
-        expect(removed).toBe(false);
-        const favoritesAfter = await db.getFavorites('track');
-        expect(favoritesAfter.length).toBe(0);
+        await db.deleteLocalFolder('f1');
+        expect(await db.getLocalFolders()).toHaveLength(0);
     });
 
-    test('addToHistory manages recent tracks and avoids duplicates', async () => {
-        const track1 = { id: 't1', title: 'Track 1' };
-        const track2 = { id: 't2', title: 'Track 2' };
+    test('toggleFavorite adds and removes tracks', async () => {
+        const track = { id: 'local:f1:a.flac', title: 'Test', artist: { name: 'Artist' } };
+        expect(await db.toggleFavorite('track', track)).toBe(true);
+        expect((await db.getFavorites('track')).length).toBe(1);
+        expect(await db.toggleFavorite('track', track)).toBe(false);
+        expect((await db.getFavorites('track')).length).toBe(0);
+    });
 
-        await db.addToHistory(track1);
-        await db.addToHistory(track2);
-        await db.addToHistory(track1);
+    test('addToHistory deduplicates tracks', async () => {
+        await db.addToHistory({ id: 't1', title: 'Track 1' });
+        await new Promise((r) => setTimeout(r, 5));
+        await db.addToHistory({ id: 't2', title: 'Track 2' });
+        await new Promise((r) => setTimeout(r, 5));
+        await db.addToHistory({ id: 't1', title: 'Track 1' });
 
         const history = await db.getHistory();
-        expect(history.length).toBe(2);
-        expect(history[0].id).toBe('t1');
-        expect(history[1].id).toBe('t2');
+        expect(history.map((h) => h.id)).toEqual(['t1', 't2']);
     });
 
-    test('playlist operations: create, add, remove, delete', async () => {
-        const track = { id: 'track1', title: 'Test Track' };
+    test('playlist create, add, remove, delete', async () => {
+        const pl = await db.createPlaylist('Favorites Mix', 'Offline');
+        expect(pl.name).toBe('Favorites Mix');
 
-        const playlist = await db.createPlaylist('My Playlist', [track]);
-        expect(playlist.name).toBe('My Playlist');
-        expect(playlist.tracks.length).toBe(1);
+        await db.addTrackToPlaylist(pl.id, { id: 't1', title: 'One' });
+        await db.addTrackToPlaylist(pl.id, { id: 't2', title: 'Two' });
+        expect((await db.getPlaylist(pl.id)).tracks).toHaveLength(2);
 
-        const track2 = { id: 'track2', title: 'Track 2' };
-        await db.addTrackToPlaylist(playlist.id, track2);
+        await db.removeTrackFromPlaylist(pl.id, 't1');
+        expect((await db.getPlaylist(pl.id)).tracks.map((t) => t.id)).toEqual(['t2']);
 
-        const updated = await db.getPlaylist(playlist.id);
-        expect(updated.tracks.length).toBe(2);
-        expect(updated.tracks[1].id).toBe('track2');
-
-        await db.removeTrackFromPlaylist(playlist.id, 'track1');
-        const afterRemove = await db.getPlaylist(playlist.id);
-        expect(afterRemove.tracks.length).toBe(1);
-        expect(afterRemove.tracks[0].id).toBe('track2');
-
-        await db.deletePlaylist(playlist.id);
-        const deleted = await db.getPlaylist(playlist.id);
-        expect(deleted).toBeUndefined();
+        await db.deletePlaylist(pl.id);
+        expect(await db.getPlaylist(pl.id)).toBeUndefined();
     });
 
-    test('pinned items management', async () => {
-        const album = { id: 'album1', title: 'Album 1', type: 'album' };
-
-        await db.togglePinned(album, 'album');
-        let pinned = await db.getPinned();
-        expect(pinned.length).toBe(1);
-        expect(pinned[0].id).toBe('album1');
-
-        await db.togglePinned({ id: 'a2', title: 'A2' }, 'album');
-        await db.togglePinned({ id: 'a3', title: 'A3' }, 'album');
-        await db.togglePinned({ id: 'a4', title: 'A4' }, 'album');
-
-        pinned = await db.getPinned();
-        expect(pinned.length).toBe(3);
-        expect(pinned.some((p) => p.id === 'a4')).toBe(true);
-        expect(pinned.some((p) => p.id === 'album1')).toBe(false);
+    test('togglePin manages pinned sidebar items', async () => {
+        const item = { id: 'pl-1', title: 'Roadtrip', href: '/playlist/pl-1' };
+        expect(await db.togglePin(item)).toBe(true);
+        expect(await db.getPinnedItems()).toHaveLength(1);
+        expect(await db.togglePin(item)).toBe(false);
+        expect(await db.getPinnedItems()).toHaveLength(0);
     });
 });

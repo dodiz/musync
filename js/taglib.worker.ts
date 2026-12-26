@@ -1,4 +1,3 @@
-// filepath: /workspaces/monochrome/js/taglib.worker.ts
 declare let self: DedicatedWorkerGlobalScope;
 
 import { ByteVector } from '!/@dantheman827/taglib-ts/src/byteVector.js';
@@ -245,7 +244,7 @@ export async function getMetadataFromAudio(message: _GetMetadataMessage): Promis
 
     data.bpm = Number(props.get('BPM')?.[0] || 0) || undefined;
     data.copyright = props.get('COPYRIGHT')?.[0] || undefined;
-    data.lyrics = props.get('LYRICS')?.[0] || undefined;
+    data.lyrics = props.get('LYRICS')?.[0] || props.get('UNSYNCEDLYRICS')?.[0] || undefined;
     data.releaseDate = props.get('DATE')?.[0] || undefined;
 
     const replayGain: TagLibMetadata['replayGain'] = {};
@@ -264,6 +263,11 @@ export async function getMetadataFromAudio(message: _GetMetadataMessage): Promis
     if (isMp4) {
         const mp4Tag = underlying.tag();
         data.explicit = mp4Tag.item('rtng')?.toByte() === 1;
+        if (!data.lyrics) {
+            const lyrItem = mp4Tag.item('©lyr');
+            const lyrText = lyrItem?.toStringList?.()?.[0];
+            if (lyrText) data.lyrics = lyrText;
+        }
     } else {
         data.explicit = props.get('ITUNESADVISORY')?.[0] === '1';
     }
@@ -276,29 +280,6 @@ export async function getMetadataFromAudio(message: _GetMetadataMessage): Promis
         if (picData && picData.length > 0) {
             data.cover = { data: picData.data, type: mimeType };
         }
-    }
-
-    // Custom tags written by addMetadataToAudio
-    // I will only add TIDAL_DATA here for now
-    // since it contains all the other information
-    // related to TIDAL, and I don't want to clutter
-    // the main metadata with too many custom fields
-    const extra: Record<string, string> = {};
-    const tidalTrackId = props.get('TIDAL_TRACK_ID')?.[0];
-    const tidalAlbumId = props.get('TIDAL_ALBUM_ID')?.[0];
-    const tidalTrackUrl = props.get('TIDAL_TRACK_URL')?.[0];
-    const tidalAlbumUrl = props.get('TIDAL_ALBUM_URL')?.[0];
-    const albumReleaseDate = props.get('ALBUM_RELEASE_DATE')?.[0];
-    const tidalDataRaw = props.get('TIDAL_DATA')?.[0];
-    if (tidalTrackId) extra.TIDAL_TRACK_ID = tidalTrackId;
-    if (tidalAlbumId) extra.TIDAL_ALBUM_ID = tidalAlbumId;
-    if (tidalTrackUrl) extra.TIDAL_TRACK_URL = tidalTrackUrl;
-    if (tidalAlbumUrl) extra.TIDAL_ALBUM_URL = tidalAlbumUrl;
-    if (albumReleaseDate) extra.ALBUM_RELEASE_DATE = albumReleaseDate;
-    if (tidalDataRaw) extra.TIDAL_DATA = tidalDataRaw;
-
-    if (Object.keys(extra).length > 0) {
-        data.extra = extra;
     }
 
     return data;
