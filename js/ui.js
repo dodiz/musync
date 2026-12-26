@@ -39,7 +39,6 @@ import {
 } from './utils.js';
 import {
     SVG_FOLDER,
-    SVG_FOLDER_OPEN,
     SVG_FOLDER_PLUS,
     SVG_HEART,
     SVG_HEART_FILLED,
@@ -227,14 +226,6 @@ export class UIRenderer {
             showNotification(`Indexed ${localLibrary.tracks.length} tracks`);
         });
 
-        document.getElementById('fallback-folder-input')?.addEventListener('change', async (e) => {
-            const files = e.target.files;
-            if (!files || files.length === 0) return;
-            await localLibrary.addFolderFromFileList(files);
-            e.target.value = '';
-            showNotification(`Loaded ${localLibrary.tracks.length} tracks`);
-        });
-
         // Search
         const searchInput = document.getElementById('search-input');
         const searchClear = document.getElementById('search-clear-btn');
@@ -377,19 +368,10 @@ export class UIRenderer {
     }
 
     async promptAddFolder() {
-        if (localLibrary.supportsDirectoryPicker) {
-            try {
-                await localLibrary.addFolderWithPicker();
-                showNotification(`Added folder (${localLibrary.tracks.length} total tracks)`);
-                navigate('/folders');
-            } catch (err) {
-                if (err?.name !== 'AbortError') {
-                    console.warn('[ui] showDirectoryPicker failed, using fallback input:', err);
-                    document.getElementById('fallback-folder-input')?.click();
-                }
-            }
-        } else {
-            document.getElementById('fallback-folder-input')?.click();
+        const added = await localLibrary.addFolders();
+        if (added.length > 0) {
+            showNotification(`Added ${added.length} folder${added.length === 1 ? '' : 's'} (${localLibrary.tracks.length} tracks)`);
+            navigate('/folders');
         }
     }
 
@@ -462,7 +444,7 @@ export class UIRenderer {
 
         lyricsManager.loadForTrack(track);
 
-        if (waveformSettings.isEnabled() && track.file) {
+        if (waveformSettings.isEnabled() && track.filePath) {
             waveformGenerator.loadFromFile(track).then(() => {
                 const pct = this.player.duration > 0 ? this.player.audio.currentTime / this.player.duration : 0;
                 waveformGenerator.draw(document.getElementById('waveform-canvas'), pct);
@@ -890,15 +872,12 @@ export class UIRenderer {
                 <div>
                     <h1 class="page-title">Local Folders</h1>
                     <p class="page-subtitle">
-                        ${folders.length} ${folders.length === 1 ? 'folder' : 'folders'} · ${totalTracks} tracks${totalTracks ? ` · ${totalSize}` : ''} · 100% offline
+                        ${folders.length} ${folders.length === 1 ? 'folder' : 'folders'} · ${totalTracks} tracks${totalTracks ? ` · ${totalSize}` : ''} · Desktop offline
                     </p>
                 </div>
                 <div style="display:flex;gap:8px;flex-wrap:wrap;">
                     <button class="btn btn-primary" id="page-add-folder-btn" type="button">
                         ${SVG_FOLDER_PLUS(18)}<span>Add Folder</span>
-                    </button>
-                    <button class="btn btn-secondary" id="page-fallback-folder-btn" type="button" title="Browse files directly (session only)">
-                        ${SVG_FOLDER_OPEN(18)}<span>Open Files</span>
                     </button>
                     ${
                         folders.length > 0
@@ -912,7 +891,7 @@ export class UIRenderer {
                     ? `<div class="empty-state">
                          ${SVG_FOLDER(42)}
                          <h3>No music folders added yet</h3>
-                         <p>Choose one or more folders on your device containing FLAC, MP3, M4A, WAV, OGG, AAC, or Opus files. Everything stays on your device — zero uploads, zero internet required.</p>
+                         <p>Choose one or more folders on your computer containing FLAC, MP3, M4A, WAV, OGG, AAC, or Opus files. Everything stays local — zero uploads, zero internet required.</p>
                          <div class="empty-actions">
                             <button class="btn btn-primary" id="empty-add-folder-btn" type="button">${SVG_FOLDER_PLUS(18)}<span>Choose Music Folder</span></button>
                          </div>
@@ -926,26 +905,12 @@ export class UIRenderer {
                                 <div class="folder-card-meta">
                                     <div class="folder-card-name">${escapeHtml(f.name)}</div>
                                     <div class="folder-card-info">${f.scanning ? 'Scanning…' : `${f.trackCount} tracks`}</div>
+                                    <div class="folder-card-info" title="${escapeHtml(f.path)}">${escapeHtml(f.path)}</div>
                                 </div>
-                                ${
-                                    !f.persisted
-                                        ? '<span class="badge">Session</span>'
-                                        : f.permission !== 'granted'
-                                          ? '<span class="badge badge-warn">Permission needed</span>'
-                                          : ''
-                                }
                             </div>
                             <div class="folder-card-actions">
-                                ${
-                                    f.persisted && f.permission !== 'granted'
-                                        ? `<button class="btn btn-primary btn-sm" type="button" data-grant-folder="${escapeHtml(f.id)}">Grant Access</button>`
-                                        : `<button class="btn btn-secondary btn-sm" type="button" data-open-folder="${escapeHtml(f.id)}">Open</button>`
-                                }
-                                ${
-                                    f.handle
-                                        ? `<button class="btn btn-secondary btn-sm" type="button" data-rescan-folder="${escapeHtml(f.id)}">${SVG_REFRESH(14)}<span>Rescan</span></button>`
-                                        : ''
-                                }
+                                <button class="btn btn-secondary btn-sm" type="button" data-open-folder="${escapeHtml(f.id)}">Open</button>
+                                <button class="btn btn-secondary btn-sm" type="button" data-rescan-folder="${escapeHtml(f.id)}">${SVG_REFRESH(14)}<span>Rescan</span></button>
                                 <button class="btn btn-danger btn-sm" type="button" data-remove-folder="${escapeHtml(f.id)}" style="margin-left:auto;">${SVG_TRASH(14)}<span>Remove</span></button>
                             </div>
                         </div>`
@@ -956,18 +921,10 @@ export class UIRenderer {
 
         el.querySelector('#page-add-folder-btn')?.addEventListener('click', () => this.promptAddFolder());
         el.querySelector('#empty-add-folder-btn')?.addEventListener('click', () => this.promptAddFolder());
-        el.querySelector('#page-fallback-folder-btn')?.addEventListener('click', () =>
-            document.getElementById('fallback-folder-input')?.click()
-        );
         el.querySelector('#page-rescan-all-btn')?.addEventListener('click', () => localLibrary.rescanAll());
 
         el.querySelectorAll('[data-open-folder]').forEach((btn) => {
             btn.addEventListener('click', () => navigate(`/folder/${encodeURIComponent(btn.dataset.openFolder)}`));
-        });
-        el.querySelectorAll('[data-grant-folder]').forEach((btn) => {
-            btn.addEventListener('click', async () => {
-                await localLibrary.requestFolderPermission(btn.dataset.grantFolder);
-            });
         });
         el.querySelectorAll('[data-rescan-folder]').forEach((btn) => {
             btn.addEventListener('click', () => localLibrary.scanFolder(btn.dataset.rescanFolder));

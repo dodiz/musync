@@ -1,4 +1,4 @@
-// js/local-library.js - multi-folder offline library scanner, index, and Fuse search
+// js/local-library.js - Electron native multi-folder library scanner, index, and Fuse search
 import Fuse from 'fuse.js';
 import { db } from './db.js';
 import { readTrackMetadata, COVER_PLACEHOLDER } from './metadata.js';
@@ -12,11 +12,6 @@ export function isAudioFilename(name) {
     return AUDIO_EXTENSIONS.some((ext) => lower.endsWith(ext));
 }
 
-export function isImageFilename(name) {
-    const lower = String(name || '').toLowerCase();
-    return IMAGE_EXTENSIONS.some((ext) => lower.endsWith(ext));
-}
-
 export function findSiblingAssets(fileEntries, targetRelativePath) {
     const lastSlash = targetRelativePath.lastIndexOf('/');
     const dir = lastSlash === -1 ? '' : targetRelativePath.slice(0, lastSlash);
@@ -26,7 +21,7 @@ export function findSiblingAssets(fileEntries, targetRelativePath) {
 
     let exactCover = null;
     let folderCover = null;
-    let lrcFile = null;
+    let lrc = null;
 
     for (const item of fileEntries) {
         if (item.dir !== dir) continue;
@@ -36,16 +31,19 @@ export function findSiblingAssets(fileEntries, targetRelativePath) {
         const fExt = fDot === -1 ? '' : fName.slice(fDot).toLowerCase();
 
         if (fExt === '.lrc' && fBase === baseLower) {
-            lrcFile = item.file;
+            lrc = item;
         } else if (IMAGE_EXTENSIONS.includes(fExt)) {
-            if (fBase === baseLower) exactCover = item.file;
-            else if (!folderCover && COVER_BASENAMES.has(fBase)) folderCover = item.file;
+            if (fBase === baseLower) exactCover = item;
+            else if (!folderCover && COVER_BASENAMES.has(fBase)) folderCover = item;
         }
     }
 
+    const cover = exactCover || folderCover;
     return {
-        siblingCoverFile: exactCover || folderCover,
-        siblingLrcFile: lrcFile,
+        siblingCoverPath: cover?.path || null,
+        siblingLrcPath: lrc?.path || null,
+        siblingCoverFile: cover?.file || null,
+        siblingLrcFile: lrc?.file || null,
     };
 }
 
@@ -61,7 +59,6 @@ export function buildLibraryIndexes(tracks) {
     for (const track of tracks) {
         trackById.set(track.id, track);
 
-        // Album grouping
         const albumTitle = track.album?.title || 'Unknown Album';
         const albumArtist = track.album?.artist?.name || track.artist?.name || 'Unknown Artist';
         const albumId = track.album?.id || `album:${albumArtist.toLowerCase()}::${albumTitle.toLowerCase()}`;
@@ -84,7 +81,6 @@ export function buildLibraryIndexes(tracks) {
         album.tracks.push(track);
         album.duration += track.duration || 0;
 
-        // Artist grouping (include all credited artists)
         const credited = track.artists?.length ? track.artists : [{ name: 'Unknown Artist' }];
         const seenNames = new Set();
         for (const a of credited) {
@@ -139,8 +135,8 @@ export function buildLibraryIndexes(tracks) {
 
 export class LocalLibrary {
     constructor() {
-        this.folders = []; // { id, name, handle?, persisted, permission, trackCount, scanning, error }
-        this.tracksByFolder = new Map(); // folderId -> Track[]
+        this.folders = []; // { id, name, path, addedAt, trackCount, scanning, error }
+        this.tracksByFolder = new Map();
         this.tracks = [];
         this.trackById = new Map();
         this.albums = [];
@@ -152,10 +148,6 @@ export class LocalLibrary {
         this._fuseArtists = null;
         this._listeners = new Set();
         this.isScanning = false;
-    }
-
-    get supportsDirectoryPicker() {
-        return typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function';
     }
 
     subscribe(listener) {
@@ -236,148 +228,66 @@ export class LocalLibrary {
 
     async init() {
         const saved = await db.getLocalFolders();
-        this.folders = saved.map((f) => ({
-            ...f,
-            persisted: true,
-            permission: 'prompt',
-            trackCount: f.trackCount || 0,
-            scanning: false,
-            error: null,
-        }));
-
-        // Check permission silently without prompting on startup
-        for (const folder of this.folders) {
-            if (!folder.handle) {
-                folder.permission = 'missing';
-                continue;
-            }
-            try {
-                if (typeof folder.handle.queryPermission === 'function') {
-                    folder.permission = await folder.handle.queryPermission({ mode: 'read' });
-                } else {
-                    folder.permission = 'granted';
-                }
-            } catch {
-                folder.permission = 'prompt';
-            }
-        }
+        this.folders = saved
+            .filter((f) => typeof f.path === 'string' && f.path)
+            .map((f) => ({
+                ...f,
+                trackCount: f.trackCount || 0,
+                scanning: false,
+                error: null,
+            }));
 
         this._emit('init');
 
-        // Auto-scan any folders that already have read permission
-        const granted = this.folders.filter((f) => f.permission === 'granted');
-        for (const folder of granted) {
+        for (const folder of this.folders) {
+            await window.electronAPI.registerFolder(folder.path);
             await this.scanFolder(folder.id);
         }
     }
 
-    async addFolderWithPicker() {
-        if (!this.supportsDirectoryPicker) {
-            throw new Error('Directory picker not supported in this browser. Use the folder file input instead.');
-        }
+    async addFolders() {
+        const picked = await window.electronAPI.pickFolders();
+        if (!picked?.length) return [];
 
-        const handle = await window.showDirectoryPicker({ mode: 'read' });
-
-        // Deduplicate against already saved handles
-        for (const existing of this.folders) {
-            if (existing.handle && typeof existing.handle.isSameEntry === 'function') {
-                try {
-                    if (await existing.handle.isSameEntry(handle)) {
-                        await this.scanFolder(existing.id);
-                        return existing;
-                    }
-                } catch {
-                    // ignore comparison errors
-                }
+        const added = [];
+        for (const item of picked) {
+            const existing = this.folders.find((f) => f.path === item.path);
+            if (existing) {
+                await this.scanFolder(existing.id);
+                added.push(existing);
+                continue;
             }
-        }
 
-        const folder = {
-            id: `folder-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-            name: handle.name || 'Music Folder',
-            handle,
-            addedAt: Date.now(),
-            persisted: true,
-            permission: 'granted',
-            trackCount: 0,
-            scanning: false,
-            error: null,
-        };
-
-        await db.saveLocalFolder({
-            id: folder.id,
-            name: folder.name,
-            handle: folder.handle,
-            addedAt: folder.addedAt,
-            trackCount: 0,
-        });
-
-        this.folders.push(folder);
-        this._emit('folders-changed');
-        await this.scanFolder(folder.id);
-        return folder;
-    }
-
-    async addFolderFromFileList(fileList) {
-        const files = Array.from(fileList || []);
-        if (files.length === 0) return null;
-
-        const firstPath = files[0].webkitRelativePath || files[0].name;
-        const rootName = firstPath.includes('/') ? firstPath.split('/')[0] : 'Local Folder';
-        const folderId = `session-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-
-        const folder = {
-            id: folderId,
-            name: rootName,
-            handle: null,
-            addedAt: Date.now(),
-            persisted: false,
-            permission: 'granted',
-            trackCount: 0,
-            scanning: true,
-            error: null,
-        };
-
-        this.folders.push(folder);
-        this._emit('folders-changed');
-
-        const entries = files.map((file) => {
-            const rel = file.webkitRelativePath || file.name;
-            const lastSlash = rel.lastIndexOf('/');
-            return {
-                file,
-                name: file.name,
-                relativePath: rel,
-                dir: lastSlash === -1 ? '' : rel.slice(0, lastSlash),
+            const folder = {
+                id: `folder-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                name: item.name,
+                path: item.path,
+                addedAt: Date.now(),
+                trackCount: 0,
+                scanning: false,
+                error: null,
             };
-        });
 
-        await this._ingestEntries(folder, entries);
-        return folder;
-    }
+            await db.saveLocalFolder({
+                id: folder.id,
+                name: folder.name,
+                path: folder.path,
+                addedAt: folder.addedAt,
+                trackCount: 0,
+            });
 
-    async requestFolderPermission(folderId) {
-        const folder = this.folders.find((f) => f.id === folderId);
-        if (!folder?.handle) return false;
-        if (typeof folder.handle.requestPermission === 'function') {
-            const state = await folder.handle.requestPermission({ mode: 'read' });
-            folder.permission = state;
+            this.folders.push(folder);
+            added.push(folder);
             this._emit('folders-changed');
-            if (state === 'granted') {
-                await this.scanFolder(folderId);
-                return true;
-            }
-            return false;
+            await this.scanFolder(folder.id);
         }
-        folder.permission = 'granted';
-        await this.scanFolder(folderId);
-        return true;
+
+        return added;
     }
 
     async scanFolder(folderId) {
         const folder = this.folders.find((f) => f.id === folderId);
-        if (!folder || !folder.handle) return [];
-        if (folder.scanning) return this.tracksByFolder.get(folderId) || [];
+        if (!folder || folder.scanning) return this.tracksByFolder.get(folderId) || [];
 
         folder.scanning = true;
         folder.error = null;
@@ -385,37 +295,49 @@ export class LocalLibrary {
         this._emit('scan-start');
 
         try {
-            if (typeof folder.handle.queryPermission === 'function') {
-                let perm = await folder.handle.queryPermission({ mode: 'read' });
-                if (perm !== 'granted' && typeof folder.handle.requestPermission === 'function') {
-                    perm = await folder.handle.requestPermission({ mode: 'read' });
-                }
-                folder.permission = perm;
-                if (perm !== 'granted') {
-                    folder.scanning = false;
-                    this._emit('folders-changed');
-                    return [];
+            const entries = await window.electronAPI.scanFolder(folder.path);
+            const prev = this.tracksByFolder.get(folder.id);
+            const audioEntries = entries.filter((e) => isAudioFilename(e.name));
+            const newTracks = [];
+
+            this.tracksByFolder.set(folder.id, newTracks);
+            if (prev) this._revokeTracks(prev);
+
+            const BATCH_UI_UPDATE = 16;
+            for (let i = 0; i < audioEntries.length; i++) {
+                const entry = audioEntries[i];
+                const { siblingCoverPath, siblingLrcPath } = findSiblingAssets(entries, entry.relativePath);
+                const meta = await readTrackMetadata(entry, {
+                    id: makeTrackId(folder.id, entry.relativePath),
+                    folderId: folder.id,
+                    folderName: folder.name,
+                    siblingCoverPath,
+                    siblingLrcPath,
+                });
+                newTracks.push(meta);
+
+                if ((i + 1) % BATCH_UI_UPDATE === 0 || i === audioEntries.length - 1) {
+                    this._rebuildIndexes();
+                    this._emit('scan-progress');
                 }
             }
 
-            const entries = [];
-            async function walk(dirHandle, prefix = '') {
-                for await (const entry of dirHandle.values()) {
-                    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
-                    if (entry.kind === 'file') {
-                        const lower = entry.name.toLowerCase();
-                        if (isAudioFilename(lower) || isImageFilename(lower) || lower.endsWith('.lrc')) {
-                            const file = await entry.getFile();
-                            entries.push({ file, name: entry.name, relativePath: rel, dir: prefix });
-                        }
-                    } else if (entry.kind === 'directory') {
-                        await walk(entry, rel);
-                    }
-                }
-            }
-            await walk(folder.handle);
+            if (audioEntries.length === 0) this._rebuildIndexes();
 
-            return await this._ingestEntries(folder, entries);
+            folder.scanning = false;
+            folder.trackCount = newTracks.length;
+            this.isScanning = this.folders.some((f) => f.scanning);
+
+            await db.saveLocalFolder({
+                id: folder.id,
+                name: folder.name,
+                path: folder.path,
+                addedAt: folder.addedAt,
+                trackCount: folder.trackCount,
+            });
+
+            this._emit('scan-complete');
+            return newTracks;
         } catch (err) {
             console.error('[local-library] scan failed:', err);
             folder.error = err?.message || 'Failed to read folder';
@@ -426,60 +348,9 @@ export class LocalLibrary {
         }
     }
 
-    async _ingestEntries(folder, entries) {
-        const prev = this.tracksByFolder.get(folder.id);
-        const audioEntries = entries.filter((e) => isAudioFilename(e.name));
-        const newTracks = [];
-
-        this.tracksByFolder.set(folder.id, newTracks);
-        if (prev) this._revokeTracks(prev);
-
-        const BATCH_UI_UPDATE = 12;
-        for (let i = 0; i < audioEntries.length; i++) {
-            const entry = audioEntries[i];
-            const { siblingCoverFile, siblingLrcFile } = findSiblingAssets(entries, entry.relativePath);
-            const meta = await readTrackMetadata(entry.file, {
-                id: makeTrackId(folder.id, entry.relativePath),
-                filename: entry.name,
-                folderId: folder.id,
-                folderName: folder.name,
-                relativePath: entry.relativePath,
-                siblingCoverFile,
-                siblingLrcFile,
-            });
-            newTracks.push(meta);
-
-            if ((i + 1) % BATCH_UI_UPDATE === 0 || i === audioEntries.length - 1) {
-                this._rebuildIndexes();
-                this._emit('scan-progress');
-            }
-        }
-
-        if (audioEntries.length === 0) {
-            this._rebuildIndexes();
-        }
-
-        folder.scanning = false;
-        folder.trackCount = newTracks.length;
-        this.isScanning = this.folders.some((f) => f.scanning);
-
-        if (folder.persisted) {
-            await db.saveLocalFolder({
-                id: folder.id,
-                name: folder.name,
-                handle: folder.handle,
-                addedAt: folder.addedAt,
-                trackCount: folder.trackCount,
-            });
-        }
-
-        this._emit('scan-complete');
-        return newTracks;
-    }
-
     async rescanAll() {
         for (const folder of this.folders) {
-            if (folder.handle) await this.scanFolder(folder.id);
+            await this.scanFolder(folder.id);
         }
     }
 
@@ -492,9 +363,8 @@ export class LocalLibrary {
         this.tracksByFolder.delete(folderId);
 
         this.folders = this.folders.filter((f) => f.id !== folderId);
-        if (folder.persisted) {
-            await db.deleteLocalFolder(folderId);
-        }
+        await db.deleteLocalFolder(folderId);
+        await window.electronAPI.unregisterFolder(folder.path);
         this._rebuildIndexes();
         this._emit('folders-changed');
     }
@@ -508,9 +378,7 @@ export class LocalLibrary {
     }
 
     hydrateTracks(tracks = []) {
-        return tracks
-            .map((t) => this.trackById.get(t.id) || t)
-            .filter(Boolean);
+        return tracks.map((t) => this.trackById.get(t.id) || t).filter(Boolean);
     }
 
     getAlbum(id) {
@@ -524,7 +392,11 @@ export class LocalLibrary {
     search(query) {
         const q = String(query || '').trim();
         if (!q) {
-            return { tracks: this.tracks.slice(0, 100), albums: this.albums.slice(0, 50), artists: this.artists.slice(0, 50) };
+            return {
+                tracks: this.tracks.slice(0, 100),
+                albums: this.albums.slice(0, 50),
+                artists: this.artists.slice(0, 50),
+            };
         }
         return {
             tracks: (this._fuseTracks?.search(q) || []).map((r) => r.item).slice(0, 150),

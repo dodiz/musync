@@ -1,11 +1,10 @@
 import { defineConfig } from 'vite';
-import { VitePWA } from 'vite-plugin-pwa';
 import svgUse from './vite-plugin-svg-use.js';
 import { playwright } from '@vitest/browser-playwright';
 
 export default defineConfig({
     test: {
-        exclude: ['**/node_modules/**', '**/dist/**', '.claude/**'],
+        exclude: ['**/node_modules/**', '**/dist/**', '**/release/**', '.claude/**'],
         browser: {
             enabled: true,
             provider: playwright({
@@ -17,7 +16,7 @@ export default defineConfig({
             instances: [{ browser: 'chromium' }],
         },
     },
-    base: './',
+    base: '/',
     define: {
         __VITEST__: !!process.env.VITEST,
     },
@@ -32,7 +31,7 @@ export default defineConfig({
         },
     },
     optimizeDeps: {
-        include: ['workbox-window', 'fuse.js'],
+        include: ['fuse.js'],
     },
     build: {
         outDir: 'dist',
@@ -44,21 +43,5 @@ export default defineConfig({
             treeshake: true,
         },
     },
-    plugins: [
-        svgUse(),
-        VitePWA({
-            registerType: 'autoUpdate',
-            devOptions: {
-                enabled: false,
-            },
-            workbox: {
-                skipWaiting: true,
-                clientsClaim: true,
-                globPatterns: ['**/*.{js,css,html,svg,png,webp,woff2,wasm,json}'],
-                cleanupOutdatedCaches: true,
-                maximumFileSizeToCacheInBytes: 15 * 1024 * 1024,
-            },
-            manifest: false, // Use public/manifest.json
-        }),
-    ],
+    plugins: [svgUse()],
 });

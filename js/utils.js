@@ -58,7 +58,7 @@ export function getTrackArtists(track) {
 }
 
 export function getAlbumCover(item) {
-    return item?.album?.cover || item?.cover || 'images/cover-placeholder.svg';
+    return item?.album?.cover || item?.cover || '/images/cover-placeholder.svg';
 }
 
 export function positionMenu(menu, x, y) {

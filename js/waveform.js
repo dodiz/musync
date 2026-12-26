@@ -17,7 +17,7 @@ export class WaveformGenerator {
     }
 
     async loadFromFile(track, bars = 120) {
-        if (!track?.file || !track?.id) {
+        if (!track?.filePath || !track?.id) {
             this._peaks = null;
             this._currentTrackId = null;
             return null;
@@ -29,7 +29,7 @@ export class WaveformGenerator {
         }
 
         // Skip huge files (>150MB) to keep memory snappy
-        if (track.file.size > 150 * 1024 * 1024) {
+        if ((track.size || 0) > 150 * 1024 * 1024) {
             this._peaks = null;
             this._currentTrackId = track.id;
             return null;
@@ -38,7 +38,8 @@ export class WaveformGenerator {
         try {
             const ctx = this._getContext();
             if (!ctx) return null;
-            const buf = await track.file.arrayBuffer();
+            const bytes = await window.electronAPI.readBytes(track.filePath);
+            const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
             const audioBuffer = await ctx.decodeAudioData(buf);
             const raw = audioBuffer.getChannelData(0);
             const blockSize = Math.max(1, Math.floor(raw.length / bars));

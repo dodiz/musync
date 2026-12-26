@@ -221,28 +221,18 @@ export class Player {
         if (!track) return;
 
         const liveTrack = localLibrary.getTrackById(track.id) || track;
-        if (!liveTrack.file) {
+        if (!liveTrack.mediaUrl) {
             showNotification(
-                `"${getTrackTitle(liveTrack)}" needs folder access — grant permission in Folders.`,
+                `"${getTrackTitle(liveTrack)}" is unavailable — rescan its folder in Folders.`,
                 'error'
             );
             return;
         }
 
-        if (this.currentObjectUrl) {
-            try {
-                URL.revokeObjectURL(this.currentObjectUrl);
-            } catch {
-                // ignore
-            }
-            this.currentObjectUrl = null;
-        }
-
         this.currentTrack = liveTrack;
         this._historyLoggedId = null;
 
-        this.currentObjectUrl = URL.createObjectURL(liveTrack.file);
-        this.audio.src = this.currentObjectUrl;
+        this.audio.src = liveTrack.mediaUrl;
         this.audio.playbackRate = this.speed;
         this.applyVolume();
         this._updateMediaSessionMetadata(liveTrack);
@@ -276,10 +266,6 @@ export class Player {
     stop() {
         this.audio.pause();
         this.audio.removeAttribute('src');
-        if (this.currentObjectUrl) {
-            URL.revokeObjectURL(this.currentObjectUrl);
-            this.currentObjectUrl = null;
-        }
         this.currentTrack = null;
         this._emit('track', { track: null });
         this._emit('state', { playing: false });

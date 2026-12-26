@@ -72,9 +72,9 @@ export class LyricsManager {
         }
 
         let raw = null;
-        if (track.lrcFile) {
+        if (track.lrcPath) {
             try {
-                raw = await track.lrcFile.text();
+                raw = await window.electronAPI.readText(track.lrcPath);
             } catch (err) {
                 console.warn('[lyrics] Failed to read sibling .lrc:', err);
             }

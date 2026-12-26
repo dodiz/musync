@@ -1,11 +1,11 @@
-// js/app.js - 100% offline local-folder music player entry point
+// js/app.js - offline Electron desktop music player entry point
 import '@fontsource-variable/inter';
-import { registerSW } from 'virtual:pwa-register';
 import { db } from './db.js';
 import { localLibrary } from './local-library.js';
 import { Player } from './player.js';
 import { UIRenderer } from './ui.js';
 import { createRouter, updateTabTitle } from './router.js';
+import { getTrackTitle, getTrackArtists } from './utils.js';
 import { themeManager, fontSettings, disableBlurEffectsSettings } from './storage.js';
 import { hapticLight } from './haptics.js';
 
@@ -30,8 +30,21 @@ async function boot() {
         route();
         updateTabTitle(player);
     });
+    const pushTrayState = () => {
+        window.electronAPI?.updatePlayerState?.({
+            title: player.currentTrack ? getTrackTitle(player.currentTrack) : '',
+            artist: player.currentTrack ? getTrackArtists(player.currentTrack) : '',
+            playing: player.isPlaying,
+        });
+    };
     player.subscribe((ev) => {
         if (ev === 'track') updateTabTitle(player);
+        if (ev === 'track' || ev === 'state') pushTrayState();
+    });
+    window.electronAPI?.onPlayerCommand?.((cmd) => {
+        if (cmd === 'toggle') player.togglePlay();
+        else if (cmd === 'prev') player.prev();
+        else if (cmd === 'next') player.next();
     });
 
     // Global keyboard shortcuts
@@ -90,13 +103,6 @@ async function boot() {
     await route();
     await localLibrary.init();
     ui.refreshCurrentView();
-
-    // Register offline precaching service worker
-    try {
-        registerSW({ immediate: true });
-    } catch {
-        // ignore in unsupported dev environments
-    }
 }
 
 boot().catch((err) => {

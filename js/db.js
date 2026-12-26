@@ -104,7 +104,7 @@ export class MusicDatabase {
                 id: track.album?.id || '',
                 title: track.album?.title || 'Unknown Album',
                 artist: track.album?.artist || track.artist,
-                cover: 'images/cover-placeholder.svg',
+                cover: '/images/cover-placeholder.svg',
                 releaseDate: track.album?.releaseDate || null,
             },
             trackNumber: track.trackNumber || null,
@@ -163,7 +163,7 @@ export class MusicDatabase {
         const entry =
             type === 'track'
                 ? { ...this._minifyTrack(item), addedAt: Date.now() }
-                : { ...item, cover: 'images/cover-placeholder.svg', addedAt: Date.now() };
+                : { ...item, cover: '/images/cover-placeholder.svg', addedAt: Date.now() };
         await this._tx(storeName, 'readwrite', (s) => s.put(entry));
         return true;
     }

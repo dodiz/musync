@@ -1,7 +1,7 @@
-// js/metadata.js - local-only audio metadata reader via TagLib WASM
+// js/metadata.js - Electron local audio metadata reader via TagLib WASM
 import { getMetadataWithTagLib } from './taglib.ts';
 
-export const COVER_PLACEHOLDER = 'images/cover-placeholder.svg';
+export const COVER_PLACEHOLDER = '/images/cover-placeholder.svg';
 
 function parseReplayGainDb(val) {
     if (val === null || val === undefined) return null;
@@ -19,23 +19,16 @@ function splitArtists(raw) {
 }
 
 /**
- * Reads metadata from a local audio File.
- * @param {File} file
- * @param {object} [opts]
- * @param {string} [opts.id]
- * @param {string} [opts.folderId]
- * @param {string} [opts.folderName]
- * @param {string} [opts.relativePath]
- * @param {File | null} [opts.siblingCoverFile]
- * @param {File | null} [opts.siblingLrcFile]
- * @param {boolean} [opts.allowBlobCover]
+ * Reads metadata from a local audio file via Electron IPC + TagLib WASM.
+ * @param {object} fileEntry - { path, name, relativePath, dir, size, lastModified }
+ * @param {object} opts - { id, folderId, folderName, siblingCoverPath, siblingLrcPath }
  */
-export async function readTrackMetadata(file, opts = {}) {
-    const filename = opts.filename || file?.name || 'Unknown Track';
-    const relativePath = opts.relativePath || filename;
-    const folderId = opts.folderId || 'session';
+export async function readTrackMetadata(fileEntry, opts = {}) {
+    const filename = fileEntry.name || 'Unknown Track';
+    const relativePath = fileEntry.relativePath || filename;
+    const folderId = opts.folderId || 'local';
     const folderName = opts.folderName || 'Local Folder';
-    const dirPath = relativePath.includes('/') ? relativePath.slice(0, relativePath.lastIndexOf('/')) : '';
+    const api = window.electronAPI;
 
     const metadata = {
         id: opts.id || `local:${folderId}:${relativePath}`,
@@ -46,7 +39,7 @@ export async function readTrackMetadata(file, opts = {}) {
             id: '',
             title: 'Unknown Album',
             artist: { name: 'Unknown Artist' },
-            cover: COVER_PLACEHOLDER,
+            cover: opts.siblingCoverPath ? api.getMediaUrl(opts.siblingCoverPath) : COVER_PLACEHOLDER,
             releaseDate: null,
         },
         trackNumber: null,
@@ -57,20 +50,23 @@ export async function readTrackMetadata(file, opts = {}) {
         explicit: false,
         replayGain: null,
         lyrics: null,
-        lrcFile: opts.siblingLrcFile || null,
+        lrcPath: opts.siblingLrcPath || null,
         isLocal: true,
-        file,
+        filePath: fileEntry.path,
+        mediaUrl: api.getMediaUrl(fileEntry.path),
         filename,
         folderId,
         folderName,
         relativePath,
-        dirPath,
-        lastModified: file?.lastModified || 0,
-        size: file?.size || 0,
+        dirPath: fileEntry.dir || '',
+        lastModified: fileEntry.lastModified || 0,
+        size: fileEntry.size || 0,
+        _ownsCoverUrl: false,
     };
 
     try {
-        const data = await getMetadataWithTagLib(file, filename, true);
+        const bytes = await api.readBytes(fileEntry.path);
+        const data = await getMetadataWithTagLib(bytes, filename, true);
         if (data) {
             if (data.title) metadata.title = data.title.trim() || metadata.title;
 
@@ -115,7 +111,7 @@ export async function readTrackMetadata(file, opts = {}) {
                 }
             }
 
-            if (opts.allowBlobCover !== false && data.cover?.data?.length) {
+            if (data.cover?.data?.length) {
                 const blob = new Blob([data.cover.data], { type: data.cover.type || 'image/jpeg' });
                 metadata.album.cover = URL.createObjectURL(blob);
                 metadata._ownsCoverUrl = true;
@@ -123,11 +119,6 @@ export async function readTrackMetadata(file, opts = {}) {
         }
     } catch (err) {
         console.warn('[metadata] Failed to read tags for', relativePath, err);
-    }
-
-    if (metadata.album.cover === COVER_PLACEHOLDER && opts.siblingCoverFile && opts.allowBlobCover !== false) {
-        metadata.album.cover = URL.createObjectURL(opts.siblingCoverFile);
-        metadata._ownsCoverUrl = true;
     }
 
     const albumArtistKey = (metadata.album.artist?.name || metadata.artist?.name || 'unknown').toLowerCase();
