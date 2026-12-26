@@ -155,33 +155,56 @@ function registerAppProtocol() {
 }
 
 // --- Custom local-media:// protocol with HTTP Range streaming ---
+const MEDIA_CORS_HEADERS = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+    'Access-Control-Allow-Headers': 'Range',
+    'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges',
+};
+
 function registerMediaProtocol() {
     protocol.handle('local-media', async (request) => {
+        if (request.method === 'OPTIONS') {
+            return new Response(null, { status: 204, headers: MEDIA_CORS_HEADERS });
+        }
+
         const url = new URL(request.url);
         const filePath = url.searchParams.get('p');
         if (!filePath || !isPathAllowed(filePath)) {
-            return new Response('Forbidden', { status: 403 });
+            return new Response('Forbidden', { status: 403, headers: MEDIA_CORS_HEADERS });
         }
 
         const resolved = path.resolve(filePath);
         let stat;
         try {
             stat = await fsp.stat(resolved);
-            if (!stat.isFile()) return new Response('Not Found', { status: 404 });
+            if (!stat.isFile()) return new Response('Not Found', { status: 404, headers: MEDIA_CORS_HEADERS });
         } catch {
-            return new Response('Not Found', { status: 404 });
+            return new Response('Not Found', { status: 404, headers: MEDIA_CORS_HEADERS });
         }
 
         const total = stat.size;
         const mime = getMime(resolved);
         const rangeHeader = request.headers.get('range');
 
+        if (request.method === 'HEAD') {
+            return new Response(null, {
+                status: 200,
+                headers: {
+                    ...MEDIA_CORS_HEADERS,
+                    'Content-Type': mime,
+                    'Content-Length': String(total),
+                    'Accept-Ranges': 'bytes',
+                },
+            });
+        }
+
         if (rangeHeader) {
             const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
             if (!match) {
                 return new Response(null, {
                     status: 416,
-                    headers: { 'Content-Range': `bytes */${total}` },
+                    headers: { ...MEDIA_CORS_HEADERS, 'Content-Range': `bytes */${total}` },
                 });
             }
 
@@ -195,7 +218,7 @@ function registerMediaProtocol() {
             if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= total) {
                 return new Response(null, {
                     status: 416,
-                    headers: { 'Content-Range': `bytes */${total}` },
+                    headers: { ...MEDIA_CORS_HEADERS, 'Content-Range': `bytes */${total}` },
                 });
             }
             end = Math.min(end, total - 1);
@@ -205,6 +228,7 @@ function registerMediaProtocol() {
             return new Response(Readable.toWeb(stream), {
                 status: 206,
                 headers: {
+                    ...MEDIA_CORS_HEADERS,
                     'Content-Type': mime,
                     'Content-Length': String(chunkSize),
                     'Content-Range': `bytes ${start}-${end}/${total}`,
@@ -217,6 +241,7 @@ function registerMediaProtocol() {
         return new Response(Readable.toWeb(stream), {
             status: 200,
             headers: {
+                ...MEDIA_CORS_HEADERS,
                 'Content-Type': mime,
                 'Content-Length': String(total),
                 'Accept-Ranges': 'bytes',

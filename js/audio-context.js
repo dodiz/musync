@@ -545,6 +545,7 @@ class AudioContextManager {
 
             this.monoMergerNode = this.audioContext.createChannelMerger(2);
 
+            this.isInitialized = true;
             this._connectGraph();
 
             // Auto-recover from unexpected suspensions (e.g. background throttling)
@@ -560,8 +561,6 @@ class AudioContextManager {
                     }, 100);
                 }
             });
-
-            this.isInitialized = true;
         } catch (e) {
             console.warn('[AudioContext] Init failed:', e);
         }

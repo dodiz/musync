@@ -122,6 +122,12 @@ export class Player {
         });
 
         this.audio.addEventListener('error', () => {
+            const err = this.audio.error;
+            console.error('[player] audio error:', {
+                code: err?.code,
+                message: err?.message,
+                src: this.audio.src,
+            });
             if (this.currentTrack) {
                 showNotification(`Could not play "${getTrackTitle(this.currentTrack)}"`, 'error');
             }
