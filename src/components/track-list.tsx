@@ -35,7 +35,7 @@ export function TrackList({ tracks, emptyText = 'No tracks here yet.', playlistI
               showTrackContextMenu(track, e.clientX, e.clientY, playlistId);
             }}
             className={cn(
-              'grid min-w-0 cursor-pointer grid-cols-[40px_minmax(0,2fr)_minmax(0,1.2fr)_56px_68px] items-center gap-3 overflow-hidden rounded-app-sm px-2.5 py-1.5 transition-colors hover:bg-card max-md:grid-cols-[40px_minmax(0,1fr)_52px_64px] max-sm:grid-cols-[40px_minmax(0,1fr)_auto]',
+              'grid min-w-0 cursor-pointer grid-cols-[40px_minmax(0,2fr)_minmax(0,1.2fr)_56px_68px] items-center gap-2 overflow-hidden rounded-app-sm px-1.5 py-1.5 transition-colors hover:bg-card sm:gap-3 sm:px-2.5 max-md:grid-cols-[40px_minmax(0,1fr)_52px_64px] max-sm:grid-cols-[40px_minmax(0,1fr)_auto]',
               isPlaying && 'bg-card-hover'
             )}
           >

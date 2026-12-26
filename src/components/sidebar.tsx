@@ -41,9 +41,9 @@ export function Sidebar() {
     <>
       <aside
         className={cn(
-          'z-30 flex flex-col gap-4 overflow-y-auto border-r border-border bg-bg-elevated px-3 py-3.5 transition-[width,transform] duration-200',
+          'z-30 flex flex-col gap-4 overflow-y-auto border-r border-border bg-bg-elevated px-3 pt-3.5 pb-[106px] transition-[width,transform] duration-200 max-md:pb-[176px]',
           sidebarCollapsed ? 'w-sidebar-collapsed' : 'w-sidebar',
-          'max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:w-sidebar max-md:bottom-player',
+          'max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:w-sidebar max-md:bottom-0',
           mobileMenuOpen ? 'max-md:translate-x-0' : 'max-md:-translate-x-full'
         )}
       >

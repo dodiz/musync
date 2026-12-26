@@ -540,8 +540,8 @@ function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 820,
-    minWidth: 720,
-    minHeight: 520,
+    minWidth: 360,
+    minHeight: 460,
     title: 'Musync',
     backgroundColor: '#09090b',
     autoHideMenuBar: true,

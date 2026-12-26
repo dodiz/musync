@@ -12,7 +12,7 @@ export function SidePanel() {
   if (!sidePanelOpen) return null;
 
   return (
-    <aside className="flex w-panel shrink-0 flex-col border-l border-border bg-bg-elevated max-lg:fixed max-lg:inset-y-0 max-lg:right-0 max-lg:bottom-player max-lg:z-30 max-lg:shadow-2xl">
+    <aside className="flex w-panel shrink-0 flex-col border-l border-border bg-bg-elevated pb-[106px] max-lg:fixed max-lg:inset-y-0 max-lg:right-0 max-lg:bottom-0 max-lg:z-30 max-lg:shadow-2xl max-md:pb-[176px]">
       <div className="flex items-center justify-between border-b border-border px-3 pt-1">
         <Tabs value={activePanelTab} onValueChange={(v) => openSidePanel(v as PanelTab)} className="flex-1">
           <TabsList className="mb-0 border-b-0">

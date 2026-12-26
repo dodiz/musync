@@ -30,7 +30,7 @@ export function ToastViewport() {
   return (
     <div
       aria-live="polite"
-      className="fixed bottom-[96px] right-5 z-[120] flex w-panel max-w-[calc(100vw-32px)] flex-col gap-2 pointer-events-none"
+      className="fixed bottom-[176px] right-4 z-[120] flex w-panel max-w-[calc(100vw-32px)] flex-col gap-2 pointer-events-none md:bottom-[108px]"
     >
       {toasts.map((toast) => (
         <div

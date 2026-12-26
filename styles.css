@@ -54,6 +54,8 @@
   --sidebar-collapsed-w: 68px;
   --topbar-h: 60px;
   --player-h: 82px;
+  --player-offset: 12px;
+  --player-clearance: 112px;
   --panel-w: 320px;
 
   /* Radii */
@@ -194,12 +196,65 @@
   .main-view {
     flex: 1;
     overflow-y: auto;
-    padding: var(--space-page-top) var(--space-page-x) var(--space-page-bottom);
+    padding: var(--space-page-top) var(--space-page-x) var(--player-clearance);
   }
 
-  @media (max-width: 639px) {
+  @media (max-width: 767px) {
     .main-view {
       padding-inline: var(--space-page-x-sm);
+      padding-bottom: 184px;
+    }
+  }
+
+  .floating-player {
+    position: fixed;
+    left: var(--player-offset);
+    right: var(--player-offset);
+    bottom: var(--player-offset);
+    z-index: 40;
+    display: grid;
+    grid-template-areas:
+      'meta tools'
+      'progress progress'
+      'transport transport';
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 10px 12px;
+    padding: 12px 14px;
+    border-radius: 16px;
+    border: 1px solid color-mix(in srgb, var(--border) 90%, transparent);
+    background: color-mix(in srgb, var(--bg-elevated) 84%, transparent);
+    backdrop-filter: blur(22px) saturate(140%);
+    box-shadow:
+      0 18px 40px rgb(0 0 0 / 0.55),
+      0 2px 10px rgb(0 0 0 / 0.3);
+  }
+
+  .floating-player-meta {
+    grid-area: meta;
+  }
+
+  .floating-player-tools {
+    grid-area: tools;
+  }
+
+  .floating-player-progress {
+    grid-area: progress;
+  }
+
+  .floating-player-transport {
+    grid-area: transport;
+  }
+
+  @media (min-width: 768px) {
+    .floating-player {
+      grid-template-areas:
+        'meta transport tools'
+        'meta progress tools';
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr) minmax(0, 1fr);
+      gap: 4px 16px;
+      height: var(--player-h);
+      padding: 10px 16px;
     }
   }
 
