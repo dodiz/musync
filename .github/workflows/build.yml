@@ -19,8 +19,6 @@ jobs:
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rust
 
       - name: Install build and packaging dependencies
         run: |
@@ -45,16 +43,16 @@ jobs:
 
       - name: Format, clippy check
         run: |
-          cargo fmt --manifest-path rust/Cargo.toml --check
-          cargo clippy --manifest-path rust/Cargo.toml --all-targets -- -D warnings
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
 
       - name: Build release binary
-        run: cargo build --manifest-path rust/Cargo.toml --release
+        run: cargo build --release
 
       - name: Package for Arch Linux (pacman)
         run: |
           set -euo pipefail
-          PKGVER=$(grep -m1 '^version' rust/Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
+          PKGVER=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
           PKGREL=1
           PKGNAME=musync
           ARCH=x86_64
@@ -62,10 +60,10 @@ jobs:
           OUT="release/${PKGNAME}-${PKGVER}-${PKGREL}-${ARCH}.pkg.tar.zst"
           mkdir -p release
 
-          install -Dm755 rust/target/release/musync "$STAGE/usr/bin/musync"
-          install -Dm644 rust/musync.desktop "$STAGE/usr/share/applications/musync.desktop"
-          install -Dm644 rust/assets/icon.png "$STAGE/usr/share/icons/hicolor/512x512/apps/musync.png"
-          install -Dm644 rust/assets/app-icon.svg "$STAGE/usr/share/icons/hicolor/scalable/apps/musync.svg"
+          install -Dm755 target/release/musync "$STAGE/usr/bin/musync"
+          install -Dm644 musync.desktop "$STAGE/usr/share/applications/musync.desktop"
+          install -Dm644 assets/icon.png "$STAGE/usr/share/icons/hicolor/512x512/apps/musync.png"
+          install -Dm644 assets/app-icon.svg "$STAGE/usr/share/icons/hicolor/scalable/apps/musync.svg"
 
           SIZE=$(du -sb "$STAGE/usr" | cut -f1)
           BUILDDATE=$(date -u +%s)

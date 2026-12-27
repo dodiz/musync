@@ -1,42 +1,47 @@
 # Contributing to Musync
 
-Thanks for contributing! Musync is a strictly offline Electron desktop music player.
+Thanks for contributing! Musync is a strictly offline **Rust + GPUI** desktop music player built for **Linux / Wayland first (Hyprland)**.
 
 ## Guidelines
 
-- **Stay 100% offline** — Do not introduce external network calls, CDNs, analytics, telemetry, accounts, or remote assets.
-- **Use Bun** — Always use `bun` / `bunx` for scripts and package management.
-- **Keep Electron hardened** — Keep `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, and validate all IPC file paths against the user-selected folder allowlist in `electron/main.mjs`.
+- **Stay 100% offline** — Do not introduce external network calls, analytics, telemetry, accounts, or remote assets. Embed icons/assets at compile time via `include_bytes!`.
+- **Keep Wayland/Hyprland first** — Layouts must stay responsive down to narrow tiled windows and respect native Wayland scaling.
+- **No emoji icons** — Use embedded Lucide SVGs in `assets/icons/` through `src/ui/icons.rs`.
+- **Keep audio responsive** — Never block the UI thread or audio callback with disk I/O, tag parsing, or waveform decoding.
 
 ## Development
 
+Requires Rust/Cargo and Linux Wayland/audio dev libraries (`alsa-lib`, `dbus`, `fontconfig`, `libxcb`, `libxkbcommon`, `vulkan-icd-loader`, `wayland`, `pkgconf`, `cmake`, `clang`).
+
 ```bash
-bun install
-bun pm trust electron
-bun run dev
+cargo run            # run in debug mode
+cargo build --release # build optimized binary at target/release/musync
+makepkg -si          # build & install Arch package via pacman
 ```
 
 ## Project Layout
 
-- `electron/main.mjs` — Main process, `app://` and `local-media://` Range streaming protocols, allowlisted IPC, recursive folder watchers, tray/close-to-tray, and offline network guard.
-- `electron/preload.cjs` — Minimal `window.electronAPI` bridge exposed via `contextBridge`.
-- `electron/dev.mjs` — Dev launcher spawning Vite and Electron together.
-- `js/local-library.js` — Multi-folder library index, incremental diff sync, `.m3u`/`.m3u8` parsing & writing, Fuse.js search.
-- `js/metadata.js` & `js/taglib.worker.ts` — TagLib WASM metadata, ReplayGain, cover art, and embedded lyrics reader.
-- `js/player.js` — Playback queue, `local-media://` streaming, ReplayGain, MediaSession, sleep timer.
-- `js/audio-context.js`, `js/binaural-dsp.js`, `js/autoeq-*.js` — Web Audio EQ, AutoEq, and binaural DSP chain.
-- `js/lyrics.js` — Embedded & sibling `.lrc` parser and synced viewer.
-- `js/waveform.js` — Local Web Audio peak extractor and canvas renderer.
-- `js/ui.js`, `js/router.js`, `js/storage.js`, `js/db.js` — Views, routing, local preferences, and IndexedDB storage.
+- `src/main.rs` — App entrypoint and GPUI Wayland window setup.
+- `src/models.rs` — Core data types, settings, theme/font enums, and formatting helpers.
+- `src/theme.rs` — Color palettes, typography scale, and layout constants.
+- `src/db.rs` — Bundled `rusqlite` SQLite store (`~/.local/share/musync/musync.db`, WAL mode).
+- `src/library.rs` — Recursive folder scanner, `lofty` metadata/cover/lyrics extraction, `notify` watcher, and `nucleo-matcher` fuzzy search.
+- `src/cover_cache.rs` — In-memory thumbnail/full cover cache and dynamic accent color extraction.
+- `src/playlist.rs` — `.m3u` / `.m3u8` parser and serializer.
+- `src/lyrics.rs` — Synced `.lrc` and plain lyrics parser.
+- `src/audio/` — `symphonia` + `cpal` playback engine (`mod.rs`), `biquad` EQ / crossfeed / AutoEq importer (`dsp.rs`), and lazy peak extractor (`waveform.rs`).
+- `src/tray.rs` — Native Wayland StatusNotifierItem tray (`ksni`).
+- `src/mpris.rs` — MPRIS2 media controls (`souvlaki`).
+- `src/ui/` — GPUI shell (`shell.rs`), state & keyboard navigation (`state.rs`), pages (`pages.rs`), fullscreen view (`fullscreen.rs`), Lucide icon registry (`icons.rs`), and shared widgets (`widgets.rs`).
+- `assets/` — App icons and embedded Lucide SVGs.
+- `PKGBUILD` & `musync.desktop` — Arch Linux packaging metadata.
 
 ## Checks
 
 Run before opening a PR:
 
 ```bash
-bun fmt:check         # check formatting (oxfmt)
-bun fmt               # auto-format (oxfmt)
-bun lint:js           # lint JS/TS (oxlint)
-bun lint              # run oxlint, stylelint, and htmlhint
-bun run build         # verify production Vite build
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo build --release
 ```

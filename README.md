@@ -45,21 +45,21 @@ A fast, offline-first desktop music player written in **Rust** with **GPUI**, bu
 
 ## Getting Started
 
-The Rust app lives in `rust/` (until migration from electron happens) and requires Rust/Cargo plus standard Linux Wayland/audio development libraries (`alsa-lib`, `dbus`, `fontconfig`, `libxcb`, `libxkbcommon`, `vulkan-icd-loader`, `wayland`, `pkgconf`, `cmake`, `clang`).
+Requires Rust/Cargo plus standard Linux Wayland/audio development libraries (`alsa-lib`, `dbus`, `fontconfig`, `libxcb`, `libxkbcommon`, `vulkan-icd-loader`, `wayland`, `pkgconf`, `cmake`, `clang`).
 
 ```bash
 # Run in dev mode
-cargo run --manifest-path rust/Cargo.toml
+cargo run
 
 # Build release binary
-cargo build --manifest-path rust/Cargo.toml --release
-./rust/target/release/musync
+cargo build --release
+./target/release/musync
 ```
 
 ### Build & Install on Arch Linux (`pacman`)
 
 ```bash
-cd rust && makepkg -si
+makepkg -si
 ```
 
 Or install the `.pkg.tar.zst` artifact built by GitHub Actions:
@@ -71,8 +71,8 @@ sudo pacman -U musync-1.0.0-1-x86_64.pkg.tar.zst
 ### Checks
 
 ```bash
-cargo fmt --manifest-path rust/Cargo.toml --check
-cargo clippy --manifest-path rust/Cargo.toml --all-targets -- -D warnings
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
 ```
 
 ## License
