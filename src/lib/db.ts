@@ -275,17 +275,34 @@ export class MusicDatabase {
   }
 
   async addTrackToPlaylist(playlistId: string, track: any): Promise<PlaylistRecord | null> {
+    return this.addTracksToPlaylist(playlistId, [track]);
+  }
+
+  async addTracksToPlaylist(playlistId: string, tracks: any[]): Promise<PlaylistRecord | null> {
     const pl = await this.getPlaylist(playlistId);
     if (!pl) return null;
-    if (pl.tracks.some((t) => t.id === track.id)) return pl;
-    pl.tracks.push(this._minifyTrack(track));
-    return this.updatePlaylist(pl);
+    const existing = new Set(pl.tracks.map((t) => t.id));
+    let changed = false;
+    for (const track of tracks) {
+      if (!track || existing.has(track.id)) continue;
+      pl.tracks.push(this._minifyTrack(track));
+      existing.add(track.id);
+      changed = true;
+    }
+    return changed ? this.updatePlaylist(pl) : pl;
   }
 
   async removeTrackFromPlaylist(playlistId: string, trackId: string): Promise<PlaylistRecord | null> {
+    return this.removeTracksFromPlaylist(playlistId, [trackId]);
+  }
+
+  async removeTracksFromPlaylist(playlistId: string, trackIds: string[]): Promise<PlaylistRecord | null> {
     const pl = await this.getPlaylist(playlistId);
     if (!pl) return null;
-    pl.tracks = pl.tracks.filter((t) => t.id !== trackId);
+    const removeSet = new Set(trackIds);
+    const next = pl.tracks.filter((t) => !removeSet.has(t.id));
+    if (next.length === pl.tracks.length) return pl;
+    pl.tracks = next;
     return this.updatePlaylist(pl);
   }
 

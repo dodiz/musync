@@ -632,19 +632,38 @@ export class LocalLibrary {
   }
 
   async addTrackToFolderPlaylist(playlistId: string, track: any): Promise<any> {
+    if (!track) return null;
+    return this.addTracksToFolderPlaylist(playlistId, [track]);
+  }
+
+  async addTracksToFolderPlaylist(playlistId: string, tracks: any[]): Promise<any> {
     const pl = this.getFolderPlaylist(playlistId);
-    if (!pl || !track) return null;
-    if (pl.tracks.some((t: any) => t.id === track.id)) return pl;
-    pl.tracks.push(this.getTrackById(track.id) || track);
+    if (!pl || !tracks || tracks.length === 0) return pl || null;
+    const existing = new Set(pl.tracks.map((t: any) => t.id));
+    let changed = false;
+    for (const track of tracks) {
+      if (!track || existing.has(track.id)) continue;
+      pl.tracks.push(this.getTrackById(track.id) || track);
+      existing.add(track.id);
+      changed = true;
+    }
+    if (!changed) return pl;
     await this._writeFolderPlaylist(pl);
     this._emit('playlists-changed');
     return pl;
   }
 
   async removeTrackFromFolderPlaylist(playlistId: string, trackId: string): Promise<any> {
+    return this.removeTracksFromFolderPlaylist(playlistId, [trackId]);
+  }
+
+  async removeTracksFromFolderPlaylist(playlistId: string, trackIds: string[]): Promise<any> {
     const pl = this.getFolderPlaylist(playlistId);
     if (!pl) return null;
-    pl.tracks = pl.tracks.filter((t: any) => t.id !== trackId);
+    const removeSet = new Set(trackIds);
+    const next = pl.tracks.filter((t: any) => !removeSet.has(t.id));
+    if (next.length === pl.tracks.length) return pl;
+    pl.tracks = next;
     await this._writeFolderPlaylist(pl);
     this._emit('playlists-changed');
     return pl;

@@ -29,6 +29,7 @@ export type PanelTab = 'queue' | 'lyrics';
 
 export interface ContextMenuState {
   track: any;
+  tracks?: any[];
   x: number;
   y: number;
   playlistId?: string;
@@ -97,7 +98,7 @@ export interface AppContextValue {
   closeAddToPlaylistModal: () => void;
 
   contextMenu: ContextMenuState | null;
-  showTrackContextMenu: (track: any, x: number, y: number, playlistId?: string) => void;
+  showTrackContextMenu: (track: any, x: number, y: number, playlistId?: string, tracks?: any[]) => void;
   hideContextMenu: () => void;
 
   settingsVersion: number;
@@ -667,8 +668,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const openAddToPlaylistModal = useCallback((track: any) => setAddToPlaylistTrack(track), []);
   const closeAddToPlaylistModal = useCallback(() => setAddToPlaylistTrack(null), []);
 
-  const showTrackContextMenu = useCallback((track: any, x: number, y: number, playlistId?: string) => {
-    setContextMenu({ track, x, y, playlistId });
+  const showTrackContextMenu = useCallback((track: any, x: number, y: number, playlistId?: string, tracks?: any[]) => {
+    setContextMenu({ track, tracks, x, y, playlistId });
   }, []);
   const hideContextMenu = useCallback(() => setContextMenu(null), []);
 

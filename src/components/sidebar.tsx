@@ -49,10 +49,10 @@ export function Sidebar() {
           className={cn('flex items-center gap-2 px-1 py-0.5', sidebarCollapsed ? 'justify-center' : 'justify-between')}
         >
           <a
-            href="/folders"
+            href="/library"
             onClick={(e) => {
               e.preventDefault();
-              navigate('/folders');
+              navigate('/library');
             }}
             className="flex items-center gap-2.5 text-heading font-bold tracking-tight"
           >

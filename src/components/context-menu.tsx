@@ -6,16 +6,7 @@ import { showNotification } from '@/lib/notifications.ts';
 import { cn } from '@/lib/utils.ts';
 
 export function ContextMenu() {
-  const {
-    player,
-    contextMenu,
-    hideContextMenu,
-    likedIds,
-    toggleLikeTrack,
-    openAddToPlaylistModal,
-    navigate,
-    onPlaylistChanged,
-  } = useApp();
+  const { player, contextMenu, hideContextMenu, openAddToPlaylistModal, navigate, onPlaylistChanged } = useApp();
 
   const menuRef = useRef<HTMLDivElement | null>(null);
   const prevFocusRef = useRef<HTMLElement | null>(null);
@@ -78,42 +69,39 @@ export function ContextMenu() {
 
   if (!contextMenu) return null;
 
-  const { track, x, y, playlistId } = contextMenu;
-  const liked = likedIds.has(track.id);
+  const { track, tracks, x, y, playlistId } = contextMenu;
+  const targetTracks = tracks && tracks.length > 0 ? tracks : [track];
+  const isMulti = targetTracks.length > 1;
+  const countLabel = isMulti ? ` (${targetTracks.length})` : '';
 
   const items: Array<{ label: string; danger?: boolean; action: () => void | Promise<void> }> = [
     {
-      label: 'Play now',
+      label: `Play next${countLabel}`,
       action: () => {
-        player?.setQueue([track], 0);
-        player?.playCurrent();
+        player?.enqueueMany(targetTracks, true);
+        showNotification(isMulti ? `Added ${targetTracks.length} tracks to play next` : 'Added to play next');
       },
     },
     {
-      label: 'Play next',
+      label: `Add to queue${countLabel}`,
       action: () => {
-        player?.enqueue(track, true);
-        showNotification('Added to play next');
+        player?.enqueueMany(targetTracks, false);
+        showNotification(isMulti ? `Added ${targetTracks.length} tracks to queue` : 'Added to queue');
       },
     },
     {
-      label: 'Add to queue',
-      action: () => {
-        player?.enqueue(track, false);
-        showNotification('Added to queue');
-      },
+      label: isMulti ? `Add ${targetTracks.length} to playlist…` : 'Add to playlist…',
+      action: () => openAddToPlaylistModal(isMulti ? targetTracks : track),
     },
-    { label: liked ? 'Remove like' : 'Like track', action: () => toggleLikeTrack(track) },
-    { label: 'Add to playlist…', action: () => openAddToPlaylistModal(track) },
   ];
 
-  if (track.album?.id) {
+  if (!isMulti && track.album?.id) {
     items.push({
       label: 'Go to album',
       action: () => navigate(`/album/${encodeURIComponent(track.album.id)}`),
     });
   }
-  if (track.artist?.name) {
+  if (!isMulti && track.artist?.name) {
     items.push({
       label: 'Go to artist',
       action: () => navigate(`/artist/${encodeURIComponent(`artist:${track.artist.name.toLowerCase()}`)}`),
@@ -121,15 +109,16 @@ export function ContextMenu() {
   }
   if (playlistId) {
     items.push({
-      label: 'Remove from playlist',
+      label: isMulti ? `Remove ${targetTracks.length} from playlist` : 'Remove from playlist',
       danger: true,
       action: async () => {
+        const ids = targetTracks.map((t) => t.id);
         if (localLibrary.getFolderPlaylist(playlistId)) {
-          await localLibrary.removeTrackFromFolderPlaylist(playlistId, track.id);
+          await localLibrary.removeTracksFromFolderPlaylist(playlistId, ids);
         } else {
-          await db.removeTrackFromPlaylist(playlistId, track.id);
+          await db.removeTracksFromPlaylist(playlistId, ids);
         }
-        showNotification('Removed from playlist');
+        showNotification(isMulti ? `Removed ${targetTracks.length} tracks from playlist` : 'Removed from playlist');
         onPlaylistChanged();
       },
     });

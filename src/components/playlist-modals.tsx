@@ -97,65 +97,83 @@ export function PlaylistModals() {
       </Dialog>
 
       <Dialog open={Boolean(addToPlaylistTrack)} onOpenChange={(o) => !o && closeAddToPlaylistModal()}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Add to Playlist</DialogTitle>
-          </DialogHeader>
-          <div className="flex max-h-65 flex-col gap-1.5 overflow-y-auto">
-            {allPlaylists.length === 0 ? (
-              <p className="m-0 text-sm text-muted">No playlists yet.</p>
-            ) : (
-              allPlaylists.map((pl: any) => (
+        {(() => {
+          const pendingTracks = addToPlaylistTrack
+            ? Array.isArray(addToPlaylistTrack)
+              ? addToPlaylistTrack
+              : [addToPlaylistTrack]
+            : [];
+          const isMulti = pendingTracks.length > 1;
+          return (
+            <DialogContent>
+              <DialogHeader>
+                <DialogTitle>
+                  {isMulti ? `Add ${pendingTracks.length} Tracks to Playlist` : 'Add to Playlist'}
+                </DialogTitle>
+              </DialogHeader>
+              <div className="flex max-h-65 flex-col gap-1.5 overflow-y-auto">
+                {allPlaylists.length === 0 ? (
+                  <p className="m-0 text-sm text-muted">No playlists yet.</p>
+                ) : (
+                  allPlaylists.map((pl: any) => (
+                    <Button
+                      key={pl.id}
+                      variant="secondary"
+                      className="justify-between"
+                      onClick={async () => {
+                        if (pendingTracks.length === 0) return;
+                        if (pl.isFilePlaylist) {
+                          await localLibrary.addTracksToFolderPlaylist(pl.id, pendingTracks);
+                        } else {
+                          await db.addTracksToPlaylist(pl.id, pendingTracks);
+                        }
+                        showNotification(
+                          isMulti ? `Added ${pendingTracks.length} tracks to "${pl.name}"` : 'Added to playlist'
+                        );
+                        onPlaylistChanged();
+                        closeAddToPlaylistModal();
+                      }}
+                    >
+                      <span className="flex min-w-0 items-center gap-2 truncate">
+                        <ListMusic size={16} className="shrink-0" />
+                        <span className="truncate">{pl.name}</span>
+                      </span>
+                      {pl.isFilePlaylist && <Badge>.m3u8</Badge>}
+                    </Button>
+                  ))
+                )}
+              </div>
+              <DialogFooter>
                 <Button
-                  key={pl.id}
                   variant="secondary"
-                  className="justify-between"
-                  onClick={async () => {
-                    if (!addToPlaylistTrack) return;
-                    if (pl.isFilePlaylist) {
-                      await localLibrary.addTrackToFolderPlaylist(pl.id, addToPlaylistTrack);
-                    } else {
-                      await db.addTrackToPlaylist(pl.id, addToPlaylistTrack);
-                    }
-                    showNotification('Added to playlist');
-                    onPlaylistChanged();
+                  onClick={() => {
+                    const tracksToAdd = pendingTracks;
                     closeAddToPlaylistModal();
+                    openCreatePlaylistModal(async (pl) => {
+                      if (tracksToAdd.length === 0) return;
+                      if (pl.isFilePlaylist) {
+                        await localLibrary.addTracksToFolderPlaylist(pl.id, tracksToAdd);
+                      } else {
+                        await db.addTracksToPlaylist(pl.id, tracksToAdd);
+                      }
+                      showNotification(
+                        tracksToAdd.length > 1
+                          ? `Added ${tracksToAdd.length} tracks to "${pl.name}"`
+                          : `Added to "${pl.name}"`
+                      );
+                      onPlaylistChanged();
+                    });
                   }}
                 >
-                  <span className="flex min-w-0 items-center gap-2 truncate">
-                    <ListMusic size={16} className="shrink-0" />
-                    <span className="truncate">{pl.name}</span>
-                  </span>
-                  {pl.isFilePlaylist && <Badge>.m3u8</Badge>}
+                  New Playlist
                 </Button>
-              ))
-            )}
-          </div>
-          <DialogFooter>
-            <Button
-              variant="secondary"
-              onClick={() => {
-                const track = addToPlaylistTrack;
-                closeAddToPlaylistModal();
-                openCreatePlaylistModal(async (pl) => {
-                  if (!track) return;
-                  if (pl.isFilePlaylist) {
-                    await localLibrary.addTrackToFolderPlaylist(pl.id, track);
-                  } else {
-                    await db.addTrackToPlaylist(pl.id, track);
-                  }
-                  showNotification(`Added to "${pl.name}"`);
-                  onPlaylistChanged();
-                });
-              }}
-            >
-              New Playlist
-            </Button>
-            <Button variant="secondary" onClick={closeAddToPlaylistModal}>
-              Close
-            </Button>
-          </DialogFooter>
-        </DialogContent>
+                <Button variant="secondary" onClick={closeAddToPlaylistModal}>
+                  Close
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          );
+        })()}
       </Dialog>
     </>
   );

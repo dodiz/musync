@@ -183,18 +183,24 @@ export class Player {
 
   enqueue(track: any, playNext = false): void {
     if (!track) return;
-    const t = localLibrary.getTrackById(track.id) || track;
+    this.enqueueMany([track], playNext);
+  }
+
+  enqueueMany(tracks: any[], playNext = false): void {
+    if (!tracks || tracks.length === 0) return;
+    const resolved = tracks.filter(Boolean).map((track) => localLibrary.getTrackById(track.id) || track);
+    if (resolved.length === 0) return;
     if (!this.queue.length) {
-      this.setQueue([t], 0);
+      this.setQueue(resolved, 0);
       this.playCurrent();
       return;
     }
     if (playNext) {
-      this.queue.splice(this.currentIndex + 1, 0, t);
-      this.originalQueue.push(t);
+      this.queue.splice(this.currentIndex + 1, 0, ...resolved);
+      this.originalQueue.push(...resolved);
     } else {
-      this.queue.push(t);
-      this.originalQueue.push(t);
+      this.queue.push(...resolved);
+      this.originalQueue.push(...resolved);
     }
     this._emit('queue');
   }

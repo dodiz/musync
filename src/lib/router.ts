@@ -9,7 +9,7 @@ export interface RouteState {
 
 export function parseRoute(pathname = window.location.pathname): RouteState {
   let path = pathname.replace(/^\/+|\/+$/g, '');
-  if (!path || path === 'index.html' || path === 'home') path = 'folders';
+  if (!path || path === 'index.html' || path === 'home') path = 'library';
 
   const parts = path.split('/');
   const seg = parts[0];
@@ -37,7 +37,7 @@ export function parseRoute(pathname = window.location.pathname): RouteState {
     case 'settings':
       return { page: 'settings', param: '' };
     default:
-      return { page: 'folders', param: '' };
+      return { page: 'library', param: 'tracks' };
   }
 }
 

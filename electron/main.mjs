@@ -571,7 +571,7 @@ function createWindow() {
   mainWindow.on('show', updateTrayMenu);
   mainWindow.on('hide', updateTrayMenu);
 
-  const entryUrl = DEV_URL || 'app://local/folders';
+  const entryUrl = DEV_URL || 'app://local/library';
   mainWindow.loadURL(entryUrl);
 
   mainWindow.on('closed', () => {
