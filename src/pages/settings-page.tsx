@@ -5,10 +5,8 @@ import { Button } from '@/ui/button.tsx';
 import { Input } from '@/ui/input.tsx';
 import { Select } from '@/ui/select.tsx';
 import { Switch } from '@/ui/switch.tsx';
-import { db } from '@/lib/db.ts';
 import { audioContextManager, getPresetsForBandCount } from '@/lib/audio-context.ts';
 import { showNotification } from '@/lib/notifications.ts';
-import { downloadJsonFile } from '@/lib/utils.ts';
 import {
   binauralDspSettings,
   disableBlurEffectsSettings,
@@ -52,7 +50,7 @@ function SettingRow({
 }
 
 export function SettingsPage() {
-  const { player, settingsVersion, bumpSettingsVersion, triggerImportBackup, triggerImportAutoEq } = useApp();
+  const { player, settingsVersion, bumpSettingsVersion, triggerImportAutoEq } = useApp();
   void settingsVersion;
 
   const bandCount = equalizerSettings.getBandCount();
@@ -297,44 +295,6 @@ export function SettingsPage() {
               void audioContextManager.setBinauralCrossfeedEnabled(v);
             }}
           />
-        </SettingRow>
-      </SettingsGroup>
-
-      <SettingsGroup title="Backup & Data">
-        <SettingRow title="Export / Import Backup" description="Saves likes, playlists, history, and settings as JSON">
-          <div className="flex gap-2">
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={async () => {
-                const data = await db.exportData();
-                downloadJsonFile(`musync-backup-${new Date().toISOString().slice(0, 10)}.json`, data);
-                showNotification('Backup exported');
-              }}
-            >
-              Export JSON
-            </Button>
-            <Button variant="secondary" size="sm" onClick={triggerImportBackup}>
-              Import JSON
-            </Button>
-          </div>
-        </SettingRow>
-        <SettingRow
-          title="Reset All Local Data"
-          description="Clears saved folders, playlists, likes, history, and settings"
-        >
-          <Button
-            variant="danger"
-            size="sm"
-            onClick={async () => {
-              if (!window.confirm('Reset all local folders, playlists, likes, history, and settings?')) return;
-              await db.clearAllData();
-              localStorage.clear();
-              window.location.reload();
-            }}
-          >
-            Reset Everything
-          </Button>
         </SettingRow>
       </SettingsGroup>
     </div>

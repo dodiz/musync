@@ -1,6 +1,7 @@
 import { useApp } from '@/context/app-context.tsx';
 import { EmptyState } from './empty-state.tsx';
 import { COVER_PLACEHOLDER } from '@/lib/metadata.ts';
+import { focusRelativeItem } from '@/lib/kb-nav.ts';
 
 export function ArtistGrid({ artists }: { artists: any[] }) {
   const { navigate } = useApp();
@@ -10,9 +11,31 @@ export function ArtistGrid({ artists }: { artists: any[] }) {
   }
 
   return (
-    <div className="grid grid-cols-[repeat(auto-fill,minmax(175px,1fr))] gap-4">
+    <div data-kb-list="" className="grid grid-cols-[repeat(auto-fill,minmax(175px,1fr))] gap-4">
       {artists.map((a) => (
-        <div key={a.id} onClick={() => navigate(`/artist/${encodeURIComponent(a.id)}`)} className="media-card">
+        <div
+          key={a.id}
+          role="button"
+          tabIndex={0}
+          data-kb-item=""
+          onClick={() => navigate(`/artist/${encodeURIComponent(a.id)}`)}
+          onKeyDown={(e) => {
+            if (e.ctrlKey || e.metaKey || e.altKey) return;
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              navigate(`/artist/${encodeURIComponent(a.id)}`);
+            } else if ((e.key === 'ArrowRight' || e.key === 'l') && !e.shiftKey) {
+              e.preventDefault();
+              e.stopPropagation();
+              focusRelativeItem(e.currentTarget, 1);
+            } else if ((e.key === 'ArrowLeft' || e.key === 'h') && !e.shiftKey) {
+              e.preventDefault();
+              e.stopPropagation();
+              focusRelativeItem(e.currentTarget, -1);
+            }
+          }}
+          className="media-card"
+        >
           <div className="aspect-square overflow-hidden rounded-full bg-bg-elevated">
             <img src={a.cover || COVER_PLACEHOLDER} alt="" loading="lazy" className="h-full w-full object-cover" />
           </div>

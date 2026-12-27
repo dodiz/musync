@@ -165,6 +165,12 @@
     text-decoration: none;
   }
 
+  a:focus-visible,
+  [data-kb-item]:focus-visible {
+    outline: 1px solid var(--primary);
+    outline-offset: -1px;
+  }
+
   button,
   input,
   select,
@@ -365,6 +371,12 @@
   }
 
   .media-card:hover {
+    background: var(--card-hover);
+  }
+
+  .media-card:focus-visible {
+    outline: 1px solid var(--primary);
+    outline-offset: -1px;
     background: var(--card-hover);
   }
 

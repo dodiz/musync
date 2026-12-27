@@ -62,14 +62,14 @@ export function PlayerBar() {
     <footer className="floating-player">
       {/* Now Playing meta */}
       <div className="floating-player-meta flex min-w-0 items-center gap-3">
-        <img
-          src={cover}
-          alt=""
-          data-player-cover=""
-          title="Open fullscreen"
+        <button
+          type="button"
+          title="Open fullscreen (F)"
           onClick={openFullscreen}
-          className="size-11 shrink-0 cursor-pointer rounded-app-sm border border-white/10 bg-card object-cover md:size-12"
-        />
+          className="size-11 shrink-0 cursor-pointer overflow-hidden rounded-app-sm border border-white/10 bg-card p-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary md:size-12"
+        >
+          <img src={cover} alt="" data-player-cover="" className="h-full w-full object-cover" />
+        </button>
         <div className="min-w-0 flex-1">
           <div className="truncate text-body font-semibold text-fg">
             {currentTrack ? getTrackTitle(currentTrack) : 'No track selected'}
@@ -130,12 +130,31 @@ export function PlayerBar() {
         <span className="w-9 shrink-0 text-right text-eyebrow text-muted tabular-nums">{formatTime(currentTime)}</span>
         <div
           role="slider"
+          tabIndex={0}
           aria-label="Seek"
           aria-valuenow={Math.round(currentTime)}
           aria-valuemin={0}
           aria-valuemax={Math.round(duration)}
           onClick={handleSeek}
-          className="group relative flex h-5 flex-1 cursor-pointer items-center"
+          onKeyDown={(e) => {
+            if (!player) return;
+            if (e.key === 'ArrowRight') {
+              e.preventDefault();
+              e.stopPropagation();
+              player.seek((player.audio.currentTime || 0) + 5);
+            } else if (e.key === 'ArrowLeft') {
+              e.preventDefault();
+              e.stopPropagation();
+              player.seek((player.audio.currentTime || 0) - 5);
+            } else if (e.key === 'Home') {
+              e.preventDefault();
+              player.seek(0);
+            } else if (e.key === 'End') {
+              e.preventDefault();
+              player.seek(duration);
+            }
+          }}
+          className="group relative flex h-5 flex-1 cursor-pointer items-center rounded-full focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
         >
           <canvas ref={waveformCanvasRef} className="pointer-events-none absolute inset-0 h-full w-full" />
           <div className="relative h-1 w-full overflow-hidden rounded-full bg-white/15">

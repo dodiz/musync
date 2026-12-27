@@ -25,12 +25,12 @@ export function SidePanel() {
         </Button>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-3">
+      <div data-kb-scroll="" className="flex-1 overflow-y-auto p-3">
         {activePanelTab === 'queue' ? (
           queue.length === 0 ? (
             <div className="py-10 text-center text-sm text-muted">Queue is empty</div>
           ) : (
-            <div className="flex flex-col gap-1">
+            <div role="list" data-kb-list="" className="flex flex-col gap-1">
               <div className="mb-2 flex items-center justify-between px-1">
                 <span className="text-xs text-muted">{queue.length} tracks</span>
                 <Button variant="secondary" size="sm" onClick={() => player?.clearQueue()}>
@@ -40,9 +40,22 @@ export function SidePanel() {
               {queue.map((t, idx) => (
                 <div
                   key={`${t.id}-${idx}`}
+                  role="listitem"
+                  tabIndex={0}
+                  data-kb-item=""
                   onClick={() => player?.playIndex(idx)}
+                  onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget) return;
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      player?.playIndex(idx);
+                    } else if (e.key === 'Delete' || e.key === 'Backspace' || e.key === 'd') {
+                      e.preventDefault();
+                      player?.removeFromQueue(idx);
+                    }
+                  }}
                   className={cn(
-                    'flex cursor-pointer items-center gap-2.5 rounded-app-sm p-1.5 transition-colors hover:bg-card',
+                    'flex cursor-pointer items-center gap-2.5 rounded-app-sm p-1.5 transition-colors hover:bg-card focus-visible:bg-card',
                     idx === currentIndex && 'bg-card-hover'
                   )}
                 >

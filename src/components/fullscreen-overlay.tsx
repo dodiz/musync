@@ -104,11 +104,13 @@ export function FullscreenOverlay() {
     }
   }, []);
 
-  // Cycle visualizers with ArrowUp / ArrowDown while fullscreen is open
+  // Cycle visualizers with ArrowUp / ArrowDown or k / j while fullscreen is open
   useEffect(() => {
     if (!fullscreenOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+      const isUp = e.key === 'ArrowUp' || e.key === 'k';
+      const isDown = e.key === 'ArrowDown' || e.key === 'j';
+      if (!isUp && !isDown) return;
       if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
       const target = e.target as HTMLElement | null;
       if (
@@ -121,13 +123,14 @@ export function FullscreenOverlay() {
         return;
       }
       e.preventDefault();
+      e.stopPropagation();
       const idx = VISUALIZER_OPTIONS.findIndex((o) => o.value === preset);
-      const delta = e.key === 'ArrowDown' ? 1 : -1;
+      const delta = isDown ? 1 : -1;
       const nextIdx = ((idx === -1 ? 0 : idx) + delta + VISUALIZER_OPTIONS.length) % VISUALIZER_OPTIONS.length;
       handlePresetChange(VISUALIZER_OPTIONS[nextIdx].value);
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [fullscreenOpen, preset, handlePresetChange]);
 
   if (!fullscreenOpen) return null;
@@ -178,7 +181,34 @@ export function FullscreenOverlay() {
           )}
 
           <div className="mt-2 flex w-full flex-col gap-1.5">
-            <div onClick={handleSeek} className="h-1.5 w-full cursor-pointer overflow-hidden rounded-full bg-white/20">
+            <div
+              role="slider"
+              tabIndex={0}
+              aria-label="Seek"
+              aria-valuenow={Math.round(currentTime)}
+              aria-valuemin={0}
+              aria-valuemax={Math.round(duration)}
+              onClick={handleSeek}
+              onKeyDown={(e) => {
+                if (!player) return;
+                if (e.key === 'ArrowRight') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  player.seek((player.audio.currentTime || 0) + 5);
+                } else if (e.key === 'ArrowLeft') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  player.seek((player.audio.currentTime || 0) - 5);
+                } else if (e.key === 'Home') {
+                  e.preventDefault();
+                  player.seek(0);
+                } else if (e.key === 'End') {
+                  e.preventDefault();
+                  player.seek(duration);
+                }
+              }}
+              className="h-1.5 w-full cursor-pointer overflow-hidden rounded-full bg-white/20 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+            >
               <div className="h-full rounded-full bg-primary" style={{ width: `${pct}%` }} />
             </div>
             <div className="flex justify-between text-xs text-muted tabular-nums">

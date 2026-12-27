@@ -9,6 +9,7 @@ import { ArtistGrid } from '@/components/artist-grid.tsx';
 import { EmptyState } from '@/components/empty-state.tsx';
 import { db } from '@/lib/db.ts';
 import { localLibrary } from '@/lib/local-library.ts';
+import { focusRelativeItem } from '@/lib/kb-nav.ts';
 
 export function LibraryPage({ initialTab = 'tracks' }: { initialTab?: string }) {
   const {
@@ -121,11 +122,29 @@ export function LibraryPage({ initialTab = 'tracks' }: { initialTab?: string }) 
             description="Create a playlist saved as a portable .m3u8 file inside any music folder, or stored in the app."
           />
         ) : (
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(175px,1fr))] gap-4">
+          <div data-kb-list="" className="grid grid-cols-[repeat(auto-fill,minmax(175px,1fr))] gap-4">
             {allPlaylists.map((pl: any) => (
               <div
                 key={pl.id}
+                role="button"
+                tabIndex={0}
+                data-kb-item=""
                 onClick={() => navigate(`/playlist/${encodeURIComponent(pl.id)}`)}
+                onKeyDown={(e) => {
+                  if (e.ctrlKey || e.metaKey || e.altKey) return;
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    navigate(`/playlist/${encodeURIComponent(pl.id)}`);
+                  } else if ((e.key === 'ArrowRight' || e.key === 'l') && !e.shiftKey) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    focusRelativeItem(e.currentTarget, 1);
+                  } else if ((e.key === 'ArrowLeft' || e.key === 'h') && !e.shiftKey) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    focusRelativeItem(e.currentTarget, -1);
+                  }
+                }}
                 className="media-card"
               >
                 <div className="flex aspect-square items-center justify-center rounded-app-sm bg-bg-elevated text-muted">

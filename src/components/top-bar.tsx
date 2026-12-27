@@ -2,6 +2,7 @@ import * as React from 'react';
 import { ChevronLeft, ChevronRight, Menu, RefreshCw, Search, X } from 'lucide-react';
 import { useApp } from '@/context/app-context.tsx';
 import { Button } from '@/ui/button.tsx';
+import { focusEdgeItem } from '@/lib/kb-nav.ts';
 
 export function TopBar() {
   const { route, navigate, searchQuery, setSearchQuery, setMobileMenuOpen, rescanAllFolders } = useApp();
@@ -61,6 +62,17 @@ export function TopBar() {
           type="search"
           value={searchQuery}
           onChange={handleChange}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              if (!searchQuery) {
+                e.preventDefault();
+                e.currentTarget.blur();
+              }
+            } else if (e.key === 'ArrowDown' || (e.ctrlKey && e.key === 'n')) {
+              e.preventDefault();
+              focusEdgeItem('first', document.querySelector('.main-view'));
+            }
+          }}
           placeholder="Search local tracks, albums, artists..."
           autoComplete="off"
           spellCheck={false}

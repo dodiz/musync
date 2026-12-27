@@ -12,30 +12,52 @@ export interface TrackListProps {
 }
 
 export function TrackList({ tracks, emptyText = 'No tracks here yet.', playlistId }: TrackListProps) {
-  const { player, currentTrack, likedIds, toggleLikeTrack, showTrackContextMenu } = useApp();
+  const { player, currentTrack, likedIds, toggleLikeTrack, showTrackContextMenu, openAddToPlaylistModal } = useApp();
 
   if (!tracks || tracks.length === 0) {
     return <EmptyState description={emptyText} />;
   }
 
   return (
-    <div className="flex flex-col gap-0.5">
+    <div role="list" data-kb-list="" className="flex flex-col gap-0.5">
       {tracks.map((track, idx) => {
         const isPlaying = currentTrack?.id === track.id;
         const liked = likedIds.has(track.id);
         return (
           <div
             key={`${track.id}-${idx}`}
+            role="listitem"
+            tabIndex={0}
+            data-kb-item=""
             onClick={() => {
               player?.setQueue(tracks, idx);
               player?.playCurrent();
+            }}
+            onKeyDown={(e) => {
+              if (e.target !== e.currentTarget) return;
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                player?.setQueue(tracks, idx);
+                player?.playCurrent();
+              } else if (e.key === 'a' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                e.preventDefault();
+                openAddToPlaylistModal(track);
+              } else if (
+                (e.key === 'o' && !e.ctrlKey && !e.metaKey && !e.altKey) ||
+                e.key === 'ContextMenu' ||
+                (e.shiftKey && e.key === 'F10')
+              ) {
+                e.preventDefault();
+                const rect = e.currentTarget.getBoundingClientRect();
+                showTrackContextMenu(track, rect.left + 48, rect.bottom + 2, playlistId);
+              }
             }}
             onContextMenu={(e) => {
               e.preventDefault();
               showTrackContextMenu(track, e.clientX, e.clientY, playlistId);
             }}
             className={cn(
-              'grid min-w-0 cursor-pointer grid-cols-[40px_minmax(0,2fr)_minmax(0,1.2fr)_56px_68px] items-center gap-2 overflow-hidden rounded-app-sm px-1.5 py-1.5 transition-colors hover:bg-card sm:gap-3 sm:px-2.5 max-md:grid-cols-[40px_minmax(0,1fr)_52px_64px] max-sm:grid-cols-[40px_minmax(0,1fr)_auto]',
+              'grid min-w-0 cursor-pointer grid-cols-[40px_minmax(0,2fr)_minmax(0,1.2fr)_56px_68px] items-center gap-2 overflow-hidden rounded-app-sm px-1.5 py-1.5 transition-colors hover:bg-card focus-visible:bg-card sm:gap-3 sm:px-2.5 max-md:grid-cols-[40px_minmax(0,1fr)_52px_64px] max-sm:grid-cols-[40px_minmax(0,1fr)_auto]',
               isPlaying && 'bg-card-hover'
             )}
           >

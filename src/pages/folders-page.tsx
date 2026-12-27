@@ -47,13 +47,25 @@ export function FoldersPage() {
           }
         />
       ) : (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-3.5">
+        <div data-kb-list="" className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-3.5">
           {folders.map((f) => (
             <div
               key={f.id}
               className="flex flex-col gap-3 rounded-app border border-border bg-card p-4 transition-colors hover:bg-card-hover"
             >
-              <div onClick={() => navigate('/library')} className="flex cursor-pointer items-center gap-3">
+              <div
+                role="button"
+                tabIndex={0}
+                data-kb-item=""
+                onClick={() => navigate('/library')}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    navigate('/library');
+                  }
+                }}
+                className="flex cursor-pointer items-center gap-3 rounded-app-sm focus-visible:outline-none"
+              >
                 <div className="flex size-11 shrink-0 items-center justify-center rounded-app-sm border border-border bg-bg-elevated text-primary">
                   <Folder size={22} />
                 </div>

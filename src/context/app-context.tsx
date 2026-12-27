@@ -23,6 +23,7 @@ import {
 } from '@/lib/storage.ts';
 import { getTrackArtists, getTrackTitle, getAlbumCover } from '@/lib/utils.ts';
 import { hapticLight } from '@/lib/haptics.ts';
+import { focusEdgeItem, focusRelativeItem, scrollActivePane } from '@/lib/kb-nav.ts';
 
 export type PanelTab = 'queue' | 'lyrics';
 
@@ -101,7 +102,6 @@ export interface AppContextValue {
 
   settingsVersion: number;
   bumpSettingsVersion: () => void;
-  triggerImportBackup: () => void;
   triggerImportAutoEq: () => void;
   onPlaylistChanged: () => void;
   playlistVersion: number;
@@ -383,26 +383,192 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const openFullscreen = useCallback(() => setFullscreenOpen(true), []);
   const closeFullscreen = useCallback(() => setFullscreenOpen(false), []);
 
-  // Global keyboard shortcuts
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const tag = document.activeElement?.tagName;
-      const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+  const toggleSidebar = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      sidebarSettings.setCollapsed(next);
+      return next;
+    });
+  }, []);
 
-      if (
-        ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') ||
-        (!typing && e.shiftKey && (e.code === 'Slash' || e.key === '/' || e.key === '?'))
-      ) {
+  const gPendingRef = useRef<number | null>(null);
+
+  // Global keyboard & Neovim-style shortcuts
+  useEffect(() => {
+    const clearGPending = () => {
+      if (gPendingRef.current !== null) {
+        window.clearTimeout(gPendingRef.current);
+        gPendingRef.current = null;
+      }
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const activeEl = document.activeElement as HTMLElement | null;
+      const tag = activeEl?.tagName;
+      const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || activeEl?.isContentEditable;
+      const modalOpen = createPlaylistOpen || Boolean(addToPlaylistTrack);
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
+        clearGPending();
         document.getElementById('search-input')?.focus();
         return;
       }
-      if (e.key === 'Escape') {
-        setFullscreenOpen(false);
-        setContextMenu(null);
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b' && !typing) {
+        e.preventDefault();
+        clearGPending();
+        toggleSidebar();
         return;
       }
-      if (typing || !player) return;
+
+      if (e.key === 'Escape') {
+        clearGPending();
+        if (contextMenu) {
+          setContextMenu(null);
+        } else if (fullscreenOpen) {
+          setFullscreenOpen(false);
+        } else if (sidePanelOpen && !modalOpen) {
+          setSidePanelOpen(false);
+        }
+        return;
+      }
+
+      if (typing || modalOpen || contextMenu) return;
+
+      // Vim search: / or Shift+/
+      if (
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        (e.key === '/' || e.key === '?' || (e.shiftKey && e.code === 'Slash'))
+      ) {
+        e.preventDefault();
+        clearGPending();
+        document.getElementById('search-input')?.focus();
+        return;
+      }
+
+      // History back/forward: Alt+Left / Alt+Right
+      if (e.altKey && !e.ctrlKey && !e.metaKey) {
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          window.history.back();
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          window.history.forward();
+        }
+        return;
+      }
+
+      // Half-page scroll: Ctrl+d / Ctrl+u
+      if (e.ctrlKey && !e.metaKey && !e.altKey && !fullscreenOpen) {
+        if (e.key === 'd' || e.key === 'u') {
+          const scroller =
+            activeEl?.closest<HTMLElement>('[data-kb-scroll]') ?? document.querySelector<HTMLElement>('.main-view');
+          const step = Math.round((scroller?.clientHeight || window.innerHeight) * 0.5);
+          if (scrollActivePane(e.key === 'd' ? step : -step)) {
+            e.preventDefault();
+          }
+          return;
+        }
+      }
+
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      // Neovim g-chords: gg (top), gf/gl/gp/gr/gs (pages)
+      if (gPendingRef.current !== null) {
+        clearGPending();
+        switch (e.key) {
+          case 'g':
+            e.preventDefault();
+            focusEdgeItem('first');
+            return;
+          case 'f':
+            e.preventDefault();
+            navigate('/folders');
+            return;
+          case 'l':
+            e.preventDefault();
+            navigate('/library');
+            return;
+          case 'p':
+            e.preventDefault();
+            navigate('/playlists');
+            return;
+          case 'r':
+            e.preventDefault();
+            navigate('/recent');
+            return;
+          case 's':
+            e.preventDefault();
+            navigate('/settings');
+            return;
+        }
+      }
+
+      if (e.key === 'g' && !e.shiftKey) {
+        gPendingRef.current = window.setTimeout(() => {
+          gPendingRef.current = null;
+        }, 600);
+        return;
+      }
+
+      if (e.key === 'G' && e.shiftKey) {
+        e.preventDefault();
+        focusEdgeItem('last');
+        return;
+      }
+
+      // Number navigation (1-5)
+      if (!e.shiftKey) {
+        switch (e.key) {
+          case '1':
+            navigate('/folders');
+            return;
+          case '2':
+            navigate('/library');
+            return;
+          case '3':
+            navigate('/playlists');
+            return;
+          case '4':
+            navigate('/recent');
+            return;
+          case '5':
+            navigate('/settings');
+            return;
+        }
+      }
+
+      // List / grid vertical navigation with j/k or ArrowDown/ArrowUp (outside fullscreen)
+      if (!fullscreenOpen && !e.shiftKey && !activeEl?.closest('[role="listbox"], [role="slider"]')) {
+        if (e.key === 'j' || e.key === 'ArrowDown') {
+          if (focusRelativeItem(activeEl?.closest<HTMLElement>('[data-kb-item]') ?? null, 1)) {
+            e.preventDefault();
+            return;
+          }
+        } else if (e.key === 'k' || e.key === 'ArrowUp') {
+          if (focusRelativeItem(activeEl?.closest<HTMLElement>('[data-kb-item]') ?? null, -1)) {
+            e.preventDefault();
+            return;
+          }
+        }
+      }
+
+      if (!player) return;
+
+      // Volume: Shift+Up/Down or - / = (+)
+      if ((e.shiftKey && e.code === 'ArrowUp') || e.key === '=' || e.key === '+') {
+        e.preventDefault();
+        player.setVolume(Math.min(1, Math.round((player.volume + 0.05) * 100) / 100));
+        return;
+      }
+      if ((e.shiftKey && e.code === 'ArrowDown') || e.key === '-') {
+        e.preventDefault();
+        player.setVolume(Math.max(0, Math.round((player.volume - 0.05) * 100) / 100));
+        return;
+      }
 
       switch (e.code) {
         case 'Space':
@@ -423,6 +589,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         case 'KeyM':
           toggleMute();
           break;
+        case 'KeyS':
+          player.toggleShuffle();
+          break;
+        case 'KeyR':
+          player.cycleRepeat();
+          break;
         case 'KeyL':
           toggleSidePanel('lyrics');
           break;
@@ -435,16 +607,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     };
     document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [player, toggleMute, toggleSidePanel]);
-
-  const toggleSidebar = useCallback(() => {
-    setSidebarCollapsed((prev) => {
-      const next = !prev;
-      sidebarSettings.setCollapsed(next);
-      return next;
-    });
-  }, []);
+    return () => {
+      clearGPending();
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [
+    player,
+    navigate,
+    toggleMute,
+    toggleSidePanel,
+    toggleSidebar,
+    fullscreenOpen,
+    sidePanelOpen,
+    createPlaylistOpen,
+    addToPlaylistTrack,
+    contextMenu,
+  ]);
 
   const toggleLikeTrack = useCallback(async (track: any) => {
     const liked = await db.toggleFavorite('track', track);
@@ -493,24 +671,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setContextMenu({ track, x, y, playlistId });
   }, []);
   const hideContextMenu = useCallback(() => setContextMenu(null), []);
-
-  const handleBackupImport = useCallback(
-    async (e: React.ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0];
-      if (!file) return;
-      try {
-        const data = JSON.parse(await file.text());
-        await db.importData(data);
-        await Promise.all([refreshLikedIds(), refreshPinnedItems(), refreshDbPlaylists()]);
-        showNotification('Backup imported');
-        setLibraryVersion((v) => v + 1);
-      } catch (err: any) {
-        showNotification(`Import failed: ${err?.message || err}`, 'error');
-      }
-      e.target.value = '';
-    },
-    [refreshLikedIds, refreshPinnedItems, refreshDbPlaylists]
-  );
 
   const handleAutoEqImport = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -595,20 +755,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         hideContextMenu,
         settingsVersion,
         bumpSettingsVersion: () => setSettingsVersion((v) => v + 1),
-        triggerImportBackup: () => backupInputRef.current?.click(),
         triggerImportAutoEq: () => autoeqInputRef.current?.click(),
         onPlaylistChanged,
         playlistVersion,
       }}
     >
       <audio ref={audioRef} id="audio-player" crossOrigin="anonymous" className="hidden" />
-      <input
-        ref={backupInputRef}
-        type="file"
-        accept="application/json,.json"
-        className="hidden"
-        onChange={handleBackupImport}
-      />
       <input ref={autoeqInputRef} type="file" accept=".txt,.csv" className="hidden" onChange={handleAutoEqImport} />
       {children}
     </AppContext.Provider>
