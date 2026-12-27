@@ -211,6 +211,8 @@ pub struct MusyncApp {
     pub last_mpris_track: Option<String>,
     pub viewport_w: f32,
     pub viewport_h: f32,
+    pub font_sans: gpui::SharedString,
+    pub font_mono: gpui::SharedString,
 }
 
 impl MusyncApp {
@@ -249,6 +251,34 @@ impl MusyncApp {
         let (waveform_tx, waveform_rx) = unbounded();
 
         let focus_handle = cx.focus_handle();
+        let all_fonts = cx.text_system().all_font_names();
+        let pick_font = |candidates: &[&str], fallback: &str| -> gpui::SharedString {
+            for &c in candidates {
+                if let Some(found) = all_fonts.iter().find(|n| n.eq_ignore_ascii_case(c)) {
+                    return found.clone().into();
+                }
+            }
+            fallback.to_string().into()
+        };
+        let font_sans = pick_font(
+            &["Inter", "Noto Sans", "Liberation Sans", "DejaVu Sans"],
+            ".SystemUIFont",
+        );
+        let font_mono = pick_font(
+            &[
+                "JetBrainsMono Nerd Font",
+                "JetBrains Mono",
+                "Noto Sans Mono",
+                "Fira Code",
+                "DejaVu Sans Mono",
+                "Liberation Mono",
+            ],
+            all_fonts
+                .iter()
+                .find(|n| n.to_ascii_lowercase().contains("mono"))
+                .map(String::as_str)
+                .unwrap_or("monospace"),
+        );
 
         // Spawn 30fps UI ticker for playback clock & event polling
         cx.spawn(async move |this, cx| {
@@ -327,6 +357,15 @@ impl MusyncApp {
             last_mpris_track: None,
             viewport_w: 1280.0,
             viewport_h: 820.0,
+            font_sans,
+            font_mono,
+        }
+    }
+
+    pub fn active_font(&self) -> gpui::SharedString {
+        match self.settings.font {
+            AppFont::Inter => self.font_sans.clone(),
+            AppFont::Monospace => self.font_mono.clone(),
         }
     }
 

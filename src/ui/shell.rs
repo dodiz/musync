@@ -18,7 +18,7 @@ use crate::ui::widgets::{cover_tile, icon_btn, pill_btn, seek_bar};
 pub fn render_root(app: &mut MusyncApp, cx: &mut Context<MusyncApp>) -> AnyElement {
     let pal = app.palette();
     let entity = cx.entity().clone();
-    let font = app.settings.font.family();
+    let font = app.active_font();
 
     let sidebar = render_sidebar(app, pal, cx);
     let topbar = render_topbar(app, pal, cx);
@@ -504,11 +504,20 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
     let mute_e = entity.clone();
     let vol_e = entity;
 
-    let compact = app.viewport_w < 920.0;
-    let show_vol_slider = app.viewport_w >= 560.0;
+    let sidebar_w = if app.settings.sidebar_collapsed || app.viewport_w < 760.0 {
+        SIDEBAR_COLLAPSED_W
+    } else {
+        SIDEBAR_W
+    };
+    let avail_w = app.viewport_w - sidebar_w;
+    let show_add = avail_w >= 780.0;
+    let show_like = avail_w >= 640.0;
+    let show_shuffle_repeat = avail_w >= 660.0;
+    let show_extra_right = avail_w >= 700.0;
+    let show_vol_slider = avail_w >= 860.0;
     let left_section = div()
-        .when(!compact, |d| d.flex_1().max_w(px(300.0)))
-        .when(compact, |d| d.flex_1())
+        .flex_1()
+        .max_w(px(280.0))
         .min_w_0()
         .overflow_hidden()
         .flex()
@@ -525,12 +534,7 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                         cx.notify();
                     });
                 })
-                .child(cover_tile(
-                    cover,
-                    if compact { 42.0 } else { 52.0 },
-                    8.0,
-                    pal,
-                )),
+                .child(cover_tile(cover, 48.0, 8.0, pal)),
         )
         .child(
             div()
@@ -565,46 +569,50 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                         ),
                 ),
         )
-        .when_some(like_tid, |d, tid| {
-            d.child(icon_btn(
-                "pb-like",
-                if liked {
-                    Icon::HeartFilled
-                } else {
-                    Icon::Heart
-                },
-                liked,
-                pal,
-                30.0,
-                16.0,
-                move |_, cx| {
-                    like_e.update(cx, |a, cx| a.toggle_like(&tid, cx));
-                },
-            ))
+        .when(show_like, |d| {
+            d.when_some(like_tid, |d, tid| {
+                d.child(icon_btn(
+                    "pb-like",
+                    if liked {
+                        Icon::HeartFilled
+                    } else {
+                        Icon::Heart
+                    },
+                    liked,
+                    pal,
+                    30.0,
+                    16.0,
+                    move |_, cx| {
+                        like_e.update(cx, |a, cx| a.toggle_like(&tid, cx));
+                    },
+                ))
+            })
         })
-        .when_some(add_pl_track, |d, t| {
-            d.child(icon_btn(
-                "pb-add-pl",
-                Icon::Plus,
-                false,
-                pal,
-                30.0,
-                16.0,
-                move |_, cx| {
-                    add_pl_e.update(cx, |a, cx| {
-                        a.modal = Some(ModalState::AddToPlaylist {
-                            tracks: vec![t.clone()],
-                            new_name: String::new(),
+        .when(show_add, |d| {
+            d.when_some(add_pl_track, |d, t| {
+                d.child(icon_btn(
+                    "pb-add-pl",
+                    Icon::Plus,
+                    false,
+                    pal,
+                    30.0,
+                    16.0,
+                    move |_, cx| {
+                        add_pl_e.update(cx, |a, cx| {
+                            a.modal = Some(ModalState::AddToPlaylist {
+                                tracks: vec![t.clone()],
+                                new_name: String::new(),
+                            });
+                            cx.notify();
                         });
-                        cx.notify();
-                    });
-                },
-            ))
+                    },
+                ))
+            })
         });
 
     let center_section = div()
         .flex_1()
-        .min_w_0()
+        .min_w(px(190.0))
         .flex()
         .flex_col()
         .items_center()
@@ -614,21 +622,23 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(icon_btn(
-                    "pb-shuffle",
-                    Icon::Shuffle,
-                    app.settings.shuffle,
-                    pal,
-                    30.0,
-                    16.0,
-                    move |_, cx| {
-                        shuf_e.update(cx, |a, cx| {
-                            a.settings.shuffle = !a.settings.shuffle;
-                            a.save_settings();
-                            cx.notify();
-                        });
-                    },
-                ))
+                .when(show_shuffle_repeat, |d| {
+                    d.child(icon_btn(
+                        "pb-shuffle",
+                        Icon::Shuffle,
+                        app.settings.shuffle,
+                        pal,
+                        30.0,
+                        16.0,
+                        move |_, cx| {
+                            shuf_e.update(cx, |a, cx| {
+                                a.settings.shuffle = !a.settings.shuffle;
+                                a.save_settings();
+                                cx.notify();
+                            });
+                        },
+                    ))
+                })
                 .child(icon_btn(
                     "pb-prev",
                     Icon::SkipBackFilled,
@@ -643,10 +653,10 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                 .child(
                     div()
                         .id("pb-play")
-                        .w(px(if compact { 34.0 } else { 38.0 }))
-                        .h(px(if compact { 34.0 } else { 38.0 }))
+                        .w(px(36.0))
+                        .h(px(36.0))
                         .flex_shrink_0()
-                        .rounded(px(19.0))
+                        .rounded(px(18.0))
                         .bg(pal.primary)
                         .flex()
                         .items_center()
@@ -677,24 +687,26 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                         next_e.update(cx, |a, cx| a.play_next(cx));
                     },
                 ))
-                .child(icon_btn(
-                    "pb-repeat",
-                    match app.settings.repeat {
-                        RepeatMode::One => Icon::Repeat1,
-                        _ => Icon::Repeat,
-                    },
-                    app.settings.repeat != RepeatMode::Off,
-                    pal,
-                    30.0,
-                    16.0,
-                    move |_, cx| {
-                        rep_e.update(cx, |a, cx| {
-                            a.settings.repeat = a.settings.repeat.next();
-                            a.save_settings();
-                            cx.notify();
-                        });
-                    },
-                )),
+                .when(show_shuffle_repeat, |d| {
+                    d.child(icon_btn(
+                        "pb-repeat",
+                        match app.settings.repeat {
+                            RepeatMode::One => Icon::Repeat1,
+                            _ => Icon::Repeat,
+                        },
+                        app.settings.repeat != RepeatMode::Off,
+                        pal,
+                        30.0,
+                        16.0,
+                        move |_, cx| {
+                            rep_e.update(cx, |a, cx| {
+                                a.settings.repeat = a.settings.repeat.next();
+                                a.save_settings();
+                                cx.notify();
+                            });
+                        },
+                    ))
+                }),
         )
         .child(
             div()
@@ -742,24 +754,26 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
         .items_center()
         .justify_end()
         .gap(px(4.0))
-        .child(icon_btn(
-            "pb-lyrics",
-            Icon::Lyrics,
-            app.side_panel == SidePanel::Lyrics,
-            pal,
-            30.0,
-            16.0,
-            move |_, cx| {
-                lyr_e.update(cx, |a, cx| {
-                    a.side_panel = if a.side_panel == SidePanel::Lyrics {
-                        SidePanel::None
-                    } else {
-                        SidePanel::Lyrics
-                    };
-                    cx.notify();
-                });
-            },
-        ))
+        .when(show_extra_right, |d| {
+            d.child(icon_btn(
+                "pb-lyrics",
+                Icon::Lyrics,
+                app.side_panel == SidePanel::Lyrics,
+                pal,
+                30.0,
+                16.0,
+                move |_, cx| {
+                    lyr_e.update(cx, |a, cx| {
+                        a.side_panel = if a.side_panel == SidePanel::Lyrics {
+                            SidePanel::None
+                        } else {
+                            SidePanel::Lyrics
+                        };
+                        cx.notify();
+                    });
+                },
+            ))
+        })
         .child(icon_btn(
             "pb-queue",
             Icon::Queue,
@@ -778,20 +792,22 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                 });
             },
         ))
-        .child(icon_btn(
-            "pb-fs",
-            Icon::Maximize,
-            app.fullscreen,
-            pal,
-            30.0,
-            15.0,
-            move |_, cx| {
-                fs_e.update(cx, |a, cx| {
-                    a.fullscreen = !a.fullscreen;
-                    cx.notify();
-                });
-            },
-        ))
+        .when(show_extra_right, |d| {
+            d.child(icon_btn(
+                "pb-fs",
+                Icon::Maximize,
+                app.fullscreen,
+                pal,
+                30.0,
+                15.0,
+                move |_, cx| {
+                    fs_e.update(cx, |a, cx| {
+                        a.fullscreen = !a.fullscreen;
+                        cx.notify();
+                    });
+                },
+            ))
+        })
         .child(icon_btn(
             "pb-mute",
             if app.muted || app.settings.volume <= 0.001 {
@@ -808,66 +824,35 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
             },
         ))
         .when(show_vol_slider, |d| {
-            d.child(
-                div()
-                    .w(px(if compact { 64.0 } else { 86.0 }))
-                    .flex_shrink_0()
-                    .child(seek_bar(
-                        "pb-vol",
-                        app.settings.volume,
-                        None,
-                        false,
-                        pal,
-                        18.0,
-                        move |rel, _, cx| {
-                            vol_e.update(cx, |a, cx| a.set_volume(rel, cx));
-                        },
-                    )),
-            )
+            d.child(div().w(px(80.0)).flex_shrink_0().child(seek_bar(
+                "pb-vol",
+                app.settings.volume,
+                None,
+                false,
+                pal,
+                18.0,
+                move |rel, _, cx| {
+                    vol_e.update(cx, |a, cx| a.set_volume(rel, cx));
+                },
+            )))
         });
 
-    if compact {
-        div()
-            .w_full()
-            .flex_shrink_0()
-            .px(px(14.0))
-            .py(px(10.0))
-            .border_t_1()
-            .border_color(pal.border)
-            .bg(pal.bg_elevated)
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.0))
-                    .child(left_section)
-                    .child(right_section),
-            )
-            .child(div().w_full().min_w_0().child(center_section))
-            .into_any_element()
-    } else {
-        div()
-            .w_full()
-            .h(px(PLAYER_H))
-            .flex_shrink_0()
-            .px(px(18.0))
-            .border_t_1()
-            .border_color(pal.border)
-            .bg(pal.bg_elevated)
-            .flex()
-            .items_center()
-            .gap(px(16.0))
-            .child(left_section)
-            .child(center_section)
-            .child(right_section)
-            .into_any_element()
-    }
+    div()
+        .w_full()
+        .h(px(PLAYER_H))
+        .flex_shrink_0()
+        .overflow_hidden()
+        .px(px(16.0))
+        .border_t_1()
+        .border_color(pal.border)
+        .bg(pal.bg_elevated)
+        .flex()
+        .items_center()
+        .gap(px(14.0))
+        .child(left_section)
+        .child(center_section)
+        .child(right_section)
+        .into_any_element()
 }
 
 fn render_side_panel(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> AnyElement {

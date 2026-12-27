@@ -202,12 +202,6 @@ impl AppFont {
             Self::Monospace => "Monospace",
         }
     }
-    pub fn family(self) -> &'static str {
-        match self {
-            Self::Inter => "Inter",
-            Self::Monospace => "monospace",
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
