@@ -1,0 +1,33 @@
+[package]
+name = "musync"
+version = "1.0.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[dependencies]
+anyhow = "1"
+biquad = "0.6"
+cpal = "0.18"
+crossbeam-channel = "0.5"
+dirs = "6"
+gpui = "0.3"
+gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+ksni = { version = "0.4", default-features = false, features = ["blocking", "zruntime"] }
+lofty = "0.26"
+notify = "9"
+nucleo-matcher = "0.3"
+parking_lot = "0.12"
+rfd = "0.18"
+rusqlite = { version = "0.44", features = ["bundled"] }
+rustfft = "6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+souvlaki = "0.9"
+symphonia = { version = "0.6", features = ["all"] }
+uuid = { version = "1", features = ["v4"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

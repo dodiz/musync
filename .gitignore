@@ -30,3 +30,8 @@ bun.lockb,
 bun.lock
 .wrangler
 .opencode
+# Rust
+target/
+*.db
+*.db-wal
+*.db-shm

@@ -1,0 +1,39 @@
+mod audio;
+mod cover_cache;
+mod db;
+mod library;
+mod lyrics;
+mod models;
+mod mpris;
+mod playlist;
+mod theme;
+mod tray;
+mod ui;
+
+use gpui::AppContext;
+use ui::MusyncApp;
+
+fn main() {
+    let app = gpui_platform::application();
+    app.run(|cx| {
+        let options = gpui::WindowOptions {
+            window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::centered(
+                None,
+                gpui::size(gpui::px(1280.0), gpui::px(820.0)),
+                cx,
+            ))),
+            titlebar: Some(gpui::TitlebarOptions {
+                title: Some("Musync".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        cx.open_window(options, |window, cx| {
+            let entity = cx.new(MusyncApp::new);
+            let focus = entity.read(cx).focus_handle.clone();
+            window.focus(&focus, cx);
+            entity
+        })
+        .detach();
+    });
+}
