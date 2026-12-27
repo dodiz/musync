@@ -14,30 +14,89 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          bun-version: latest
+          components: rustfmt, clippy
 
-      - name: Install packaging tools
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Install build and packaging dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libarchive-tools xz-utils
+          sudo apt-get install -y \
+            libasound2-dev \
+            libxcb1-dev \
+            libxcb-xkb-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libdbus-1-dev \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libssl-dev \
+            libvulkan-dev \
+            pkg-config \
+            cmake \
+            clang \
+            libarchive-tools \
+            zstd
 
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-
-      - name: Check, lint, format
+      - name: Format, clippy check
         run: |
-          bun check
-          bun fmt:check
-          bun lint
+          cargo fmt --manifest-path rust/Cargo.toml --check
+          cargo clippy --manifest-path rust/Cargo.toml --all-targets -- -D warnings
 
-      - name: Build pacman package
-        run: bun run electron:pacman
+      - name: Build release binary
+        run: cargo build --manifest-path rust/Cargo.toml --release
+
+      - name: Package for Arch Linux (pacman)
+        run: |
+          set -euo pipefail
+          PKGVER=$(grep -m1 '^version' rust/Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
+          PKGREL=1
+          PKGNAME=musync
+          ARCH=x86_64
+          STAGE=$(mktemp -d)
+          OUT="release/${PKGNAME}-${PKGVER}-${PKGREL}-${ARCH}.pkg.tar.zst"
+          mkdir -p release
+
+          install -Dm755 rust/target/release/musync "$STAGE/usr/bin/musync"
+          install -Dm644 rust/musync.desktop "$STAGE/usr/share/applications/musync.desktop"
+          install -Dm644 rust/assets/icon.png "$STAGE/usr/share/icons/hicolor/512x512/apps/musync.png"
+          install -Dm644 rust/assets/app-icon.svg "$STAGE/usr/share/icons/hicolor/scalable/apps/musync.svg"
+
+          SIZE=$(du -sb "$STAGE/usr" | cut -f1)
+          BUILDDATE=$(date -u +%s)
+
+          cat > "$STAGE/.PKGINFO" <<EOF
+          pkgname = ${PKGNAME}
+          pkgbase = ${PKGNAME}
+          pkgver = ${PKGVER}-${PKGREL}
+          pkgdesc = Offline local folder desktop music player (Rust + GPUI)
+          builddate = ${BUILDDATE}
+          packager = GitHub Actions <actions@github.com>
+          size = ${SIZE}
+          arch = ${ARCH}
+          license = Apache-2.0
+          depend = alsa-lib
+          depend = dbus
+          depend = fontconfig
+          depend = libxcb
+          depend = libxkbcommon
+          depend = libxkbcommon-x11
+          depend = vulkan-icd-loader
+          depend = wayland
+          EOF
+
+          bsdtar -cf - -C "$STAGE" .PKGINFO usr | zstd -19 -o "$OUT"
+          rm -rf "$STAGE"
+          ls -lh "$OUT"
 
       - name: Upload pacman artifact
         uses: actions/upload-artifact@v4
         with:
           name: musync-pacman
-          path: release/*.pacman
+          path: release/*.pkg.tar.zst
           if-no-files-found: error

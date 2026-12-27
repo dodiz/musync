@@ -35,3 +35,5 @@ target/
 *.db
 *.db-wal
 *.db-shm
+pkg/
+*.pkg.tar.*

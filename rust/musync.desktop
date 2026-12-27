@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Musync
+Comment=Offline local folder desktop music player
+Exec=musync
+Icon=musync
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;Player;
+StartupWMClass=musync
