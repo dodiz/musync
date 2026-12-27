@@ -26,6 +26,13 @@ export interface PinnedItem {
   pinnedAt?: number;
 }
 
+export interface CachedCoverRecord {
+  id: string;
+  folderId: string;
+  type: string;
+  bytes: Uint8Array;
+}
+
 export class MusicDatabase {
   dbName: string;
   version: number;
@@ -33,7 +40,7 @@ export class MusicDatabase {
 
   constructor() {
     this.dbName = 'LocalMusicPlayerDB';
-    this.version = 1;
+    this.version = 2;
     this.db = null;
   }
 
@@ -104,6 +111,14 @@ export class MusicDatabase {
           const s = db.createObjectStore('pinned_items', { keyPath: 'id' });
           s.createIndex('pinnedAt', 'pinnedAt', { unique: false });
         }
+        if (!db.objectStoreNames.contains('cached_tracks')) {
+          const s = db.createObjectStore('cached_tracks', { keyPath: 'id' });
+          s.createIndex('folderId', 'folderId', { unique: false });
+        }
+        if (!db.objectStoreNames.contains('cached_covers')) {
+          const s = db.createObjectStore('cached_covers', { keyPath: 'id' });
+          s.createIndex('folderId', 'folderId', { unique: false });
+        }
       };
     });
   }
@@ -163,7 +178,102 @@ export class MusicDatabase {
   }
 
   async deleteLocalFolder(id: string): Promise<undefined> {
+    await this.clearFolderCache(id);
     return this._tx('local_folders', 'readwrite', (s) => s.delete(id));
+  }
+
+  async getCachedTracksForFolder(folderId: string): Promise<any[]> {
+    const db = await this.open();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(['cached_tracks'], 'readonly');
+      const index = tx.objectStore('cached_tracks').index('folderId');
+      const req = index.getAll(folderId);
+      req.onsuccess = () => resolve(req.result || []);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async replaceCachedTracksForFolder(folderId: string, tracks: any[]): Promise<void> {
+    const db = await this.open();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(['cached_tracks'], 'readwrite');
+      const store = tx.objectStore('cached_tracks');
+      const index = store.index('folderId');
+      const keysReq = index.getAllKeys(folderId);
+      keysReq.onsuccess = () => {
+        for (const key of keysReq.result || []) {
+          store.delete(key);
+        }
+        for (const track of tracks) {
+          if (track) store.put(track);
+        }
+      };
+      keysReq.onerror = () => reject(keysReq.error);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+  }
+
+  async getCachedCoversForFolder(folderId: string): Promise<CachedCoverRecord[]> {
+    const db = await this.open();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(['cached_covers'], 'readonly');
+      const index = tx.objectStore('cached_covers').index('folderId');
+      const req = index.getAll(folderId);
+      req.onsuccess = () => resolve(req.result || []);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async putCachedCovers(covers: CachedCoverRecord[]): Promise<void> {
+    if (covers.length === 0) return;
+    const db = await this.open();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(['cached_covers'], 'readwrite');
+      const store = tx.objectStore('cached_covers');
+      for (const cover of covers) {
+        store.put(cover);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+  }
+
+  async deleteCachedCovers(ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    const db = await this.open();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(['cached_covers'], 'readwrite');
+      const store = tx.objectStore('cached_covers');
+      for (const id of ids) {
+        store.delete(id);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+  }
+
+  async clearFolderCache(folderId: string): Promise<void> {
+    const db = await this.open();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(['cached_tracks', 'cached_covers'], 'readwrite');
+      for (const storeName of ['cached_tracks', 'cached_covers']) {
+        const store = tx.objectStore(storeName);
+        const index = store.index('folderId');
+        const keysReq = index.getAllKeys(folderId);
+        keysReq.onsuccess = () => {
+          for (const key of keysReq.result || []) {
+            store.delete(key);
+          }
+        };
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
   }
 
   async getSetting<T = any>(key: string): Promise<T | undefined> {

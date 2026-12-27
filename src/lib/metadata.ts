@@ -42,6 +42,7 @@ export interface Track {
   lastModified: number;
   size: number;
   _ownsCoverUrl: boolean;
+  _coverData?: { bytes: Uint8Array; type: string };
   _playlistFolderId?: string;
 }
 
@@ -171,9 +172,11 @@ export async function readTrackMetadata(fileEntry: FileEntry, opts: ReadTrackOpt
 
       if (data.cover?.data?.length) {
         const coverBytes = new Uint8Array(data.cover.data);
-        const blob = new Blob([coverBytes], { type: data.cover.type || 'image/jpeg' });
+        const type = data.cover.type || 'image/jpeg';
+        const blob = new Blob([coverBytes], { type });
         metadata.album.cover = URL.createObjectURL(blob);
         metadata._ownsCoverUrl = true;
+        metadata._coverData = { bytes: coverBytes, type };
       }
     }
   } catch (err) {

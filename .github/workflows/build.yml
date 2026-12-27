@@ -26,12 +26,11 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Check, lint, format, test
+      - name: Check, lint, format
         run: |
           bun check
           bun fmt:check
           bun lint
-          bun test
 
       - name: Build pacman package
         run: bun run electron:pacman

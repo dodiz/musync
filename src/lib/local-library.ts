@@ -327,6 +327,19 @@ export class LocalLibrary {
     });
   }
 
+  _serializeTrackForCache(track: any): any {
+    const cover = track._ownsCoverUrl ? COVER_PLACEHOLDER : track.album?.cover || COVER_PLACEHOLDER;
+    const { _coverData: _ignored, ...rest } = track;
+    return {
+      ...rest,
+      album: {
+        ...track.album,
+        cover,
+      },
+      _ownsCoverUrl: false,
+    };
+  }
+
   async init() {
     const saved = await db.getLocalFolders();
     this.folders = saved
@@ -338,6 +351,41 @@ export class LocalLibrary {
         error: null,
       }));
 
+    // Hydrate cached tracks & embedded covers before scanning so startup is instant.
+    let hadCachedTracks = false;
+    for (const folder of this.folders) {
+      await window.electronAPI.registerFolder(folder.path);
+      try {
+        const [cachedTracks, cachedCovers] = await Promise.all([
+          db.getCachedTracksForFolder(folder.id),
+          db.getCachedCoversForFolder(folder.id),
+        ]);
+        if (cachedTracks.length > 0) {
+          const coverById = new Map(cachedCovers.map((c) => [c.id, c]));
+          const hydrated = cachedTracks.map((t) => {
+            const cover = coverById.get(t.id);
+            if (cover?.bytes?.byteLength) {
+              const blob = new Blob([new Uint8Array(cover.bytes)], { type: cover.type || 'image/jpeg' });
+              return {
+                ...t,
+                album: { ...t.album, cover: URL.createObjectURL(blob) },
+                _ownsCoverUrl: true,
+              };
+            }
+            return { ...t, _ownsCoverUrl: false };
+          });
+          this.tracksByFolder.set(folder.id, hydrated);
+          folder.trackCount = hydrated.length;
+          hadCachedTracks = true;
+        }
+      } catch (err) {
+        console.warn('[local-library] failed to hydrate cache for', folder.path, err);
+      }
+    }
+
+    if (hadCachedTracks) {
+      this._rebuildIndexes();
+    }
     this._emit('init');
 
     if (!this._unsubscribeWatcher && window.electronAPI?.onFolderChanged) {
@@ -350,7 +398,6 @@ export class LocalLibrary {
     }
 
     for (const folder of this.folders) {
-      await window.electronAPI.registerFolder(folder.path);
       await this.scanFolder(folder.id, { incremental: true });
     }
   }
@@ -417,7 +464,10 @@ export class LocalLibrary {
       const newTracks: any[] = [];
       const keptPaths = new Set();
       let changed = false;
+      let tracksCacheDirty = false;
       let readCount = 0;
+      const newCovers: Array<{ id: string; folderId: string; type: string; bytes: Uint8Array }> = [];
+      const removedCoverIds: string[] = [];
 
       const BATCH_UI_UPDATE = 16;
       for (let i = 0; i < audioEntries.length; i++) {
@@ -431,12 +481,14 @@ export class LocalLibrary {
             existing.lrcPath = siblingLrcPath;
             lyricsManager.clearCache(existing.id);
             changed = true;
+            tracksCacheDirty = true;
           }
           if (!existing._ownsCoverUrl) {
             const nextCover = siblingCoverPath ? window.electronAPI.getMediaUrl(siblingCoverPath) : COVER_PLACEHOLDER;
             if (existing.album.cover !== nextCover) {
               existing.album.cover = nextCover;
               changed = true;
+              tracksCacheDirty = true;
             }
           }
           newTracks.push(existing);
@@ -457,8 +509,20 @@ export class LocalLibrary {
           siblingCoverPath,
           siblingLrcPath,
         });
+        if (meta._coverData) {
+          newCovers.push({
+            id: meta.id,
+            folderId: folder.id,
+            type: meta._coverData.type,
+            bytes: meta._coverData.bytes,
+          });
+          delete meta._coverData;
+        } else if (existing?._ownsCoverUrl) {
+          removedCoverIds.push(existing.id);
+        }
         newTracks.push(meta);
         changed = true;
+        tracksCacheDirty = true;
         readCount++;
 
         if (readCount % BATCH_UI_UPDATE === 0) {
@@ -472,8 +536,12 @@ export class LocalLibrary {
       const removed = prevTracks.filter((t) => !keptPaths.has(t.relativePath));
       if (removed.length > 0) {
         this._revokeTracks(removed);
-        for (const r of removed) lyricsManager.clearCache(r.id);
+        for (const r of removed) {
+          lyricsManager.clearCache(r.id);
+          if (r._ownsCoverUrl) removedCoverIds.push(r.id);
+        }
         changed = true;
+        tracksCacheDirty = true;
       }
 
       // Parse .m3u / .m3u8 playlist files inside this folder
@@ -542,6 +610,17 @@ export class LocalLibrary {
           addedAt: folder.addedAt,
           trackCount: folder.trackCount,
         });
+      }
+
+      if (tracksCacheDirty || !incremental) {
+        await Promise.all([
+          db.replaceCachedTracksForFolder(
+            folder.id,
+            newTracks.map((t) => this._serializeTrackForCache(t))
+          ),
+          db.putCachedCovers(newCovers),
+          db.deleteCachedCovers(removedCoverIds),
+        ]);
       }
 
       this._emit(changed ? 'scan-complete' : 'scan-idle');
