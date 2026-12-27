@@ -1,27 +1,6 @@
 use biquad::{Biquad, Coefficients, DirectForm1, ToHertz, Type};
-use rustfft::{FftPlanner, num_complex::Complex};
 
 use crate::models::AppSettings;
-
-pub const FFT_SIZE: usize = 512;
-pub const SPECTRUM_BINS: usize = FFT_SIZE / 2;
-
-#[derive(Clone, Debug)]
-pub struct FftSnapshot {
-    pub bins: [f32; SPECTRUM_BINS],
-    pub kick: f32,
-    pub intensity: f32,
-}
-
-impl Default for FftSnapshot {
-    fn default() -> Self {
-        Self {
-            bins: [0.0; SPECTRUM_BINS],
-            kick: 0.0,
-            intensity: 0.0,
-        }
-    }
-}
 
 pub struct DspState {
     sample_rate: f32,
@@ -36,26 +15,10 @@ pub struct DspState {
     cf_delay_l: Vec<f32>,
     cf_delay_r: Vec<f32>,
     cf_pos: usize,
-    // FFT analyzer
-    ring: Vec<f32>,
-    ring_pos: usize,
-    fft_buf: Vec<Complex<f32>>,
-    fft: std::sync::Arc<dyn rustfft::Fft<f32>>,
-    window: Vec<f32>,
-    kick: f32,
-    last_intensity: f32,
-    smoothed: [f32; SPECTRUM_BINS],
 }
 
 impl DspState {
     pub fn new(sample_rate: u32, settings: &AppSettings) -> Self {
-        let mut planner = FftPlanner::new();
-        let fft = planner.plan_fft_forward(FFT_SIZE);
-        let window: Vec<f32> = (0..FFT_SIZE)
-            .map(|i| {
-                0.5 * (1.0 - (2.0 * std::f32::consts::PI * i as f32 / (FFT_SIZE - 1) as f32).cos())
-            })
-            .collect();
         let mut s = Self {
             sample_rate: sample_rate.max(8000) as f32,
             eq_enabled: false,
@@ -69,14 +32,6 @@ impl DspState {
             cf_delay_l: Vec::new(),
             cf_delay_r: Vec::new(),
             cf_pos: 0,
-            ring: vec![0.0; FFT_SIZE],
-            ring_pos: 0,
-            fft_buf: vec![Complex { re: 0.0, im: 0.0 }; FFT_SIZE],
-            fft,
-            window,
-            kick: 0.0,
-            last_intensity: 0.0,
-            smoothed: [0.0; SPECTRUM_BINS],
         };
         s.apply_settings(settings);
         s
@@ -176,46 +131,7 @@ impl DspState {
         l = (l * gain).clamp(-1.0, 1.0);
         r = (r * gain).clamp(-1.0, 1.0);
 
-        self.ring[self.ring_pos] = 0.5 * (l + r);
-        self.ring_pos = (self.ring_pos + 1) % FFT_SIZE;
-
         (l, r)
-    }
-
-    pub fn compute_fft(&mut self) -> FftSnapshot {
-        for i in 0..FFT_SIZE {
-            let s = self.ring[(self.ring_pos + i) % FFT_SIZE] * self.window[i];
-            self.fft_buf[i] = Complex { re: s, im: 0.0 };
-        }
-        self.fft.process(&mut self.fft_buf);
-
-        let mut bass_max = 0.0f32;
-        let bass_end = ((220.0 * FFT_SIZE as f32) / self.sample_rate).max(2.0) as usize;
-        let scale = 2.0 / FFT_SIZE as f32;
-
-        for i in 0..SPECTRUM_BINS {
-            let mag = (self.fft_buf[i].norm() * scale * 2.4).clamp(0.0, 1.0);
-            let prev = self.smoothed[i];
-            let coeff = if mag > prev { 0.42 } else { 0.16 };
-            self.smoothed[i] = prev + (mag - prev) * coeff;
-            if i >= 1 && i <= bass_end && mag > bass_max {
-                bass_max = mag;
-            }
-        }
-
-        let intensity = (bass_max * bass_max * 2.2).clamp(0.0, 2.0);
-        if intensity > self.last_intensity + 0.06 && intensity > 0.22 {
-            self.kick = 1.0;
-        } else {
-            self.kick *= 0.88;
-        }
-        self.last_intensity = intensity;
-
-        FftSnapshot {
-            bins: self.smoothed,
-            kick: self.kick,
-            intensity,
-        }
     }
 }
 

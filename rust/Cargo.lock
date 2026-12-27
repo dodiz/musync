@@ -3312,7 +3312,6 @@ dependencies = [
  "parking_lot",
  "rfd",
  "rusqlite",
- "rustfft",
  "serde",
  "serde_json",
  "souvlaki",

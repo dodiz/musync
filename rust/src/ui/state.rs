@@ -9,7 +9,7 @@ use gpui::{
 };
 use parking_lot::Mutex;
 
-use crate::audio::dsp::{FftSnapshot, parse_autoeq_file};
+use crate::audio::dsp::parse_autoeq_file;
 use crate::audio::waveform::extract_waveform;
 use crate::audio::{AudioEngine, AudioEvent};
 use crate::cover_cache::CoverCache;
@@ -20,7 +20,7 @@ use crate::library::{
 use crate::lyrics::ParsedLyrics;
 use crate::models::{
     AppFont, AppSettings, AppTheme, EQ_FREQS, PinnedItem, Playlist, RepeatMode, ReplayGainMode,
-    Track, VisualizerKind,
+    Track,
 };
 use crate::mpris::{MprisCommand, MprisHandle};
 use crate::playlist::{sanitize_playlist_filename, serialize_m3u8};
@@ -191,9 +191,6 @@ pub struct MusyncApp {
     pub history_logged_for: Option<String>,
     pub history_play_accum: f64,
     pub last_tick: Instant,
-    pub fft: FftSnapshot,
-    pub viz_phase: f32,
-    pub ridge_history: Vec<Vec<f32>>,
 
     // Selection & keyboard nav
     pub focus_handle: FocusHandle,
@@ -253,7 +250,7 @@ impl MusyncApp {
 
         let focus_handle = cx.focus_handle();
 
-        // Spawn 30fps UI ticker for smooth playback clock, visualizers & event polling
+        // Spawn 30fps UI ticker for playback clock & event polling
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -314,9 +311,6 @@ impl MusyncApp {
             history_logged_for: None,
             history_play_accum: 0.0,
             last_tick: Instant::now(),
-            fft: FftSnapshot::default(),
-            viz_phase: 0.0,
-            ridge_history: vec![vec![0.0; 64]; 28],
             focus_handle,
             active_index: 0,
             selection_anchor: None,
@@ -1289,25 +1283,6 @@ impl MusyncApp {
             }
         }
 
-        // Update visualizer FFT & ridge history when fullscreen
-        if self.fullscreen && self.settings.visualizer != VisualizerKind::None {
-            self.fft = self.audio.fft_snapshot();
-            self.viz_phase += dt as f32 * (if self.playing { 1.4 } else { 0.25 });
-            if self.settings.visualizer == VisualizerKind::UnknownPleasures {
-                let mut row = vec![0.0f32; 64];
-                for (i, slot) in row.iter_mut().enumerate() {
-                    let bin = (i * 2).min(self.fft.bins.len() - 1);
-                    let u = (i as f32 / 63.0) * 2.0 - 1.0;
-                    let envelope = (-u * u * 3.8).exp();
-                    let wave = self.fft.bins[bin] * envelope * (1.0 + self.fft.kick * 0.45);
-                    *slot = wave.clamp(0.0, 1.0);
-                }
-                self.ridge_history.pop();
-                self.ridge_history.insert(0, row);
-            }
-            dirty = true;
-        }
-
         // Periodic MPRIS heartbeat
         if self.playing != self.last_mpris_playing
             || now.duration_since(self.last_mpris_sync) > Duration::from_secs(2)
@@ -1459,28 +1434,11 @@ impl MusyncApp {
             return;
         }
 
-        // 4. Fullscreen visualizer cycling (Up/Down and j/k)
-        if self.fullscreen {
-            match key {
-                "up" | "k" => {
-                    self.settings.visualizer = self.settings.visualizer.cycle(-1);
-                    self.save_settings();
-                    cx.notify();
-                    return;
-                }
-                "down" | "j" => {
-                    self.settings.visualizer = self.settings.visualizer.cycle(1);
-                    self.save_settings();
-                    cx.notify();
-                    return;
-                }
-                "f" => {
-                    self.fullscreen = false;
-                    cx.notify();
-                    return;
-                }
-                _ => {}
-            }
+        // 4. Fullscreen close shortcut
+        if self.fullscreen && key == "f" {
+            self.fullscreen = false;
+            cx.notify();
+            return;
         }
 
         // 5. Pending Neovim `g` chord (gg, gf, gl, gp, gr, gs)

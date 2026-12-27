@@ -18,7 +18,7 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::Time;
 
-use crate::audio::dsp::{DspState, FftSnapshot};
+use crate::audio::dsp::DspState;
 use crate::models::{AppSettings, Track};
 
 pub enum AudioCmd {
@@ -48,7 +48,6 @@ struct SharedAudio {
     current_gain: f32,
     target_gain: f32,
     dsp: DspState,
-    fft: FftSnapshot,
     frames_played: u64,
     sample_rate: u32,
     seek_base_frames: u64,
@@ -86,7 +85,6 @@ impl AudioEngine {
             current_gain: 0.0,
             target_gain: effective_volume(settings.volume, settings.exponential_volume),
             dsp: DspState::new(dev_sr, settings),
-            fft: FftSnapshot::default(),
             frames_played: 0,
             sample_rate: dev_sr,
             seek_base_frames: 0,
@@ -286,20 +284,6 @@ impl AudioEngine {
                     }
                 }
 
-                // Update FFT snapshot for visualizers
-                {
-                    let mut st = shared_dec.lock();
-                    if st.playing {
-                        st.fft = st.dsp.compute_fft();
-                    } else {
-                        st.fft.kick *= 0.9;
-                        st.fft.intensity *= 0.9;
-                        for b in &mut st.fft.bins {
-                            *b *= 0.9;
-                        }
-                    }
-                }
-
                 // Refill ring buffer up to ~1.5 s of stereo audio
                 let (need_more, out_sr) = {
                     let st = shared_dec.lock();
@@ -412,10 +396,6 @@ impl AudioEngine {
     #[allow(dead_code)]
     pub fn duration_sec(&self) -> f64 {
         self.duration_ms.load(Ordering::Relaxed) as f64 / 1000.0
-    }
-
-    pub fn fft_snapshot(&self) -> FftSnapshot {
-        self.shared.lock().fft.clone()
     }
 }
 

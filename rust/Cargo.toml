@@ -20,7 +20,6 @@ nucleo-matcher = "0.3"
 parking_lot = "0.12"
 rfd = "0.18"
 rusqlite = { version = "0.44", features = ["bundled"] }
-rustfft = "6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 souvlaki = "0.9"

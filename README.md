@@ -1,20 +1,21 @@
 # Musync
 
-An offline-first Electron desktop music player built around your local folders.
+A fast, offline-first desktop music player written in **Rust** with **GPUI**, built for **Linux / Wayland first (Hyprland)**.
 
-- No accounts, no cloud sync, no telemetry, no ads, no downloads
-- External network requests are blocked at both the CSP and Electron session layers
-- Bundled Inter font and assets — works fully offline
+- Native GPU-accelerated UI (`gpui` + `wgpu` / Vulkan) with automatic Wayland fractional scaling
+- 100% local & offline — no accounts, no cloud sync, no telemetry, no ads, no network requests
+- Bundled Lucide SVG icons, SQLite cache, and pure-Rust audio decoding in a single native binary
+- Neat design, inspired by Monochrome
 
 ## Features
 
-- **Local folders with live sync** — Add multiple music folders via native OS dialogs. Recursive file watching + incremental diff scanning keep tracks, covers, `.lrc` lyrics, and `.m3u8` playlists in sync without re-reading unchanged files.
-- **Portable playlists** — Create, edit, and delete `.m3u8` playlists directly inside your music folders (compatible with VLC, mpv, foobar2000, etc.) or keep app-only playlists in IndexedDB.
-- **Rich audio & metadata** — Reads FLAC, MP3, M4A, WAV, OGG, AAC, Opus, and WebM via TagLib WASM (tags, embedded/sibling cover art, ReplayGain, embedded/sibling `.lrc` lyrics).
-- **Audio DSP & visuals** — Parametric EQ, local AutoEq `.txt`/`.csv` import, binaural crossfeed, mono audio, exponential volume curve, playback speed, sleep timer, waveform seek bar, and fullscreen visualizers (`LCD`, `Particles`, `Kawarp`, `Unknown Pleasures`, `Butterchurn`).
-- **Desktop integration** — Native Wayland support on Linux/Hyprland, system tray controls with close-to-tray, MediaSession controls, and keyboard shortcuts.
-- **Instant offline search** — Fuzzy search across tracks, albums, and artists with Fuse.js.
-- **Local library tools** — Likes, pinned sidebar items, recently played history, JSON backup export/import, and built-in themes (`System`, `Dark`, `Light`, `OLED`, `Midnight`, `Rose`, `Ocean`, `Forest`).
+- **Local folders with live sync** — Add multiple music folders via native XDG portal dialogs (`rfd`). Recursive watching (`notify`) + incremental diff scanning keep tracks, covers, `.lrc` lyrics, and `.m3u8` playlists in sync without re-reading unchanged files.
+- **Instant startup cache** — Metadata, settings, favorites, history, playlists, and `128px` cover thumbnails are persisted in SQLite (`~/.local/share/musync/musync.db`, WAL mode) so the library renders immediately on launch.
+- **Portable playlists** — Supports `.m3u` / `.m3u8` playlists stored inside your music folders (compatible with VLC, mpv, foobar2000, etc.) as well as app-only SQLite playlists with batch add/remove.
+- **Pure-Rust audio & DSP** — Decodes FLAC, MP3, M4A/AAC, ALAC, WAV, OGG/Vorbis, MKV, and CAF via `symphonia`, outputting directly through `cpal` (PipeWire/ALSA) with instant click-free pause/resume. Includes ReplayGain (`Off` / `Track` / `Album` + preamp + peak limiting), 10-band parametric EQ (`biquad`), AutoEq `.txt`/`.csv` import, Bauer bs2b crossfeed, mono audio, exponential volume, playback speed (`0.25x–3.0x`), sleep timer, and lazy waveform seek bar.
+- **Desktop integration** — Native Wayland StatusNotifierItem system tray (`ksni`) and MPRIS2 media controls (`souvlaki` / `playerctl`).
+- **Instant offline search** — Fuzzy search across tracks, albums, and artists with `nucleo-matcher`.
+- **Responsive UI & theming** — Adapts cleanly to narrow/tiled Hyprland windows. Includes `Dark`, `Light`, `OLED`, `Ocean`, `Rose`, and `Forest` themes, dynamic accent extraction from cover art, and `Inter` / `Monospace` fonts.
 
 ## Shortcuts
 
@@ -28,38 +29,50 @@ An offline-first Electron desktop music player built around your local folders.
 | `S` / `R`                            | Toggle Shuffle / Cycle Repeat                           |
 | `L` / `Q`                            | Toggle Lyrics / Queue panel                             |
 | `F`                                  | Toggle fullscreen player                                |
-| `↑` / `↓` or `k` / `j`               | Cycle visualizers (fullscreen) / Move list              |
-| `h` / `l` or `←` / `→`               | Move across album/artist/playlist grids                 |
+| `↑` / `↓` or `k` / `j`               | Move list                                               |
 | `gg` / `G`                           | Jump to top / bottom item                               |
-| `Ctrl+D` / `Ctrl+U`                  | Scroll half-page down / up                              |
-| `Enter`                              | Play track or open focused item                         |
+| `Ctrl+D` / `Ctrl+U`                  | Jump half-page down / up                                |
+| `Enter`                              | Play focused track                                      |
 | `o` (or `Shift+F10`)                 | Open track context menu                                 |
 | `a`                                  | Add focused/selected track(s) to playlist               |
-| `x` / `Shift+J` `Shift+K` / `Ctrl+A` | Toggle / range / select all tracks (Esc clears)         |
+| `x` / `Shift+J` `Shift+K` / `Ctrl+A` | Toggle / range / select all tracks (`Esc` clears)       |
 | `d` / `Delete`                       | Remove focused queue item                               |
-| `/` or `Shift+/` or `Ctrl/Cmd+K`     | Focus search                                            |
-| `gf` `gl` `gp` `gr` `gs` / `1`-`5`   | Go to Folders / Library / Playlists / Recent / Settings |
+| `/` or `Shift+/` or `Ctrl+K`         | Focus search                                            |
+| `gf` `gl` `gp` `gr` `gs` / `1`–`5`   | Go to Folders / Library / Playlists / Recent / Settings |
 | `Alt+←` / `Alt+→`                    | Back / Forward                                          |
-| `Ctrl/Cmd+B`                         | Toggle sidebar                                          |
-| `Esc`                                | Close menu / fullscreen / panel / blur search           |
+| `Ctrl+B`                             | Toggle sidebar                                          |
+| `Esc`                                | Close menu / fullscreen / clear selection / close panel |
 
 ## Getting Started
 
-Requires [Bun](https://bun.sh/).
+The Rust app lives in `rust/` (until migration from electron happens) and requires Rust/Cargo plus standard Linux Wayland/audio development libraries (`alsa-lib`, `dbus`, `fontconfig`, `libxcb`, `libxkbcommon`, `vulkan-icd-loader`, `wayland`, `pkgconf`, `cmake`, `clang`).
 
 ```bash
-bun install
-bun pm trust electron   # download Electron runtime binary (first time)
-bun run dev             # run Vite + Electron in dev mode
+# Run in dev mode
+cargo run --manifest-path rust/Cargo.toml
+
+# Build release binary
+cargo build --manifest-path rust/Cargo.toml --release
+./rust/target/release/musync
 ```
 
-### Build & Package
+### Build & Install on Arch Linux (`pacman`)
 
 ```bash
-bun run build           # build renderer bundle to dist/
-bun run electron:start  # build and launch Electron using app://local/
-bun run electron:pack   # unpacked desktop app in release/
-bun run electron:dist   # installer (AppImage / NSIS / DMG) in release/
+cd rust && makepkg -si
+```
+
+Or install the `.pkg.tar.zst` artifact built by GitHub Actions:
+
+```bash
+sudo pacman -U musync-1.0.0-1-x86_64.pkg.tar.zst
+```
+
+### Checks
+
+```bash
+cargo fmt --manifest-path rust/Cargo.toml --check
+cargo clippy --manifest-path rust/Cargo.toml --all-targets -- -D warnings
 ```
 
 ## License

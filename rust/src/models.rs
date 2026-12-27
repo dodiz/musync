@@ -188,40 +188,6 @@ impl RepeatMode {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum VisualizerKind {
-    None,
-    #[default]
-    Lcd,
-    UnknownPleasures,
-    CoverAmbient,
-}
-
-impl VisualizerKind {
-    pub const ALL: [Self; 4] = [
-        Self::None,
-        Self::Lcd,
-        Self::UnknownPleasures,
-        Self::CoverAmbient,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::None => "No Visualizer",
-            Self::Lcd => "LCD",
-            Self::UnknownPleasures => "Unknown Pleasures",
-            Self::CoverAmbient => "Cover Ambient",
-        }
-    }
-
-    pub fn cycle(self, delta: isize) -> Self {
-        let idx = Self::ALL.iter().position(|v| *v == self).unwrap_or(0) as isize;
-        let len = Self::ALL.len() as isize;
-        let next = (idx + delta).rem_euclid(len) as usize;
-        Self::ALL[next]
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AppFont {
     #[default]
     Inter,
@@ -300,7 +266,6 @@ pub struct AppSettings {
     pub crossfeed_enabled: bool,
     pub shuffle: bool,
     pub repeat: RepeatMode,
-    pub visualizer: VisualizerKind,
     pub sidebar_collapsed: bool,
 }
 
@@ -325,7 +290,6 @@ impl Default for AppSettings {
             crossfeed_enabled: false,
             shuffle: false,
             repeat: RepeatMode::Off,
-            visualizer: VisualizerKind::Lcd,
             sidebar_collapsed: false,
         }
     }

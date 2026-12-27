@@ -9,10 +9,10 @@ use crate::theme::{
     FS_BODY, FS_EYEBROW, FS_HEADING, FS_META, PANEL_W, PLAYER_H, Palette, SIDEBAR_COLLAPSED_W,
     SIDEBAR_W, TOPBAR_H,
 };
+use crate::ui::fullscreen;
 use crate::ui::icons::{Icon, render_icon};
 use crate::ui::pages;
 use crate::ui::state::{ModalState, MusyncApp, Route, SidePanel};
-use crate::ui::visualizers;
 use crate::ui::widgets::{cover_tile, icon_btn, pill_btn, seek_bar};
 
 pub fn render_root(app: &mut MusyncApp, cx: &mut Context<MusyncApp>) -> AnyElement {
@@ -91,7 +91,7 @@ pub fn render_root(app: &mut MusyncApp, cx: &mut Context<MusyncApp>) -> AnyEleme
         root = root.child(render_modal(app, pal, modal, cx));
     }
     if app.fullscreen {
-        root = root.child(visualizers::render_fullscreen(app, pal, cx));
+        root = root.child(fullscreen::render_fullscreen(app, pal, cx));
     }
     if let Some(toast) = app.toast.clone() {
         root = root.child(
