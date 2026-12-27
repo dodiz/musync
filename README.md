@@ -18,17 +18,29 @@ An offline-first Electron desktop music player built around your local folders.
 
 ## Shortcuts
 
-| Key                   | Action                  |
-| --------------------- | ----------------------- |
-| `Space`               | Play / Pause            |
-| `←` / `→`             | Seek ±5s                |
-| `Shift+←` / `Shift+→` | Previous / Next track   |
-| `M`                   | Mute / Unmute           |
-| `L`                   | Toggle lyrics panel     |
-| `Q`                   | Toggle queue panel      |
-| `F`                   | Open fullscreen player  |
-| `Ctrl/Cmd+K`          | Focus search            |
-| `Esc`                 | Close fullscreen / menu |
+| Key                                | Action                                                  |
+| ---------------------------------- | ------------------------------------------------------- |
+| `Space`                            | Play / Pause                                            |
+| `←` / `→`                          | Seek ±5s                                                |
+| `Shift+←` / `Shift+→`              | Previous / Next track                                   |
+| `Shift+↑` / `Shift+↓` or `-`/`=`   | Volume ±5%                                              |
+| `M`                                | Mute / Unmute                                           |
+| `S` / `R`                          | Toggle Shuffle / Cycle Repeat                           |
+| `L` / `Q`                          | Toggle Lyrics / Queue panel                             |
+| `F`                                | Toggle fullscreen player                                |
+| `↑` / `↓` or `k` / `j`             | Cycle visualizers (fullscreen) / Move list              |
+| `h` / `l` or `←` / `→`             | Move across album/artist/playlist grids                 |
+| `gg` / `G`                         | Jump to top / bottom item                               |
+| `Ctrl+D` / `Ctrl+U`                | Scroll half-page down / up                              |
+| `Enter`                            | Play track or open focused item                         |
+| `o` (or `Shift+F10`)               | Open track context menu                                 |
+| `a`                                | Add focused track to playlist                           |
+| `d` / `Delete`                     | Remove focused queue item                               |
+| `/` or `Shift+/` or `Ctrl/Cmd+K`   | Focus search                                            |
+| `gf` `gl` `gp` `gr` `gs` / `1`-`5` | Go to Folders / Library / Playlists / Recent / Settings |
+| `Alt+←` / `Alt+→`                  | Back / Forward                                          |
+| `Ctrl/Cmd+B`                       | Toggle sidebar                                          |
+| `Esc`                              | Close menu / fullscreen / panel / blur search           |
 
 ## Getting Started
 
