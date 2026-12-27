@@ -115,6 +115,7 @@ export class ButterchurnPreset {
   blendProgress: number;
   blendDuration: number;
   _hasLoadedPreset: boolean;
+  _initToken: number;
   _unregisterGraphChange: (() => void) | null;
 
   constructor() {
@@ -146,6 +147,7 @@ export class ButterchurnPreset {
     this.blendProgress = 0;
     this.blendDuration = 2.7; // seconds for preset transitions
     this._hasLoadedPreset = false;
+    this._initToken = 0;
     this._unregisterGraphChange = null;
 
     // Listen for presets if not loaded yet
@@ -466,7 +468,9 @@ export class ButterchurnPreset {
    */
   async lazyInit(canvas: HTMLCanvasElement | null, audioContext: AudioContext | null, sourceNode: AudioNode | null) {
     if (!this.isInitialized && canvas && audioContext) {
+      const token = ++this._initToken;
       await loadPresetsModule();
+      if (token !== this._initToken || !canvas.isConnected) return;
       if (cachedPresets) {
         this.presets = cachedPresets;
         this.presetKeys = cachedPresetKeys;
@@ -485,6 +489,7 @@ export class ButterchurnPreset {
    * Cleanup resources
    */
   destroy() {
+    this._initToken++;
     if (this._unregisterGraphChange) {
       this._unregisterGraphChange();
       this._unregisterGraphChange = null;
