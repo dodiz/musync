@@ -105,13 +105,7 @@ export const fontSettings = {
       label: 'Inter (bundled)',
       family: "'Inter Variable', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
     },
-    {
-      id: 'system',
-      label: 'System UI',
-      family: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
-    },
     { id: 'monospace', label: 'Monospace', family: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' },
-    { id: 'serif', label: 'Serif', family: 'ui-serif, Georgia, Cambria, serif' },
   ],
 
   getFont(): string {
@@ -416,7 +410,7 @@ export const visualizerSettings = {
   },
   getSensitivity: () => readNum('visualizer-sensitivity', 1.0),
   setSensitivity: (v: number) => writeNum('visualizer-sensitivity', v),
-  getDimAmount: () => readNum('visualizer-dim-amount', 0.3),
+  getDimAmount: () => readNum('visualizer-dim-amount', 0.7),
   setDimAmount: (v: number) => writeNum('visualizer-dim-amount', v),
   isSmartIntensityEnabled: () => readBool('visualizer-smart-intensity', true),
   setSmartIntensityEnabled: (v: boolean) => writeBool('visualizer-smart-intensity', v),

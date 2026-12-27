@@ -17,8 +17,10 @@ export class Visualizer {
   _lastPrimaryColor: string;
   _resizeBound: () => void;
   _backgroundPaused: boolean;
-  presets: Record<string, any> | undefined;
+  presets: Record<string, any>;
   _currentContextType: string | undefined;
+  _currentManagesOwnContext: boolean;
+  _visibilityBound: () => void;
 
   constructor(canvas: HTMLCanvasElement, audio: HTMLAudioElement) {
     this.canvas = canvas;
@@ -28,6 +30,7 @@ export class Visualizer {
     this.analyser = null;
     this.isActive = false;
     this.animationId = null;
+    this.presets = {};
     this.activePresetKey = visualizerSettings.getPreset();
 
     // ---- AUDIO BUFFERS (REUSED) ----
@@ -51,11 +54,12 @@ export class Visualizer {
     this._lastPrimaryColor = '';
     this._resizeBound = () => this.resize();
     this._backgroundPaused = false;
+    this._currentManagesOwnContext = false;
 
     // Pause animation loop when the app is backgrounded so the analyser's
     // FFT reads don't compete with the EQ biquad filter chain for audio
     // thread time - the main cause of audio skipping with AutoEQ in background.
-    document.addEventListener('visibilitychange', () => {
+    this._visibilityBound = () => {
       if (document.visibilityState === 'hidden' && this.isActive) {
         this._backgroundPaused = true;
         if (this.animationId) {
@@ -68,20 +72,48 @@ export class Visualizer {
           this.animate();
         }
       }
-    });
+    };
+    document.addEventListener('visibilitychange', this._visibilityBound);
   }
 
   /**
-   * Must be called after class is constructed!
+   * Load a single preset module on demand so the first visualizer opens immediately.
    */
+  async ensurePreset(key: string) {
+    const normalized = key === 'unknown-pleasures' ? 'unknown_pleasures_webgl' : key;
+    if (this.presets[normalized]) {
+      return this.presets[normalized];
+    }
+
+    let instance: any = null;
+    switch (normalized) {
+      case 'lcd':
+        instance = new (await import('./visualizers/lcd.ts')).LCDPreset();
+        break;
+      case 'unknown_pleasures_webgl':
+        instance = new (await import('./visualizers/unknown-pleasures-webgl.ts')).UnknownPleasuresWebGL();
+        break;
+      case 'butterchurn':
+        instance = new (await import('./visualizers/butterchurn.ts')).ButterchurnPreset();
+        break;
+      case 'kawarp':
+        instance = new (await import('./visualizers/kawarp.ts')).KawarpPreset();
+        break;
+      default:
+        instance = this.presets['lcd'] || new (await import('./visualizers/lcd.ts')).LCDPreset();
+        this.presets['lcd'] = instance;
+        return instance;
+    }
+
+    this.presets[normalized] = instance;
+    if (normalized === 'unknown_pleasures_webgl') {
+      this.presets['unknown-pleasures'] = instance;
+    }
+    return instance;
+  }
+
   async initPresets() {
-    this.presets = {
-      lcd: new (await import('./visualizers/lcd.ts')).LCDPreset(),
-      particles: new (await import('./visualizers/particles.ts')).ParticlesPreset(),
-      'unknown-pleasures': new (await import('./visualizers/unknown-pleasures-webgl.ts')).UnknownPleasuresWebGL(),
-      butterchurn: new (await import('./visualizers/butterchurn.ts')).ButterchurnPreset(),
-      kawarp: new (await import('./visualizers/kawarp.ts')).KawarpPreset(),
-    };
+    await this.ensurePreset(this.activePresetKey);
   }
 
   updateDimming() {
@@ -123,14 +155,20 @@ export class Visualizer {
     return audioContextManager.getSourceNode();
   }
 
-  initContext() {
+  initContext(forceClone = false) {
     const preset = this.activePreset || {};
     const type = preset.contextType || '2d';
+    const managesOwn = !!preset.managesOwnContext;
     const currentType = this._currentContextType;
 
     // Clone the canvas to get a fresh context when switching context types,
-    // or when the previous preset grabbed its own context (managesOwnContext)
-    const needsClone = (this.ctx && currentType !== type) || (!this.ctx && currentType && currentType !== type);
+    // or when switching to/from a preset that manages its own WebGL context
+    const needsClone =
+      forceClone ||
+      (this.ctx && currentType !== type) ||
+      (!this.ctx && currentType && currentType !== type) ||
+      (currentType !== undefined && this._currentManagesOwnContext !== managesOwn) ||
+      (currentType !== undefined && this._currentManagesOwnContext && managesOwn);
 
     if (needsClone) {
       const parent = this.canvas.parentElement;
@@ -140,8 +178,10 @@ export class Visualizer {
       this.ctx = null;
     }
 
-    // Kawarp grabs its own WebGL context, so we skip this
-    if (preset.managesOwnContext) {
+    this._currentManagesOwnContext = managesOwn;
+
+    // Kawarp and Butterchurn grab their own WebGL context, so we skip this
+    if (managesOwn) {
       this._currentContextType = type;
       return;
     }
@@ -201,6 +241,7 @@ export class Visualizer {
     if (this.activePreset.lazyInit) {
       const sourceNode = audioContextManager.getSourceNode();
       await this.activePreset.lazyInit(this.canvas, this.audioContext, sourceNode);
+      if (!this.isActive) return false;
       this.resize();
     }
 
@@ -236,8 +277,10 @@ export class Visualizer {
     const w = window.innerWidth;
     const h = window.innerHeight;
 
-    if (this.canvas.width !== w) this.canvas.width = w;
-    if (this.canvas.height !== h) this.canvas.height = h;
+    if (!this.activePreset?.managesOwnContext) {
+      if (this.canvas.width !== w) this.canvas.width = w;
+      if (this.canvas.height !== h) this.canvas.height = h;
+    }
 
     if (this.activePreset?.resize) {
       this.activePreset.resize(w, h);
@@ -326,39 +369,57 @@ export class Visualizer {
     stats.mode = visualizerSettings.getMode();
 
     // ===== DRAW =====
-    this.activePreset.draw(this.ctx, this.canvas, this.analyser, this.dataArray, stats);
+    this.activePreset?.draw(this.ctx, this.canvas, this.analyser, this.dataArray, stats);
   };
+
+  async switchPreset(key: string) {
+    await this.ensurePreset(key);
+    this.setPreset(key);
+  }
 
   setPreset(key: string) {
     if (!this.presets || !this.presets[key]) return;
 
-    const webglPresets = ['butterchurn', 'kawarp'];
-    const fromPreset = this.activePresetKey;
-    const toPreset = key;
+    const prevPreset = this.activePreset;
+    const nextPreset = this.presets[key];
+    const shouldForceClone =
+      !!prevPreset && prevPreset !== nextPreset && (!!prevPreset.managesOwnContext || !!nextPreset.managesOwnContext);
 
-    if (webglPresets.includes(fromPreset) && webglPresets.includes(toPreset) && fromPreset !== toPreset) {
-      visualizerSettings.setPreset(key);
-      window.location.reload();
+    if (prevPreset === nextPreset && (this.ctx || prevPreset?.isInitialized)) {
       return;
     }
 
-    if (this.activePreset?.destroy) {
-      this.activePreset.destroy();
+    if (prevPreset?.destroy) {
+      prevPreset.destroy();
     }
 
     this._currentContextType = undefined;
     this.ctx = null;
 
     this.activePresetKey = key;
-    this.initContext();
+    this.initContext(shouldForceClone);
     this.resize();
+    this.canvas.style.display = this.isActive ? 'block' : 'none';
 
-    if (this.presets[key].lazyInit && this.audioContext) {
+    if (nextPreset.lazyInit && this.audioContext) {
       const sourceNode = audioContextManager.getSourceNode();
-      this.presets[key].lazyInit(this.canvas, this.audioContext, sourceNode).then(() => {
-        this.resize();
+      void nextPreset.lazyInit(this.canvas, this.audioContext, sourceNode).then(() => {
+        if (this.activePreset === nextPreset) {
+          this.resize();
+        }
       });
     }
+  }
+
+  destroy() {
+    this.stop();
+    document.removeEventListener('visibilitychange', this._visibilityBound);
+    if (this.activePreset?.destroy) {
+      this.activePreset.destroy();
+    }
+    this.ctx = null;
+    this._currentContextType = undefined;
+    this._currentManagesOwnContext = false;
   }
 
   applyPresetOverride(key: string) {

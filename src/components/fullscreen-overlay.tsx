@@ -13,11 +13,17 @@ import { COVER_PLACEHOLDER } from '@/lib/metadata.ts';
 const VISUALIZER_OPTIONS = [
   { value: 'none', label: 'No Visualizer' },
   { value: 'lcd', label: 'LCD' },
-  { value: 'particles', label: 'Particles' },
   { value: 'unknown_pleasures_webgl', label: 'Unknown Pleasures' },
   { value: 'kawarp', label: 'Kawarp' },
   { value: 'butterchurn', label: 'Butterchurn' },
 ];
+
+function getInitialPreset() {
+  if (!visualizerSettings.isEnabled()) return 'none';
+  const saved = visualizerSettings.getPreset();
+  if (saved === 'unknown-pleasures') return 'unknown_pleasures_webgl';
+  return VISUALIZER_OPTIONS.some((o) => o.value === saved) ? saved : 'lcd';
+}
 
 export function FullscreenOverlay() {
   const {
@@ -33,51 +39,96 @@ export function FullscreenOverlay() {
   } = useApp();
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const visualizerRef = useRef<any>(null);
-  const [preset, setPreset] = useState(() =>
-    visualizerSettings.isEnabled() ? visualizerSettings.getPreset() : 'none'
-  );
+  const visualizerRef = useRef<Visualizer | null>(null);
+  const [preset, setPreset] = useState(getInitialPreset);
 
+  // Create and destroy Visualizer alongside the fullscreen overlay / canvas mount
   useEffect(() => {
     if (!fullscreenOpen) {
-      visualizerRef.current?.stop?.();
+      visualizerRef.current?.destroy();
+      visualizerRef.current = null;
       return;
     }
     const canvas = canvasRef.current;
     if (!canvas || !player) return;
 
-    let cancelled = false;
-    async function syncViz() {
-      if (!visualizerSettings.isEnabled() || preset === 'none') {
-        visualizerRef.current?.stop?.();
-        return;
+    const viz = new Visualizer(canvas, player.audio);
+    visualizerRef.current = viz;
+
+    return () => {
+      viz.destroy();
+      if (visualizerRef.current === viz) {
+        visualizerRef.current = null;
       }
-      try {
-        if (!visualizerRef.current && canvas && player) {
-          const viz = new Visualizer(canvas, player.audio);
-          await viz.initPresets();
-          if (cancelled) return;
-          visualizerRef.current = viz;
-        }
-        const viz = visualizerRef.current;
-        if (viz && typeof viz.setPreset === 'function') viz.setPreset(preset);
-        if (isPlaying) viz?.start?.();
-        else viz?.stop?.();
-      } catch (err) {
-        console.warn('[fullscreen] Visualizer init skipped:', err);
-      }
+    };
+  }, [fullscreenOpen, player]);
+
+  // Load only the active preset and sync playback state immediately
+  useEffect(() => {
+    const viz = visualizerRef.current;
+    if (!fullscreenOpen || !viz) return;
+
+    if (!visualizerSettings.isEnabled() || preset === 'none') {
+      viz.stop();
+      return;
     }
-    void syncViz();
+
+    let cancelled = false;
+    void viz
+      .switchPreset(preset)
+      .then(() => {
+        if (cancelled) return;
+        if (isPlaying) {
+          void viz.start();
+        } else {
+          viz.stop();
+        }
+      })
+      .catch((err) => {
+        console.warn('[fullscreen] Visualizer init skipped:', err);
+      });
+
     return () => {
       cancelled = true;
     };
-  }, [fullscreenOpen, preset, isPlaying, player]);
+  }, [fullscreenOpen, player, preset, isPlaying]);
 
-  useEffect(() => {
-    return () => {
+  const handlePresetChange = React.useCallback((val: string) => {
+    setPreset(val);
+    if (val === 'none') {
+      visualizerSettings.setEnabled(false);
       visualizerRef.current?.stop?.();
-    };
+    } else {
+      visualizerSettings.setEnabled(true);
+      visualizerSettings.setPreset(val);
+    }
   }, []);
+
+  // Cycle visualizers with ArrowUp / ArrowDown while fullscreen is open
+  useEffect(() => {
+    if (!fullscreenOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.closest('[role="listbox"]'))
+      ) {
+        return;
+      }
+      e.preventDefault();
+      const idx = VISUALIZER_OPTIONS.findIndex((o) => o.value === preset);
+      const delta = e.key === 'ArrowDown' ? 1 : -1;
+      const nextIdx = ((idx === -1 ? 0 : idx) + delta + VISUALIZER_OPTIONS.length) % VISUALIZER_OPTIONS.length;
+      handlePresetChange(VISUALIZER_OPTIONS[nextIdx].value);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [fullscreenOpen, preset, handlePresetChange]);
 
   if (!fullscreenOpen) return null;
 
@@ -91,21 +142,12 @@ export function FullscreenOverlay() {
     player.seekRatio((e.clientX - rect.left) / Math.max(1, rect.width));
   };
 
-  const handlePresetChange = (val: string) => {
-    setPreset(val);
-    if (val === 'none') {
-      visualizerSettings.setEnabled(false);
-      visualizerRef.current?.stop?.();
-    } else {
-      visualizerSettings.setEnabled(true);
-      visualizerSettings.setPreset(val);
-    }
-  };
-
   return (
     <div className="fixed inset-0 z-70 flex flex-col bg-bg">
-      <canvas ref={canvasRef} className="pointer-events-none absolute inset-0 h-full w-full" />
-      <div className="pointer-events-none absolute inset-0 bg-black/55 backdrop-blur-md" />
+      <div className="pointer-events-none absolute inset-0 overflow-hidden">
+        <canvas ref={canvasRef} className="h-full w-full" />
+      </div>
+      <div className="pointer-events-none absolute inset-0 bg-black/35" />
 
       <div className="relative z-10 flex items-center justify-between px-6 py-4">
         <Select
@@ -124,6 +166,7 @@ export function FullscreenOverlay() {
           <img
             src={cover}
             alt=""
+            data-fullscreen-cover=""
             className="aspect-square w-full max-w-85 rounded-app border border-white/10 bg-card object-cover shadow-2xl"
           />
           <div className="mt-2 w-full truncate text-2xl font-bold text-fg">

@@ -9,69 +9,72 @@ import { audioContextManager } from '../audio-context.ts';
 // Module-level preset cache - loads immediately when this file is imported
 let cachedPresets: Record<string, any> | null = null;
 let cachedPresetKeys: string[] = [];
-let isLoading = false;
+let loadPromise: Promise<void> | null = null;
 let loadCallbacks: Array<(presets: Record<string, any>, keys: string[]) => void> = [];
 
 /**
  * Load presets at module level using dynamic import (lazy loaded)
  */
-async function loadPresetsModule() {
-  if (cachedPresets || isLoading) return;
-  isLoading = true;
+function loadPresetsModule(): Promise<void> {
+  if (cachedPresets) return Promise.resolve();
+  if (loadPromise) return loadPromise;
 
-  try {
-    // Load butterchurn-presets via script tag to avoid ES module issues
-    if (!window.butterchurnPresets) {
-      await new Promise<void>((resolve, reject) => {
-        const script = document.createElement('script');
-        script.src = '/lib/butterchurnPresets.min.js';
-        script.onload = () => resolve();
-        script.onerror = reject;
-        document.head.appendChild(script);
+  loadPromise = (async () => {
+    try {
+      // Load butterchurn-presets via script tag to avoid ES module issues
+      if (!window.butterchurnPresets) {
+        await new Promise<void>((resolve, reject) => {
+          const script = document.createElement('script');
+          script.src = '/lib/butterchurnPresets.min.js';
+          script.onload = () => resolve();
+          script.onerror = reject;
+          document.head.appendChild(script);
+        });
+      }
+
+      const butterchurnPresets = window.butterchurnPresets;
+      console.log('[Butterchurn] Presets loaded, type:', typeof butterchurnPresets);
+
+      if (typeof butterchurnPresets?.getPresets !== 'function') {
+        console.error(
+          '[Butterchurn] butterchurnPresets.getPresets is not a function:',
+          typeof butterchurnPresets?.getPresets
+        );
+        return;
+      }
+
+      const allPresets = butterchurnPresets.getPresets();
+      cachedPresets = allPresets || {};
+      cachedPresetKeys = Object.keys(cachedPresets);
+
+      // Filter out unwanted presets
+      const skipPatterns = ['flexi', 'empty', 'test', '_'];
+      cachedPresetKeys = cachedPresetKeys.filter((key) => {
+        return !skipPatterns.some((pattern) => key.toLowerCase().includes(pattern));
       });
+
+      // Sort alphabetically
+      cachedPresetKeys.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+
+      console.log('[Butterchurn] Module-level presets loaded:', cachedPresetKeys.length);
+
+      // Notify all waiting callbacks
+      const loaded = cachedPresets;
+      loadCallbacks.forEach((cb) => cb(loaded, cachedPresetKeys));
+      loadCallbacks = [];
+
+      // Dispatch global event
+      window.dispatchEvent(new CustomEvent('butterchurn-presets-loaded'));
+    } catch (e) {
+      console.error('[Butterchurn] Failed to load presets:', e);
+      cachedPresets = {};
+      cachedPresetKeys = [];
+    } finally {
+      loadPromise = null;
     }
+  })();
 
-    const butterchurnPresets = window.butterchurnPresets;
-    console.log('[Butterchurn] Presets loaded, type:', typeof butterchurnPresets);
-
-    if (typeof butterchurnPresets?.getPresets !== 'function') {
-      console.error(
-        '[Butterchurn] butterchurnPresets.getPresets is not a function:',
-        typeof butterchurnPresets?.getPresets
-      );
-      isLoading = false;
-      return;
-    }
-
-    const allPresets = butterchurnPresets.getPresets();
-    cachedPresets = allPresets || {};
-    cachedPresetKeys = Object.keys(cachedPresets);
-
-    // Filter out unwanted presets
-    const skipPatterns = ['flexi', 'empty', 'test', '_'];
-    cachedPresetKeys = cachedPresetKeys.filter((key) => {
-      return !skipPatterns.some((pattern) => key.toLowerCase().includes(pattern));
-    });
-
-    // Sort alphabetically
-    cachedPresetKeys.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
-
-    console.log('[Butterchurn] Module-level presets loaded:', cachedPresetKeys.length);
-
-    // Notify all waiting callbacks
-    const loaded = cachedPresets;
-    loadCallbacks.forEach((cb) => cb(loaded, cachedPresetKeys));
-    loadCallbacks = [];
-
-    // Dispatch global event
-    window.dispatchEvent(new CustomEvent('butterchurn-presets-loaded'));
-  } catch (e) {
-    console.error('[Butterchurn] Failed to load presets:', e);
-    cachedPresets = {};
-    cachedPresetKeys = [];
-  } finally {
-    isLoading = false;
-  }
+  return loadPromise;
 }
 
 /**
@@ -111,6 +114,7 @@ export class ButterchurnPreset {
   shuffledIndex: number;
   blendProgress: number;
   blendDuration: number;
+  _hasLoadedPreset: boolean;
   _unregisterGraphChange: (() => void) | null;
 
   constructor() {
@@ -141,6 +145,7 @@ export class ButterchurnPreset {
     // Transition settings
     this.blendProgress = 0;
     this.blendDuration = 2.7; // seconds for preset transitions
+    this._hasLoadedPreset = false;
     this._unregisterGraphChange = null;
 
     // Listen for presets if not loaded yet
@@ -222,10 +227,10 @@ export class ButterchurnPreset {
       this.canvas = canvas;
       this.audioContext = audioContext;
 
-      // Create Butterchurn visualizer
+      // Create Butterchurn visualizer with its preferred WebGL2 context attributes
       this.visualizer = butterchurn.createVisualizer(audioContext, canvas, {
-        width: canvas.width,
-        height: canvas.height,
+        width: canvas.clientWidth || window.innerWidth,
+        height: canvas.clientHeight || window.innerHeight,
         pixelRatio: window.devicePixelRatio || 1,
         textureRatio: 1,
       });
@@ -285,38 +290,37 @@ export class ButterchurnPreset {
   /**
    * Load next preset based on settings (sequential or random)
    */
-  loadNextPreset() {
+  loadNextPreset(immediate = false) {
     if (!this.visualizer || this.presetKeys.length === 0) return;
 
     const randomize = visualizerSettings.isButterchurnRandomizeEnabled();
+    const blend = immediate || !this._hasLoadedPreset ? 0 : this.blendDuration;
 
-    if (randomize) {
-      if (this.shuffledQueue.length === 0) {
-        this.generateShuffledQueue();
+    for (let attempt = 0; attempt < this.presetKeys.length; attempt++) {
+      if (randomize) {
+        if (this.shuffledQueue.length === 0) {
+          this.generateShuffledQueue();
+        }
+        this.shuffledIndex = (this.shuffledIndex + 1) % this.shuffledQueue.length;
+        if (this.shuffledIndex === 0) {
+          this.generateShuffledQueue();
+          this.shuffledIndex = 0;
+        }
+        this.currentPresetIndex = this.shuffledQueue[this.shuffledIndex];
+      } else {
+        this.currentPresetIndex = (this.currentPresetIndex + 1) % this.presetKeys.length;
       }
-      this.shuffledIndex = (this.shuffledIndex + 1) % this.shuffledQueue.length;
-      if (this.shuffledIndex === 0) {
-        // Re-shuffle when we've gone through all presets
-        this.generateShuffledQueue();
-        this.shuffledIndex = 0;
-      }
-      this.currentPresetIndex = this.shuffledQueue[this.shuffledIndex];
-    } else {
-      this.currentPresetIndex = (this.currentPresetIndex + 1) % this.presetKeys.length;
-    }
 
-    const presetKey = this.presetKeys[this.currentPresetIndex];
-    const preset = this.presets[presetKey];
+      const presetKey = this.presetKeys[this.currentPresetIndex];
+      const preset = this.presets[presetKey];
+      if (!preset) continue;
 
-    if (preset) {
       try {
-        this.visualizer.loadPreset(preset, this.blendDuration);
+        this.visualizer.loadPreset(preset, blend);
+        this._hasLoadedPreset = true;
+        return;
       } catch (error) {
         console.warn('[Butterchurn] Failed to load preset:', presetKey, error);
-        // Try next preset
-        if (this.presetKeys.length > 1) {
-          this.loadNextPreset();
-        }
       }
     }
   }
@@ -360,35 +364,7 @@ export class ButterchurnPreset {
    * Uses shuffled queue in random mode, sequential in normal mode
    */
   nextPreset() {
-    if (!this.visualizer || this.presetKeys.length === 0) return;
-
-    const randomize = visualizerSettings.isButterchurnRandomizeEnabled();
-
-    if (randomize) {
-      this.shuffledIndex = (this.shuffledIndex + 1) % this.shuffledQueue.length;
-      if (this.shuffledIndex === 0) {
-        // Re-shuffle when we've gone through all presets
-        this.generateShuffledQueue();
-        this.shuffledIndex = 0;
-      }
-      this.currentPresetIndex = this.shuffledQueue[this.shuffledIndex];
-    } else {
-      this.currentPresetIndex = (this.currentPresetIndex + 1) % this.presetKeys.length;
-    }
-
-    const presetKey = this.presetKeys[this.currentPresetIndex];
-    const preset = this.presets[presetKey];
-
-    if (preset) {
-      try {
-        this.visualizer.loadPreset(preset, this.blendDuration);
-      } catch (error) {
-        console.warn('[Butterchurn] Failed to load preset:', presetKey, error);
-        if (this.presetKeys.length > 1) {
-          this.nextPreset();
-        }
-      }
-    }
+    this.loadNextPreset();
     this.lastPresetChange = performance.now();
   }
 
@@ -488,35 +464,21 @@ export class ButterchurnPreset {
   /**
    * Lazy initialization helper for when audio context becomes available
    */
-  lazyInit(canvas: HTMLCanvasElement | null, audioContext: AudioContext | null, sourceNode: AudioNode | null) {
-    return new Promise<void>((resolve) => {
-      if (!this.isInitialized && canvas && audioContext) {
-        const gl =
-          canvas.getContext('webgl2', {
-            alpha: true,
-            antialias: true,
-            preserveDrawingBuffer: true,
-          }) ||
-          canvas.getContext('webgl', {
-            alpha: true,
-            antialias: true,
-            preserveDrawingBuffer: true,
-          });
-
-        if (gl) {
-          this.init(canvas, gl, audioContext, null);
-
-          // Connect audio if sourceNode is provided
-          if (sourceNode) {
-            this.connectAudioWithDelay(sourceNode);
-          }
+  async lazyInit(canvas: HTMLCanvasElement | null, audioContext: AudioContext | null, sourceNode: AudioNode | null) {
+    if (!this.isInitialized && canvas && audioContext) {
+      await loadPresetsModule();
+      if (cachedPresets) {
+        this.presets = cachedPresets;
+        this.presetKeys = cachedPresetKeys;
+        if (this.shuffledQueue.length === 0 && this.presetKeys.length > 0) {
+          this.generateShuffledQueue();
         }
-      } else if (this.isInitialized && sourceNode) {
-        // Reconnect if source changed
-        this.connectAudioWithDelay(sourceNode);
       }
-      resolve();
-    });
+      this.init(canvas, null, audioContext, sourceNode);
+    } else if (this.isInitialized && sourceNode) {
+      // Reconnect if source changed
+      this.connectAudioWithDelay(sourceNode);
+    }
   }
 
   /**
@@ -540,6 +502,7 @@ export class ButterchurnPreset {
     }
 
     this.isInitialized = false;
+    this._hasLoadedPreset = false;
     this.canvas = null;
     this.audioContext = null;
     console.log('[Butterchurn] Destroyed');

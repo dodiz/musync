@@ -37,13 +37,13 @@
 :root {
   /* Font family & type scale */
   --font-sans: 'Inter Variable', system-ui, -apple-system, blinkmacsystemfont, 'Segoe UI', roboto, sans-serif;
-  --fs-base: 14px;
-  --fs-eyebrow: 11px;
-  --fs-meta: 12px;
-  --fs-body: 13px;
-  --fs-heading: 15px;
-  --fs-title: 28px;
-  --fs-display: 32px;
+  --fs-base: 16px;
+  --fs-eyebrow: 12px;
+  --fs-meta: 13px;
+  --fs-body: 15px;
+  --fs-heading: 17px;
+  --fs-title: 32px;
+  --fs-display: 36px;
 
   /* Spacing & layout */
   --space-page-x: 28px;
@@ -53,9 +53,9 @@
   --sidebar-w: 240px;
   --sidebar-collapsed-w: 68px;
   --topbar-h: 60px;
-  --player-h: 82px;
+  --player-h: 86px;
   --player-offset: 12px;
-  --player-clearance: 112px;
+  --player-clearance: 116px;
   --panel-w: 320px;
 
   /* Radii */
@@ -288,7 +288,7 @@
 
   .section-heading {
     margin: 24px 0 12px;
-    font-size: 16px;
+    font-size: 18px;
     font-weight: 600;
     color: var(--fg);
   }

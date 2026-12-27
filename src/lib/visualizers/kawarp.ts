@@ -83,7 +83,8 @@ export class KawarpPreset {
 
       this._observeCoverArt();
 
-      const coverEl = document.querySelector('.now-playing-bar .cover');
+      const coverEl =
+        document.querySelector('[data-player-cover]') || document.querySelector('[data-fullscreen-cover]');
       if (coverEl instanceof HTMLImageElement && coverEl.src) {
         this._lastCoverUrl = coverEl.src;
         this._loadCover(coverEl.src);
@@ -106,11 +107,11 @@ export class KawarpPreset {
   }
 
   _observeCoverArt() {
-    const container = document.querySelector('.now-playing-bar');
+    const container = document.querySelector('.floating-player');
     if (!container) return;
 
     this._coverObserver = new MutationObserver(() => {
-      const el = document.querySelector('.now-playing-bar .cover');
+      const el = document.querySelector('[data-player-cover]') || document.querySelector('[data-fullscreen-cover]');
       const src = el instanceof HTMLImageElement ? el.src : null;
       if (!src || src === this._lastCoverUrl) return;
       this._lastCoverUrl = src;
@@ -128,12 +129,12 @@ export class KawarpPreset {
   }
 
   _loadCover(url: string) {
-    // Cache buster forces a fresh CORS request, bypassing the browser's
-    // cached non-CORS response from the <img> tag (same pattern as ui.js)
-    const sep = url.includes('?') ? '&' : '?';
-    this.kawarp
-      .loadImage(`${url}${sep}${CACHE_BUST_PARAM}`)
-      .catch((err: unknown) => console.warn('[Kawarp] Failed to load cover:', err));
+    // Only cache-bust network/protocol URLs; query strings corrupt data: and blob: URLs
+    const src =
+      url.startsWith('data:') || url.startsWith('blob:')
+        ? url
+        : `${url}${url.includes('?') ? '&' : '?'}${CACHE_BUST_PARAM}`;
+    this.kawarp.loadImage(src).catch((err: unknown) => console.warn('[Kawarp] Failed to load cover:', err));
   }
 
   resize(_w?: number, _h?: number) {

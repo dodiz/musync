@@ -65,6 +65,7 @@ export function PlayerBar() {
         <img
           src={cover}
           alt=""
+          data-player-cover=""
           title="Open fullscreen"
           onClick={openFullscreen}
           className="size-11 shrink-0 cursor-pointer rounded-app-sm border border-white/10 bg-card object-cover md:size-12"

@@ -66,9 +66,6 @@ export function FoldersPage() {
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <Button variant="secondary" size="sm" onClick={() => navigate('/library')}>
-                  Open
-                </Button>
                 <Button variant="secondary" size="sm" onClick={() => void localLibrary.scanFolder(f.id)}>
                   <RefreshCw size={14} />
                   <span>Rescan</span>
