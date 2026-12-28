@@ -32,7 +32,6 @@ pub enum Route {
     Playlist(String),
     Album(String),
     Artist(String),
-    Search,
     Settings,
 }
 
@@ -43,7 +42,6 @@ impl Route {
             Self::Playlist(id) => format!("/playlist/{id}"),
             Self::Album(id) => format!("/album/{id}"),
             Self::Artist(id) => format!("/artist/{id}"),
-            Self::Search => "/search".into(),
             Self::Settings => "/settings".into(),
         }
     }
@@ -448,42 +446,64 @@ impl MusyncApp {
     }
 
     pub fn current_visible_tracks(&self) -> Vec<Track> {
+        let q = self.search_query.trim().to_lowercase();
+        let filter_tracks = |tracks: Vec<Track>| -> Vec<Track> {
+            if q.is_empty() {
+                tracks
+            } else {
+                tracks
+                    .into_iter()
+                    .filter(|t| {
+                        t.title.to_lowercase().contains(&q)
+                            || t.artist.to_lowercase().contains(&q)
+                            || t.album_title.to_lowercase().contains(&q)
+                    })
+                    .collect()
+            }
+        };
         match &self.route {
             Route::Library => match self.library_tab {
-                LibraryTab::Tracks => self.library.tracks.clone(),
+                LibraryTab::Tracks => {
+                    if q.is_empty() {
+                        self.library.tracks.clone()
+                    } else {
+                        self.search_track_hits
+                            .iter()
+                            .filter_map(|&i| self.library.tracks.get(i).cloned())
+                            .collect()
+                    }
+                }
                 _ => Vec::new(),
             },
-            Route::Album(id) => self
-                .library
-                .album_by_id
-                .get(id)
-                .map(|&i| self.library.albums[i].tracks.clone())
-                .unwrap_or_default(),
-            Route::Artist(id) => self
-                .library
-                .artist_by_id
-                .get(id)
-                .map(|&i| self.library.artists[i].tracks.clone())
-                .unwrap_or_default(),
-            Route::Playlist(id) => self
-                .find_playlist(id)
-                .map(|p| {
-                    p.track_ids
-                        .iter()
-                        .filter_map(|tid| {
-                            self.library
-                                .track_by_id
-                                .get(tid)
-                                .map(|&i| self.library.tracks[i].clone())
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-            Route::Search => self
-                .search_track_hits
-                .iter()
-                .filter_map(|&i| self.library.tracks.get(i).cloned())
-                .collect(),
+            Route::Album(id) => filter_tracks(
+                self.library
+                    .album_by_id
+                    .get(id)
+                    .map(|&i| self.library.albums[i].tracks.clone())
+                    .unwrap_or_default(),
+            ),
+            Route::Artist(id) => filter_tracks(
+                self.library
+                    .artist_by_id
+                    .get(id)
+                    .map(|&i| self.library.artists[i].tracks.clone())
+                    .unwrap_or_default(),
+            ),
+            Route::Playlist(id) => filter_tracks(
+                self.find_playlist(id)
+                    .map(|p| {
+                        p.track_ids
+                            .iter()
+                            .filter_map(|tid| {
+                                self.library
+                                    .track_by_id
+                                    .get(tid)
+                                    .map(|&i| self.library.tracks[i].clone())
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            ),
             _ => Vec::new(),
         }
     }
@@ -1399,18 +1419,11 @@ impl MusyncApp {
                 }
                 "enter" => {
                     self.search_focused = false;
-                    if self.route != Route::Search && !self.search_query.trim().is_empty() {
-                        self.run_search();
-                        self.navigate(Route::Search, cx);
-                    }
                     cx.notify();
                 }
                 "backspace" => {
                     self.search_query.pop();
                     self.run_search();
-                    if self.route != Route::Search && !self.search_query.is_empty() {
-                        self.navigate(Route::Search, cx);
-                    }
                     cx.notify();
                 }
                 _ => {
@@ -1421,9 +1434,6 @@ impl MusyncApp {
                     {
                         self.search_query.push_str(ch);
                         self.run_search();
-                        if self.route != Route::Search {
-                            self.navigate(Route::Search, cx);
-                        }
                         cx.notify();
                     }
                 }

@@ -19,7 +19,6 @@ pub fn render_page(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp
         Route::Playlist(id) => render_playlist_detail(app, pal, &id, cx),
         Route::Album(id) => render_album_detail(app, pal, &id, cx),
         Route::Artist(id) => render_artist_detail(app, pal, &id, cx),
-        Route::Search => render_search(app, pal, cx),
         Route::Settings => render_settings(app, pal, cx),
     }
 }
@@ -103,23 +102,37 @@ fn render_library(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>
                 })
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     e.update(cx, |a, cx| {
-                        a.library_tab = tab;
-                        a.active_index = 0;
-                        a.selected_ids.clear();
-                        cx.notify();
+                        if a.library_tab != tab {
+                            a.library_tab = tab;
+                            a.search_query.clear();
+                            a.run_search();
+                            a.active_index = 0;
+                            a.selected_ids.clear();
+                            cx.notify();
+                        }
                     });
                 })
                 .child(label),
         );
     }
 
+    let has_query = !app.search_query.trim().is_empty();
+    let q_lower = app.search_query.trim().to_lowercase();
     let body = match app.library_tab {
         LibraryTab::Tracks => {
             let tracks = app.current_visible_tracks();
             if tracks.is_empty() {
                 empty_state(
-                    "Your library is empty",
-                    "Add a local music folder from the Folders tab to start indexing.",
+                    if has_query {
+                        "No matching tracks"
+                    } else {
+                        "Your library is empty"
+                    },
+                    if has_query {
+                        "Try another search query."
+                    } else {
+                        "Add a local music folder from the Folders tab to start indexing."
+                    },
                     pal,
                 )
                 .into_any_element()
@@ -128,13 +141,27 @@ fn render_library(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>
             }
         }
         LibraryTab::Albums => {
-            render_album_grid(app, pal, (0..app.library.albums.len()).collect(), cx)
+            let indices = if has_query {
+                app.search_album_hits.clone()
+            } else {
+                (0..app.library.albums.len()).collect()
+            };
+            render_album_grid(app, pal, indices, cx)
         }
         LibraryTab::Artists => {
-            render_artist_grid(app, pal, (0..app.library.artists.len()).collect(), cx)
+            let indices = if has_query {
+                app.search_artist_hits.clone()
+            } else {
+                (0..app.library.artists.len()).collect()
+            };
+            render_artist_grid(app, pal, indices, cx)
         }
         LibraryTab::Playlists => {
-            let pls = app.all_playlists();
+            let pls: Vec<Playlist> = app
+                .all_playlists()
+                .into_iter()
+                .filter(|p| !has_query || p.name.to_lowercase().contains(&q_lower))
+                .collect();
             render_playlist_grid(app, pal, pls, cx)
         }
         LibraryTab::Folders => render_folders(app, pal, cx),
@@ -491,8 +518,21 @@ fn render_album_grid(
 ) -> AnyElement {
     let entity = cx.entity().clone();
     if indices.is_empty() {
-        return empty_state("No albums yet", "Add a local folder to index albums.", pal)
-            .into_any_element();
+        let has_query = !app.search_query.trim().is_empty();
+        return empty_state(
+            if has_query {
+                "No matching albums"
+            } else {
+                "No albums yet"
+            },
+            if has_query {
+                "Try another search query."
+            } else {
+                "Add a local folder to index albums."
+            },
+            pal,
+        )
+        .into_any_element();
     }
     let mut grid = div().flex().flex_wrap().gap(px(16.0)).pb(px(24.0));
     for idx in indices {
@@ -563,9 +603,18 @@ fn render_artist_grid(
 ) -> AnyElement {
     let entity = cx.entity().clone();
     if indices.is_empty() {
+        let has_query = !app.search_query.trim().is_empty();
         return empty_state(
-            "No artists yet",
-            "Add a local folder to index artists.",
+            if has_query {
+                "No matching artists"
+            } else {
+                "No artists yet"
+            },
+            if has_query {
+                "Try another search query."
+            } else {
+                "Add a local folder to index artists."
+            },
             pal,
         )
         .into_any_element();
@@ -635,8 +684,21 @@ fn render_playlist_grid(
 ) -> AnyElement {
     let entity = cx.entity().clone();
     if pls.is_empty() {
-        return empty_state("No playlists yet", "Create a playlist to get started.", pal)
-            .into_any_element();
+        let has_query = !app.search_query.trim().is_empty();
+        return empty_state(
+            if has_query {
+                "No matching playlists"
+            } else {
+                "No playlists yet"
+            },
+            if has_query {
+                "Try another search query."
+            } else {
+                "Create a playlist to get started."
+            },
+            pal,
+        )
+        .into_any_element();
     }
     let two_cols = app.viewport_w >= 640.0;
     let mut rows = div().flex().flex_col().gap(px(12.0)).pb(px(24.0));
@@ -782,14 +844,33 @@ fn render_folders(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) ->
     let entity = cx.entity().clone();
 
     let mut cards = div().flex().flex_col().gap(px(12.0)).pb(px(24.0));
-    if app.library.folders.is_empty() {
+    let q_lower = app.search_query.trim().to_lowercase();
+    let folders: Vec<_> = app
+        .library
+        .folders
+        .iter()
+        .filter(|f| {
+            q_lower.is_empty()
+                || f.name.to_lowercase().contains(&q_lower)
+                || f.path.to_lowercase().contains(&q_lower)
+        })
+        .collect();
+    if folders.is_empty() {
         cards = cards.child(empty_state(
-            "No local folders yet",
-            "Click \"Add Folder\" to connect a music directory. Changes sync live.",
+            if q_lower.is_empty() {
+                "No local folders yet"
+            } else {
+                "No matching folders"
+            },
+            if q_lower.is_empty() {
+                "Click \"Add Folder\" to connect a music directory. Changes sync live."
+            } else {
+                "Try another search query."
+            },
             pal,
         ));
     } else {
-        for f in &app.library.folders {
+        for f in folders {
             let open_e = entity.clone();
             let scan_e = entity.clone();
             let rm_e = entity.clone();
@@ -820,6 +901,8 @@ fn render_folders(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) ->
                             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                 open_e.update(cx, |a, cx| {
                                     a.library_tab = LibraryTab::Tracks;
+                                    a.search_query.clear();
+                                    a.run_search();
                                     a.active_index = 0;
                                     a.selected_ids.clear();
                                     cx.notify();
@@ -950,11 +1033,15 @@ fn render_playlist_detail(
         )
         .when_some(sel_bar, |d, b| d.child(b))
         .child(div().flex_1().min_h_0().child(if tracks.is_empty() {
-            empty_state(
-                "Playlist is empty",
-                "Select tracks in Library and add them here.",
-                pal,
-            )
+            if app.search_query.trim().is_empty() {
+                empty_state(
+                    "Playlist is empty",
+                    "Select tracks in Library and add them here.",
+                    pal,
+                )
+            } else {
+                empty_state("No matching tracks", "Try a different search query.", pal)
+            }
             .into_any_element()
         } else {
             render_virtual_track_list(app, pal, tracks, cx)
@@ -977,6 +1064,7 @@ fn render_album_detail(
         alb.sibling_cover_path.as_deref(),
         &app.store,
     );
+    let tracks = app.current_visible_tracks();
     let entity = cx.entity().clone();
     let tracks_play = alb.tracks.clone();
     let sel_bar = render_selection_bar(app, pal, cx);
@@ -1023,12 +1111,12 @@ fn render_album_detail(
                 ),
         )
         .when_some(sel_bar, |d, b| d.child(b))
-        .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .child(render_virtual_track_list(app, pal, alb.tracks, cx)),
-        )
+        .child(div().flex_1().min_h_0().child(if tracks.is_empty() {
+            empty_state("No matching tracks", "Try a different search query.", pal)
+                .into_any_element()
+        } else {
+            render_virtual_track_list(app, pal, tracks, cx)
+        }))
         .into_any_element()
 }
 
@@ -1042,6 +1130,7 @@ fn render_artist_detail(
         return empty_state("Artist not found", "", pal).into_any_element();
     };
     let art = app.library.artists[idx].clone();
+    let tracks = app.current_visible_tracks();
     let entity = cx.entity().clone();
     let tracks_play = art.tracks.clone();
     let sel_bar = render_selection_bar(app, pal, cx);
@@ -1074,44 +1163,8 @@ fn render_artist_detail(
                 )),
         )
         .when_some(sel_bar, |d, b| d.child(b))
-        .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .child(render_virtual_track_list(app, pal, art.tracks, cx)),
-        )
-        .into_any_element()
-}
-
-fn render_search(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> AnyElement {
-    let tracks = app.current_visible_tracks();
-    let q = app.search_query.clone();
-    let sel_bar = render_selection_bar(app, pal, cx);
-
-    div()
-        .size_full()
-        .px(px(28.0))
-        .pt(px(22.0))
-        .flex()
-        .flex_col()
-        .gap(px(14.0))
-        .child(page_header(
-            if q.is_empty() {
-                "Search".into()
-            } else {
-                format!("Results for \"{q}\"")
-            },
-            format!(
-                "{} tracks · {} albums · {} artists",
-                tracks.len(),
-                app.search_album_hits.len(),
-                app.search_artist_hits.len()
-            ),
-            pal,
-        ))
-        .when_some(sel_bar, |d, b| d.child(b))
         .child(div().flex_1().min_h_0().child(if tracks.is_empty() {
-            empty_state("No matching tracks", "Try another fuzzy search query.", pal)
+            empty_state("No matching tracks", "Try a different search query.", pal)
                 .into_any_element()
         } else {
             render_virtual_track_list(app, pal, tracks, cx)

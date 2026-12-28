@@ -130,7 +130,7 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
     let fwd_e = entity.clone();
     let search_e = entity.clone();
     let settings_e = entity.clone();
-    let rescan_e = entity;
+    let rescan_e = entity.clone();
 
     let search_text = if app.search_query.is_empty() {
         "Search local tracks, albums, artists…  (/)".to_string()
@@ -225,6 +225,7 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
                 .gap(px(8.0))
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
                     search_e.update(cx, |a, cx| {
                         a.search_focused = true;
                         cx.notify();
@@ -238,7 +239,25 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
                         .text_size(px(FS_META))
                         .text_color(search_color)
                         .child(search_text),
-                ),
+                )
+                .when(!app.search_query.is_empty(), |d| {
+                    let clr_e = entity.clone();
+                    d.child(icon_btn(
+                        "tb-search-clear",
+                        Icon::X,
+                        false,
+                        pal,
+                        22.0,
+                        13.0,
+                        move |_, cx| {
+                            clr_e.update(cx, |a, cx| {
+                                a.search_query.clear();
+                                a.run_search();
+                                cx.notify();
+                            });
+                        },
+                    ))
+                }),
         )
         .child(div().flex_1())
         .child(icon_btn(
