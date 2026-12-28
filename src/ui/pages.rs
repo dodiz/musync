@@ -1716,15 +1716,23 @@ fn render_settings(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -
         .pb(px(32.0))
         .flex()
         .flex_col()
-        .gap(px(18.0))
-        .child(page_header(
-            "Settings",
-            "All preferences stay local in SQLite",
-            pal,
-        ))
-        .child(settings_card("Appearance", pal, appearance))
-        .child(settings_card("Audio & Playback", pal, audio_body))
-        .child(settings_card("Equalizer & DSP", pal, dsp_body));
+        .items_center()
+        .child(
+            div()
+                .w_full()
+                .max_w(px(760.0))
+                .flex()
+                .flex_col()
+                .gap(px(18.0))
+                .child(page_header(
+                    "Settings",
+                    "All preferences stay local in SQLite",
+                    pal,
+                ))
+                .child(settings_card("Appearance", pal, appearance))
+                .child(settings_card("Audio & Playback", pal, audio_body))
+                .child(settings_card("Equalizer & DSP", pal, dsp_body)),
+        );
 
     smooth_scroll_container(
         "settings-scroll",
