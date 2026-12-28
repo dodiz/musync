@@ -7,7 +7,7 @@ license=('Apache-2.0')
 depends=('alsa-lib' 'dbus' 'fontconfig' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11' 'vulkan-icd-loader' 'wayland')
 makedepends=('rust' 'cargo' 'pkgconf' 'cmake' 'clang')
 source=()
-options=('!debug')
+options=('!debug' '!lto')
 
 build() {
   cd "$startdir"

@@ -3,9 +3,13 @@ name: Build
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
     branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build-linux:
@@ -39,7 +43,8 @@ jobs:
             cmake \
             clang \
             libarchive-tools \
-            zstd
+            zstd \
+            rpm
 
       - name: Format, clippy check
         run: |
@@ -49,26 +54,25 @@ jobs:
       - name: Build release binary
         run: cargo build --release
 
-      - name: Package for Arch Linux (pacman)
+      - name: Package for Arch (pacman), Debian/Ubuntu (.deb), and Fedora (.rpm)
         run: |
           set -euo pipefail
           PKGVER=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([0-9]+\.[0-9]+).*/\1/')
           PKGREL=1
           PKGNAME=musync
-          ARCH=x86_64
-          STAGE=$(mktemp -d)
-          OUT="release/${PKGNAME}-${PKGVER}-${PKGREL}-${ARCH}.pkg.tar.zst"
           mkdir -p release
 
-          install -Dm755 target/release/musync "$STAGE/usr/bin/musync"
-          install -Dm644 musync.desktop "$STAGE/usr/share/applications/musync.desktop"
-          install -Dm644 assets/icon.png "$STAGE/usr/share/icons/hicolor/512x512/apps/musync.png"
-          install -Dm644 assets/app-icon.svg "$STAGE/usr/share/icons/hicolor/scalable/apps/musync.svg"
+          # ---- Arch Linux (.pkg.tar.zst) ----
+          ARCH_STAGE=$(mktemp -d)
+          ARCH_OUT="release/${PKGNAME}-${PKGVER}-${PKGREL}-x86_64.pkg.tar.zst"
+          install -Dm755 target/release/musync "$ARCH_STAGE/usr/bin/musync"
+          install -Dm644 musync.desktop "$ARCH_STAGE/usr/share/applications/musync.desktop"
+          install -Dm644 assets/icon.png "$ARCH_STAGE/usr/share/icons/hicolor/512x512/apps/musync.png"
+          install -Dm644 assets/app-icon.svg "$ARCH_STAGE/usr/share/icons/hicolor/scalable/apps/musync.svg"
 
-          SIZE=$(du -sb "$STAGE/usr" | cut -f1)
+          SIZE=$(du -sb "$ARCH_STAGE/usr" | cut -f1)
           BUILDDATE=$(date -u +%s)
-
-          cat > "$STAGE/.PKGINFO" <<EOF
+          cat > "$ARCH_STAGE/.PKGINFO" <<EOF
           pkgname = ${PKGNAME}
           pkgbase = ${PKGNAME}
           pkgver = ${PKGVER}-${PKGREL}
@@ -76,7 +80,7 @@ jobs:
           builddate = ${BUILDDATE}
           packager = GitHub Actions <actions@github.com>
           size = ${SIZE}
-          arch = ${ARCH}
+          arch = x86_64
           license = Apache-2.0
           depend = alsa-lib
           depend = dbus
@@ -87,14 +91,116 @@ jobs:
           depend = vulkan-icd-loader
           depend = wayland
           EOF
+          bsdtar -cf - -C "$ARCH_STAGE" .PKGINFO usr | zstd -19 -o "$ARCH_OUT"
+          rm -rf "$ARCH_STAGE"
 
-          bsdtar -cf - -C "$STAGE" .PKGINFO usr | zstd -19 -o "$OUT"
-          rm -rf "$STAGE"
-          ls -lh "$OUT"
+          # ---- Debian / Ubuntu (.deb) ----
+          DEB_STAGE=$(mktemp -d)
+          DEB_OUT="release/${PKGNAME}_${PKGVER}-${PKGREL}_amd64.deb"
+          install -Dm755 target/release/musync "$DEB_STAGE/usr/bin/musync"
+          install -Dm644 musync.desktop "$DEB_STAGE/usr/share/applications/musync.desktop"
+          install -Dm644 assets/icon.png "$DEB_STAGE/usr/share/icons/hicolor/512x512/apps/musync.png"
+          install -Dm644 assets/app-icon.svg "$DEB_STAGE/usr/share/icons/hicolor/scalable/apps/musync.svg"
+          mkdir -p "$DEB_STAGE/DEBIAN"
+          DEB_SIZE=$(du -sk "$DEB_STAGE/usr" | cut -f1)
+          cat > "$DEB_STAGE/DEBIAN/control" <<EOF
+          Package: ${PKGNAME}
+          Version: ${PKGVER}-${PKGREL}
+          Section: sound
+          Priority: optional
+          Architecture: amd64
+          Installed-Size: ${DEB_SIZE}
+          Maintainer: dodiz <donato.dizenzo96@gmail.com>
+          Depends: libasound2t64 | libasound2, libdbus-1-3, libfontconfig1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libvulkan1, libwayland-client0
+          Description: Offline local folder desktop music player (Rust + GPUI)
+          EOF
+          dpkg-deb --root-owner-group --build "$DEB_STAGE" "$DEB_OUT"
+          rm -rf "$DEB_STAGE"
 
-      - name: Upload pacman artifact
+          # ---- Fedora / openSUSE / RHEL (.rpm) ----
+          RPM_ROOT=$(mktemp -d)
+          mkdir -p "$RPM_ROOT"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
+          cat > "$RPM_ROOT/SPECS/${PKGNAME}.spec" <<EOF
+          Name:           ${PKGNAME}
+          Version:        ${PKGVER}
+          Release:        ${PKGREL}
+          Summary:        Offline local folder desktop music player (Rust + GPUI)
+          License:        Apache-2.0
+          Requires:       alsa-lib, dbus-libs, fontconfig, libxcb, libxkbcommon, libxkbcommon-x11, vulkan-loader, wayland-client
+
+          %description
+          Offline local folder desktop music player written in Rust with GPUI.
+
+          %install
+          install -Dm755 ${GITHUB_WORKSPACE}/target/release/musync %{buildroot}/usr/bin/musync
+          install -Dm644 ${GITHUB_WORKSPACE}/musync.desktop %{buildroot}/usr/share/applications/musync.desktop
+          install -Dm644 ${GITHUB_WORKSPACE}/assets/icon.png %{buildroot}/usr/share/icons/hicolor/512x512/apps/musync.png
+          install -Dm644 ${GITHUB_WORKSPACE}/assets/app-icon.svg %{buildroot}/usr/share/icons/hicolor/scalable/apps/musync.svg
+
+          %files
+          /usr/bin/musync
+          /usr/share/applications/musync.desktop
+          /usr/share/icons/hicolor/512x512/apps/musync.png
+          /usr/share/icons/hicolor/scalable/apps/musync.svg
+          EOF
+          rpmbuild --define "_topdir $RPM_ROOT" -bb "$RPM_ROOT/SPECS/${PKGNAME}.spec"
+          cp "$RPM_ROOT"/RPMS/x86_64/*.rpm "release/${PKGNAME}-${PKGVER}-${PKGREL}.x86_64.rpm"
+          rm -rf "$RPM_ROOT"
+
+          ls -lh release/
+
+      - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: musync-pacman
-          path: release/*.pkg.tar.zst
+          name: musync-linux
+          path: release/*
           if-no-files-found: error
+
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Package portable Windows zip
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([0-9]+\.[0-9]+)' | Select-Object -First 1).Matches.Groups[1].Value
+          New-Item -ItemType Directory -Force -Path release | Out-Null
+          New-Item -ItemType Directory -Force -Path stage | Out-Null
+          Copy-Item target/release/musync.exe stage/musync.exe
+          Copy-Item assets/icon.png stage/icon.png
+          Copy-Item README.md stage/README.md
+          Compress-Archive -Path stage/* -DestinationPath "release/musync-$ver-windows-x86_64.zip" -Force
+          Remove-Item -Recurse -Force stage
+          Get-ChildItem release/
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: musync-windows
+          path: release/*.zip
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-linux, build-windows]
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/**/*
+          generate_release_notes: true
