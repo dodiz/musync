@@ -264,6 +264,11 @@ fn render_virtual_track_list(
     let active_idx = app.active_index;
     let selected = app.selected_ids.clone();
     let scroll_handle = app.list_scroll.clone();
+    let in_playlist: std::collections::HashSet<String> = app
+        .all_playlists()
+        .into_iter()
+        .flat_map(|p| p.track_ids)
+        .collect();
 
     // Pre-fetch thumbnails for currently visible window quickly via entity update inside list
     let list_el = uniform_list("track-list", count, move |range, _window, cx| {
@@ -273,6 +278,7 @@ fn render_virtual_track_list(
                 let is_playing = current_id.as_deref() == Some(t.id.as_str());
                 let is_active = i == active_idx;
                 let is_selected = selected.contains(&t.id);
+                let is_in_playlist = in_playlist.contains(&t.id);
                 let cover = entity.update(cx, |a, _| {
                     let tid = if t.has_embedded_cover {
                         Some(t.id.as_str())
@@ -295,8 +301,10 @@ fn render_virtual_track_list(
                     Palette::alpha(pal.card, 0.0)
                 };
 
+                let row_group: gpui::SharedString = format!("trk-grp-{i}").into();
                 div()
                     .id(format!("trk-row-{i}"))
+                    .group(row_group.clone())
                     .w_full()
                     .h(px(56.0))
                     .px(px(12.0))
@@ -357,6 +365,42 @@ fn render_virtual_track_list(
                                 .text_color(pal.muted)
                                 .child(t.album_title.clone()),
                         )
+                    })
+                    .child({
+                        let pl_e = entity.clone();
+                        let pl_t = t.clone();
+                        let base = div()
+                            .id(format!("trk-pl-{i}"))
+                            .w(px(22.0))
+                            .h(px(22.0))
+                            .flex_shrink_0()
+                            .rounded(px(11.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                pl_e.update(cx, |a, cx| {
+                                    let batch = a.selected_tracks_or_one(&pl_t);
+                                    a.modal = Some(ModalState::AddToPlaylist {
+                                        tracks: batch,
+                                        new_name: String::new(),
+                                    });
+                                    cx.notify();
+                                });
+                            });
+                        if is_in_playlist {
+                            base.bg(pal.primary)
+                                .hover(|s| s.opacity(0.88))
+                                .child(render_icon(Icon::Check, 12.0, pal.primary_fg))
+                        } else {
+                            base.bg(pal.primary)
+                                .opacity(0.0)
+                                .group_hover(row_group, |s| s.opacity(1.0))
+                                .hover(|s| s.opacity(0.88))
+                                .child(render_icon(Icon::Check, 12.0, pal.primary_fg))
+                        }
                     })
                     .child(
                         div()
