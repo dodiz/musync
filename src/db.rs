@@ -238,63 +238,6 @@ impl Store {
             .flatten()
     }
 
-    pub fn get_favorite_ids(&self, kind: &str) -> Result<Vec<String>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id FROM favorites WHERE kind = ?1 ORDER BY added_at DESC")?;
-        let rows = stmt.query_map(params![kind], |r| r.get(0))?;
-        Ok(rows.filter_map(Result::ok).collect())
-    }
-
-    pub fn toggle_favorite(&self, kind: &str, id: &str) -> Result<bool> {
-        let exists: Option<i64> = self
-            .conn
-            .query_row(
-                "SELECT 1 FROM favorites WHERE kind = ?1 AND id = ?2",
-                params![kind, id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if exists.is_some() {
-            self.conn.execute(
-                "DELETE FROM favorites WHERE kind = ?1 AND id = ?2",
-                params![kind, id],
-            )?;
-            Ok(false)
-        } else {
-            self.conn.execute(
-                "INSERT INTO favorites (kind, id, added_at) VALUES (?1, ?2, ?3)",
-                params![kind, id, now_ms()],
-            )?;
-            Ok(true)
-        }
-    }
-
-    pub fn get_history_ids(&self, limit: usize) -> Result<Vec<String>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT track_id FROM history ORDER BY played_at DESC LIMIT ?1")?;
-        let rows = stmt.query_map(params![limit as i64], |r| r.get(0))?;
-        Ok(rows.filter_map(Result::ok).collect())
-    }
-
-    pub fn add_history(&self, track_id: &str) -> Result<()> {
-        self.conn.execute(
-            "INSERT OR REPLACE INTO history (track_id, played_at) VALUES (?1, ?2)",
-            params![track_id, now_ms()],
-        )?;
-        self.conn.execute(
-            "DELETE FROM history WHERE track_id NOT IN (SELECT track_id FROM history ORDER BY played_at DESC LIMIT 300)",
-            [],
-        )?;
-        Ok(())
-    }
-
-    pub fn clear_history(&self) -> Result<()> {
-        self.conn.execute("DELETE FROM history", [])?;
-        Ok(())
-    }
-
     pub fn get_playlists(&self) -> Result<Vec<Playlist>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, description, created_at, updated_at, tracks_json FROM playlists ORDER BY created_at DESC",

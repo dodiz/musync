@@ -3,14 +3,13 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Animation, AnimationExt, AnyElement, Context, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Radians, SpringAnimation, SpringConfig, StatefulInteractiveElement, Styled,
-    Transformation, div, ease_out_quint, px,
+    ParentElement, Radians, StatefulInteractiveElement, Styled, Transformation, div,
+    ease_out_quint, px,
 };
 
 use crate::models::{RepeatMode, format_time};
 use crate::theme::{
-    FS_BODY, FS_EYEBROW, FS_HEADING, FS_META, PANEL_W, PLAYER_H, Palette, SIDEBAR_COLLAPSED_W,
-    SIDEBAR_W, TOPBAR_H,
+    FS_BODY, FS_EYEBROW, FS_HEADING, FS_META, PANEL_W, PLAYER_H, Palette, TOPBAR_H,
 };
 use crate::ui::fullscreen;
 use crate::ui::icons::{Icon, render_icon};
@@ -23,7 +22,6 @@ pub fn render_root(app: &mut MusyncApp, cx: &mut Context<MusyncApp>) -> AnyEleme
     let entity = cx.entity().clone();
     let font = app.active_font();
 
-    let sidebar = render_sidebar(app, pal, cx);
     let topbar = render_topbar(app, pal, cx);
     let content = pages::render_page(app, pal, cx);
     let side_panel = if app.side_panel != SidePanel::None {
@@ -59,35 +57,24 @@ pub fn render_root(app: &mut MusyncApp, cx: &mut Context<MusyncApp>) -> AnyEleme
             }
         })
         .flex()
-        .child(sidebar)
+        .flex_col()
+        .child(topbar)
         .child(
             div()
                 .flex_1()
-                .h_full()
-                .min_w_0()
+                .min_h_0()
+                .w_full()
                 .flex()
-                .flex_col()
-                .child(topbar)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .flex()
-                        .child(
-                            div().flex_1().h_full().min_w_0().overflow_hidden().child(
-                                div().size_full().child(content).with_animation(
-                                    format!("page-anim-{}", app.route.href()),
-                                    Animation::new(Duration::from_millis(200))
-                                        .with_easing(ease_out_quint()),
-                                    |d, t| d.opacity(t).pt(px((1.0 - t) * 10.0)),
-                                ),
-                            ),
-                        )
-                        .when_some(side_panel, |d, sp| d.child(sp)),
-                )
-                .child(player_bar),
-        );
+                .child(div().flex_1().h_full().min_w_0().overflow_hidden().child(
+                    div().size_full().child(content).with_animation(
+                        format!("page-anim-{}", app.route.href()),
+                        Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()),
+                        |d, t| d.opacity(t).pt(px((1.0 - t) * 10.0)),
+                    ),
+                ))
+                .when_some(side_panel, |d, sp| d.child(sp)),
+        )
+        .child(player_bar);
 
     if let Some(menu) = app.context_menu.clone() {
         root = root.child(render_context_menu(app, pal, menu, cx));
@@ -124,257 +111,13 @@ pub fn render_root(app: &mut MusyncApp, cx: &mut Context<MusyncApp>) -> AnyEleme
     root.into_any_element()
 }
 
-fn render_sidebar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> AnyElement {
-    let collapsed = app.settings.sidebar_collapsed || app.viewport_w < 760.0;
-    let w = if collapsed {
-        SIDEBAR_COLLAPSED_W
-    } else {
-        SIDEBAR_W
-    };
-    let entity = cx.entity().clone();
-
-    let nav_items: [(Icon, &str, Route); 5] = [
-        (Icon::Folder, "Folders", Route::Folders),
-        (Icon::Library, "Library", Route::Library),
-        (Icon::ListMusic, "Playlists", Route::Playlists),
-        (Icon::Clock, "Recent", Route::Recent),
-        (Icon::Settings, "Settings", Route::Settings),
-    ];
-
-    let mut col = div()
-        .h_full()
-        .overflow_hidden()
-        .flex_shrink_0()
-        .bg(pal.bg_elevated)
-        .border_r_1()
-        .border_color(pal.border)
-        .flex()
-        .flex_col()
-        .p(px(12.0))
-        .gap(px(6.0));
-
-    // Brand header
-    let brand_click = entity.clone();
-    let toggle_click = entity.clone();
-    col = col.child(
-        div()
-            .w_full()
-            .h(px(40.0))
-            .when(!collapsed, |d| d.px(px(4.0)).justify_between())
-            .when(collapsed, |d| d.justify_center())
-            .mb(px(8.0))
-            .flex()
-            .items_center()
-            .child(
-                div()
-                    .id("brand-home")
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                        brand_click.update(cx, |a, cx| a.navigate(Route::Library, cx));
-                    })
-                    .child(
-                        div()
-                            .w(px(28.0))
-                            .h(px(28.0))
-                            .rounded(px(8.0))
-                            .bg(pal.primary)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(render_icon(Icon::Disc, 16.0, pal.primary_fg)),
-                    )
-                    .when(!collapsed, |d| {
-                        d.child(
-                            div()
-                                .text_size(px(FS_HEADING))
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(pal.fg)
-                                .child("Musync"),
-                        )
-                    }),
-            )
-            .when(!collapsed, |d| {
-                d.child(icon_btn(
-                    "toggle-sidebar",
-                    Icon::PanelLeft,
-                    false,
-                    pal,
-                    28.0,
-                    16.0,
-                    move |_, cx| {
-                        toggle_click.update(cx, |a, cx| {
-                            a.settings.sidebar_collapsed = !a.settings.sidebar_collapsed;
-                            a.save_settings();
-                            cx.notify();
-                        });
-                    },
-                ))
-            }),
-    );
-
-    if collapsed {
-        let tc = entity.clone();
-        col = col.child(div().flex().justify_center().mb(px(4.0)).child(icon_btn(
-            "expand-sidebar",
-            Icon::PanelLeft,
-            false,
-            pal,
-            32.0,
-            17.0,
-            move |_, cx| {
-                tc.update(cx, |a, cx| {
-                    a.settings.sidebar_collapsed = false;
-                    a.save_settings();
-                    cx.notify();
-                });
-            },
-        )));
-    }
-
-    for (icon, label, route) in nav_items {
-        let active = app.route == route;
-        let e = entity.clone();
-        let target = route.clone();
-        let bg = if active {
-            Palette::alpha(pal.card_hover, 1.0)
-        } else {
-            Palette::alpha(pal.card, 0.0)
-        };
-        let fg = if active { pal.fg } else { pal.muted };
-        col = col.child(
-            div()
-                .id(format!("nav-{label}"))
-                .w_full()
-                .h(px(38.0))
-                .when(!collapsed, |d| d.px(px(10.0)))
-                .rounded(px(8.0))
-                .bg(bg)
-                .border_1()
-                .border_color(if active {
-                    Palette::alpha(pal.border, 1.0)
-                } else {
-                    Palette::alpha(pal.border, 0.0)
-                })
-                .flex()
-                .items_center()
-                .when(collapsed, |d| d.justify_center())
-                .gap(px(12.0))
-                .text_color(fg)
-                .text_size(px(FS_BODY))
-                .cursor_pointer()
-                .hover(move |s| s.bg(pal.card_hover).text_color(pal.fg))
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    e.update(cx, |a, cx| a.navigate(target.clone(), cx));
-                })
-                .child(render_icon(icon, 17.0, fg))
-                .when(!collapsed, |d| d.child(label)),
-        );
-    }
-
-    // Pinned items
-    if !collapsed && !app.pinned.is_empty() {
-        col = col.child(
-            div()
-                .mt(px(16.0))
-                .mb(px(4.0))
-                .px(px(10.0))
-                .text_size(px(FS_EYEBROW))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(pal.muted)
-                .child("PINNED"),
-        );
-        for pin in &app.pinned {
-            let e = entity.clone();
-            let href = pin.href.clone();
-            let active = app.route.href() == href;
-            col = col.child(
-                div()
-                    .id(format!("pin-{}", pin.id))
-                    .w_full()
-                    .h(px(34.0))
-                    .px(px(10.0))
-                    .rounded(px(7.0))
-                    .bg(if active {
-                        pal.card_hover
-                    } else {
-                        gpui::rgb(0x000000)
-                    })
-                    .when(!active, |d| d.bg(Palette::alpha(pal.card, 0.0)))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .text_color(if active { pal.fg } else { pal.muted })
-                    .text_size(px(FS_META))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(pal.card_hover).text_color(pal.fg))
-                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                        e.update(cx, |a, cx| a.navigate(Route::from_href(&href), cx));
-                    })
-                    .child(render_icon(
-                        Icon::StarFilled,
-                        13.0,
-                        if active { pal.primary } else { pal.muted },
-                    ))
-                    .child(div().flex_1().truncate().child(pin.title.clone())),
-            );
-        }
-    }
-
-    col = col.child(div().flex_1());
-
-    if app.scanning && !collapsed {
-        col = col.child(
-            div()
-                .px(px(10.0))
-                .py(px(6.0))
-                .text_size(px(FS_EYEBROW))
-                .text_color(pal.primary)
-                .child("Scanning library…"),
-        );
-    }
-
-    let add_e = entity;
-    col = col.child(
-        div()
-            .id("sidebar-add-folder")
-            .w_full()
-            .h(px(38.0))
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(pal.border)
-            .bg(pal.card)
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(8.0))
-            .text_size(px(FS_META))
-            .font_weight(gpui::FontWeight::MEDIUM)
-            .text_color(pal.fg)
-            .cursor_pointer()
-            .hover(move |s| s.bg(pal.card_hover))
-            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                add_e.update(cx, |a, cx| a.add_folder_dialog(cx));
-            })
-            .child(render_icon(Icon::Plus, 15.0, pal.fg))
-            .when(!collapsed, |d| d.child("Add Folder")),
-    );
-
-    col.with_spring(
-        "sidebar-spring",
-        SpringAnimation::new(SpringConfig::new(420.0, 38.0, 1.0)).to(w),
-        |d, width| d.w(px(width)),
-    )
-    .into_any_element()
-}
-
 fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> AnyElement {
     let entity = cx.entity().clone();
+    let home_e = entity.clone();
     let back_e = entity.clone();
     let fwd_e = entity.clone();
     let search_e = entity.clone();
+    let settings_e = entity.clone();
     let rescan_e = entity;
 
     let search_text = if app.search_query.is_empty() {
@@ -392,13 +135,24 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
         .w_full()
         .h(px(TOPBAR_H))
         .flex_shrink_0()
-        .px(px(20.0))
+        .px(px(18.0))
         .border_b_1()
         .border_color(pal.border)
         .bg(pal.bg)
         .flex()
         .items_center()
-        .gap(px(10.0))
+        .gap(px(8.0))
+        .child(icon_btn(
+            "tb-home",
+            Icon::Home,
+            app.route == Route::Library,
+            pal,
+            34.0,
+            17.0,
+            move |_, cx| {
+                home_e.update(cx, |a, cx| a.navigate(Route::Library, cx));
+            },
+        ))
         .child(icon_btn(
             "tb-back",
             Icon::ChevronLeft,
@@ -426,7 +180,7 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
                 .id("topbar-search")
                 .flex_1()
                 .min_w(px(110.0))
-                .max_w(px(400.0))
+                .max_w(px(420.0))
                 .h(px(36.0))
                 .px(px(12.0))
                 .rounded(px(18.0))
@@ -458,6 +212,17 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
                 ),
         )
         .child(div().flex_1())
+        .child(icon_btn(
+            "tb-settings",
+            Icon::Settings,
+            app.route == Route::Settings,
+            pal,
+            34.0,
+            17.0,
+            move |_, cx| {
+                settings_e.update(cx, |a, cx| a.navigate(Route::Settings, cx));
+            },
+        ))
         .child(if app.scanning {
             div()
                 .id("tb-rescan")
@@ -505,10 +270,6 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
 fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> AnyElement {
     let entity = cx.entity().clone();
     let track = app.current_track.clone();
-    let liked = track
-        .as_ref()
-        .map(|t| app.liked_tracks.contains(&t.id))
-        .unwrap_or(false);
     let cover = track.as_ref().and_then(|t| {
         let tid = if t.has_embedded_cover {
             Some(t.id.as_str())
@@ -526,8 +287,6 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
     let dur = app.duration_sec;
 
     let open_fs = entity.clone();
-    let like_e = entity.clone();
-    let like_tid = track.as_ref().map(|t| t.id.clone());
     let add_pl_e = entity.clone();
     let add_pl_track = track.clone();
 
@@ -544,20 +303,13 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
     let mute_e = entity.clone();
     let vol_e = entity;
 
-    let sidebar_w = if app.settings.sidebar_collapsed || app.viewport_w < 760.0 {
-        SIDEBAR_COLLAPSED_W
-    } else {
-        SIDEBAR_W
-    };
-    let avail_w = app.viewport_w - sidebar_w;
+    let avail_w = app.viewport_w;
     let show_add = avail_w >= 780.0;
-    let show_like = avail_w >= 640.0;
     let show_shuffle_repeat = avail_w >= 660.0;
     let show_extra_right = avail_w >= 700.0;
     let show_vol_slider = avail_w >= 860.0;
     let left_section = div()
         .flex_1()
-        .max_w(px(280.0))
         .min_w_0()
         .overflow_hidden()
         .flex()
@@ -609,25 +361,6 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                         ),
                 ),
         )
-        .when(show_like, |d| {
-            d.when_some(like_tid, |d, tid| {
-                d.child(icon_btn(
-                    "pb-like",
-                    if liked {
-                        Icon::HeartFilled
-                    } else {
-                        Icon::Heart
-                    },
-                    liked,
-                    pal,
-                    30.0,
-                    16.0,
-                    move |_, cx| {
-                        like_e.update(cx, |a, cx| a.toggle_like(&tid, cx));
-                    },
-                ))
-            })
-        })
         .when(show_add, |d| {
             d.when_some(add_pl_track, |d, t| {
                 d.child(icon_btn(
@@ -787,7 +520,9 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
         );
 
     let right_section = div()
-        .flex_shrink_0()
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
         .flex()
         .items_center()
         .justify_end()

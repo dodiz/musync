@@ -29,12 +29,9 @@ use crate::tray::{TrayCommand, TrayHandle, TrayState};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
     Library,
-    Folders,
-    Playlists,
     Playlist(String),
     Album(String),
     Artist(String),
-    Recent,
     Search,
     Settings,
 }
@@ -43,33 +40,11 @@ impl Route {
     pub fn href(&self) -> String {
         match self {
             Self::Library => "/library".into(),
-            Self::Folders => "/folders".into(),
-            Self::Playlists => "/playlists".into(),
             Self::Playlist(id) => format!("/playlist/{id}"),
             Self::Album(id) => format!("/album/{id}"),
             Self::Artist(id) => format!("/artist/{id}"),
-            Self::Recent => "/recent".into(),
             Self::Search => "/search".into(),
             Self::Settings => "/settings".into(),
-        }
-    }
-
-    pub fn from_href(href: &str) -> Self {
-        if let Some(id) = href.strip_prefix("/playlist/") {
-            Self::Playlist(id.to_string())
-        } else if let Some(id) = href.strip_prefix("/album/") {
-            Self::Album(id.to_string())
-        } else if let Some(id) = href.strip_prefix("/artist/") {
-            Self::Artist(id.to_string())
-        } else {
-            match href {
-                "/folders" => Self::Folders,
-                "/playlists" => Self::Playlists,
-                "/recent" => Self::Recent,
-                "/search" => Self::Search,
-                "/settings" => Self::Settings,
-                _ => Self::Library,
-            }
         }
     }
 }
@@ -79,25 +54,25 @@ pub enum LibraryTab {
     Tracks,
     Albums,
     Artists,
-    Liked,
     Playlists,
+    Folders,
 }
 
 impl LibraryTab {
     pub const ALL: [Self; 5] = [
+        Self::Playlists,
         Self::Tracks,
         Self::Albums,
         Self::Artists,
-        Self::Liked,
-        Self::Playlists,
+        Self::Folders,
     ];
     pub fn label(self) -> &'static str {
         match self {
             Self::Tracks => "Tracks",
             Self::Albums => "Albums",
             Self::Artists => "Artists",
-            Self::Liked => "Liked",
             Self::Playlists => "Playlists",
+            Self::Folders => "Folders",
         }
     }
 }
@@ -153,8 +128,6 @@ pub struct MusyncApp {
     pub settings: AppSettings,
     pub library: LibrarySnapshot,
     pub app_playlists: Vec<Playlist>,
-    pub liked_tracks: HashSet<String>,
-    pub history_ids: Vec<String>,
     pub pinned: Vec<PinnedItem>,
     pub scanning: bool,
 
@@ -183,8 +156,6 @@ pub struct MusyncApp {
     pub lyrics: ParsedLyrics,
     pub dynamic_accent: Option<Rgba>,
     pub sleep_deadline: Option<Instant>,
-    pub history_logged_for: Option<String>,
-    pub history_play_accum: f64,
     pub last_tick: Instant,
 
     // Selection & keyboard nav
@@ -217,12 +188,6 @@ impl MusyncApp {
         let folders = store.get_folders().unwrap_or_default();
         let tracks = store.get_all_tracks().unwrap_or_default();
         let app_playlists = store.get_playlists().unwrap_or_default();
-        let liked_tracks: HashSet<String> = store
-            .get_favorite_ids("track")
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
-        let history_ids = store.get_history_ids(200).unwrap_or_default();
         let pinned = store.get_pinned().unwrap_or_default();
 
         let store = Arc::new(Mutex::new(store));
@@ -303,8 +268,6 @@ impl MusyncApp {
             settings,
             library,
             app_playlists,
-            liked_tracks,
-            history_ids,
             pinned,
             scanning: false,
             route: Route::Library, // Always open on Library first
@@ -328,8 +291,6 @@ impl MusyncApp {
             lyrics: ParsedLyrics::default(),
             dynamic_accent: None,
             sleep_deadline: None,
-            history_logged_for: None,
-            history_play_accum: 0.0,
             last_tick: Instant::now(),
             focus_handle,
             active_index: 0,
@@ -438,13 +399,6 @@ impl MusyncApp {
         match &self.route {
             Route::Library => match self.library_tab {
                 LibraryTab::Tracks => self.library.tracks.clone(),
-                LibraryTab::Liked => self
-                    .library
-                    .tracks
-                    .iter()
-                    .filter(|t| self.liked_tracks.contains(&t.id))
-                    .cloned()
-                    .collect(),
                 _ => Vec::new(),
             },
             Route::Album(id) => self
@@ -473,16 +427,6 @@ impl MusyncApp {
                         .collect()
                 })
                 .unwrap_or_default(),
-            Route::Recent => self
-                .history_ids
-                .iter()
-                .filter_map(|tid| {
-                    self.library
-                        .track_by_id
-                        .get(tid)
-                        .map(|&i| self.library.tracks[i].clone())
-                })
-                .collect(),
             Route::Search => self
                 .search_track_hits
                 .iter()
@@ -593,8 +537,6 @@ impl MusyncApp {
         self.duration_sec = track.duration;
         self.position_sec = 0.0;
         self.playing = autoplay;
-        self.history_logged_for = None;
-        self.history_play_accum = 0.0;
 
         // Load lyrics (sibling .lrc preferred, fallback embedded tag)
         let lrc_text = track
@@ -788,17 +730,6 @@ impl MusyncApp {
             self.queue_active_index = self.queue.len() - 1;
         }
         cx.notify();
-    }
-
-    pub fn toggle_like(&mut self, track_id: &str, cx: &mut Context<Self>) {
-        if let Ok(liked) = self.store.lock().toggle_favorite("track", track_id) {
-            if liked {
-                self.liked_tracks.insert(track_id.to_string());
-            } else {
-                self.liked_tracks.remove(track_id);
-            }
-            cx.notify();
-        }
     }
 
     pub fn toggle_pin(&mut self, title: String, href: String, cx: &mut Context<Self>) {
@@ -1009,7 +940,8 @@ impl MusyncApp {
             let _ = self.store.lock().delete_playlist(playlist_id);
             self.toast("Playlist deleted");
             if matches!(&self.route, Route::Playlist(id) if id == playlist_id) {
-                self.navigate(Route::Playlists, cx);
+                self.library_tab = LibraryTab::Playlists;
+                self.navigate(Route::Library, cx);
             }
             cx.notify();
             return;
@@ -1026,7 +958,8 @@ impl MusyncApp {
             }
             self.toast("Playlist file deleted");
             if matches!(&self.route, Route::Playlist(id) if id == playlist_id) {
-                self.navigate(Route::Playlists, cx);
+                self.library_tab = LibraryTab::Playlists;
+                self.navigate(Route::Library, cx);
             }
             cx.notify();
         }
@@ -1165,7 +1098,6 @@ impl MusyncApp {
 
     fn tick(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
-        let dt = now.duration_since(self.last_tick).as_secs_f64().min(0.25);
         self.last_tick = now;
         let mut dirty = false;
 
@@ -1271,24 +1203,11 @@ impl MusyncApp {
             dirty = true;
         }
 
-        // Update playback clock & play history (5 s)
+        // Update playback clock
         let pos = self.audio.position_sec();
         if (pos - self.position_sec).abs() > 0.08 {
             self.position_sec = pos;
             dirty = true;
-        }
-        if self.playing {
-            self.history_play_accum += dt;
-            if self.history_play_accum >= 5.0
-                && let Some(t) = self.current_track.clone()
-                && self.history_logged_for.as_deref() != Some(t.id.as_str())
-            {
-                self.history_logged_for = Some(t.id.clone());
-                let _ = self.store.lock().add_history(&t.id);
-                self.history_ids.retain(|id| id != &t.id);
-                self.history_ids.insert(0, t.id);
-                dirty = true;
-            }
         }
 
         // Periodic MPRIS heartbeat
@@ -1459,19 +1378,12 @@ impl MusyncApp {
                     return;
                 }
                 "f" => {
-                    self.navigate(Route::Folders, cx);
+                    self.library_tab = LibraryTab::Folders;
+                    self.navigate(Route::Library, cx);
                     return;
                 }
                 "l" => {
                     self.navigate(Route::Library, cx);
-                    return;
-                }
-                "p" => {
-                    self.navigate(Route::Playlists, cx);
-                    return;
-                }
-                "r" => {
-                    self.navigate(Route::Recent, cx);
                     return;
                 }
                 "s" => {
@@ -1487,12 +1399,6 @@ impl MusyncApp {
             match key {
                 "k" => {
                     self.search_focused = true;
-                    cx.notify();
-                    return;
-                }
-                "b" => {
-                    self.settings.sidebar_collapsed = !self.settings.sidebar_collapsed;
-                    self.save_settings();
                     cx.notify();
                     return;
                 }
@@ -1634,11 +1540,8 @@ impl MusyncApp {
             "g" => {
                 self.pending_chord = Some((PendingChord::G, Instant::now()));
             }
-            "1" => self.navigate(Route::Folders, cx),
-            "2" => self.navigate(Route::Library, cx),
-            "3" => self.navigate(Route::Playlists, cx),
-            "4" => self.navigate(Route::Recent, cx),
-            "5" => self.navigate(Route::Settings, cx),
+            "1" => self.navigate(Route::Library, cx),
+            "2" => self.navigate(Route::Settings, cx),
             "j" | "down" => {
                 let next = self.active_index.saturating_add(1);
                 self.move_active(next, false, cx);

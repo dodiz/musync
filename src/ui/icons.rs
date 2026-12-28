@@ -2,13 +2,8 @@ use gpui::{Rgba, Styled, Svg, px, svg};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Icon {
-    Folder,
-    Library,
-    ListMusic,
-    Clock,
+    Home,
     Settings,
-    Disc,
-    PanelLeft,
     Plus,
     Minus,
     ChevronLeft,
@@ -16,7 +11,6 @@ pub enum Icon {
     Check,
     Search,
     Refresh,
-    StarFilled,
     Ellipsis,
     X,
     Music,
@@ -27,8 +21,6 @@ pub enum Icon {
     Shuffle,
     Repeat,
     Repeat1,
-    Heart,
-    HeartFilled,
     Lyrics,
     Queue,
     Maximize,
@@ -39,13 +31,8 @@ pub enum Icon {
 impl Icon {
     pub fn bytes(self) -> &'static [u8] {
         match self {
-            Self::Folder => include_bytes!("../../assets/icons/folder.svg"),
-            Self::Library => include_bytes!("../../assets/icons/library.svg"),
-            Self::ListMusic => include_bytes!("../../assets/icons/list-music.svg"),
-            Self::Clock => include_bytes!("../../assets/icons/clock.svg"),
+            Self::Home => include_bytes!("../../assets/icons/home.svg"),
             Self::Settings => include_bytes!("../../assets/icons/settings.svg"),
-            Self::Disc => include_bytes!("../../assets/icons/disc-3.svg"),
-            Self::PanelLeft => include_bytes!("../../assets/icons/panel-left.svg"),
             Self::Plus => include_bytes!("../../assets/icons/plus.svg"),
             Self::Minus => include_bytes!("../../assets/icons/minus.svg"),
             Self::ChevronLeft => include_bytes!("../../assets/icons/chevron-left.svg"),
@@ -53,7 +40,6 @@ impl Icon {
             Self::Check => include_bytes!("../../assets/icons/check.svg"),
             Self::Search => include_bytes!("../../assets/icons/search.svg"),
             Self::Refresh => include_bytes!("../../assets/icons/refresh-cw.svg"),
-            Self::StarFilled => include_bytes!("../../assets/icons/star-filled.svg"),
             Self::Ellipsis => include_bytes!("../../assets/icons/ellipsis.svg"),
             Self::X => include_bytes!("../../assets/icons/x.svg"),
             Self::Music => include_bytes!("../../assets/icons/music.svg"),
@@ -64,8 +50,6 @@ impl Icon {
             Self::Shuffle => include_bytes!("../../assets/icons/shuffle.svg"),
             Self::Repeat => include_bytes!("../../assets/icons/repeat.svg"),
             Self::Repeat1 => include_bytes!("../../assets/icons/repeat-1.svg"),
-            Self::Heart => include_bytes!("../../assets/icons/heart.svg"),
-            Self::HeartFilled => include_bytes!("../../assets/icons/heart-filled.svg"),
             Self::Lyrics => include_bytes!("../../assets/icons/mic-vocal.svg"),
             Self::Queue => include_bytes!("../../assets/icons/list.svg"),
             Self::Maximize => include_bytes!("../../assets/icons/maximize-2.svg"),

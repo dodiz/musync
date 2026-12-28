@@ -20,6 +20,29 @@ pub struct TrayState {
 struct MusyncTray {
     state: TrayState,
     tx: Sender<TrayCommand>,
+    icon: Vec<ksni::Icon>,
+}
+
+fn load_tray_icon() -> Vec<ksni::Icon> {
+    let bytes = include_bytes!("../assets/tray-icon.png");
+    let Ok(img) = image::load_from_memory(bytes) else {
+        return Vec::new();
+    };
+    let rgba = img.into_rgba8();
+    let (w, h) = rgba.dimensions();
+    let mut argb = Vec::with_capacity((w * h * 4) as usize);
+    for px in rgba.pixels() {
+        let [r, g, b, a] = px.0;
+        argb.push(a);
+        argb.push(r);
+        argb.push(g);
+        argb.push(b);
+    }
+    vec![ksni::Icon {
+        width: w as i32,
+        height: h as i32,
+        data: argb,
+    }]
 }
 
 impl ksni::Tray for MusyncTray {
@@ -32,7 +55,11 @@ impl ksni::Tray for MusyncTray {
     }
 
     fn icon_name(&self) -> String {
-        "audio-x-generic".to_string()
+        String::new()
+    }
+
+    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        self.icon.clone()
     }
 
     fn activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
@@ -113,6 +140,7 @@ impl TrayHandle {
         let tray = MusyncTray {
             state: TrayState::default(),
             tx,
+            icon: load_tray_icon(),
         };
         let handle = tray.spawn().ok();
         Self { handle }

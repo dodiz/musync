@@ -10,8 +10,6 @@ pub const FS_SECTION: f32 = 18.0;
 pub const FS_TITLE: f32 = 32.0;
 pub const FS_DISPLAY: f32 = 36.0;
 
-pub const SIDEBAR_W: f32 = 240.0;
-pub const SIDEBAR_COLLAPSED_W: f32 = 68.0;
 pub const TOPBAR_H: f32 = 60.0;
 pub const PLAYER_H: f32 = 86.0;
 pub const PANEL_W: f32 = 320.0;

@@ -15,12 +15,9 @@ use crate::ui::widgets::{cover_tile, empty_state, icon_btn, pill_btn, seek_bar, 
 pub fn render_page(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> AnyElement {
     match app.route.clone() {
         Route::Library => render_library(app, pal, cx),
-        Route::Folders => render_folders(app, pal, cx),
-        Route::Playlists => render_playlists(app, pal, cx),
         Route::Playlist(id) => render_playlist_detail(app, pal, &id, cx),
         Route::Album(id) => render_album_detail(app, pal, &id, cx),
         Route::Artist(id) => render_artist_detail(app, pal, &id, cx),
-        Route::Recent => render_recent(app, pal, cx),
         Route::Search => render_search(app, pal, cx),
         Route::Settings => render_settings(app, pal, cx),
     }
@@ -55,8 +52,8 @@ fn render_library(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>
     let track_count = app.library.tracks.len();
     let album_count = app.library.albums.len();
     let artist_count = app.library.artists.len();
-    let liked_count = app.liked_tracks.len();
     let pl_count = app.all_playlists().len();
+    let folder_count = app.library.folders.len();
 
     let mut tabs_row = div()
         .flex()
@@ -71,8 +68,8 @@ fn render_library(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>
             LibraryTab::Tracks => format!("Tracks ({track_count})"),
             LibraryTab::Albums => format!("Albums ({album_count})"),
             LibraryTab::Artists => format!("Artists ({artist_count})"),
-            LibraryTab::Liked => format!("Liked ({liked_count})"),
             LibraryTab::Playlists => format!("Playlists ({pl_count})"),
+            LibraryTab::Folders => format!("Folders ({folder_count})"),
         };
         let e = entity.clone();
         tabs_row = tabs_row.child(
@@ -116,20 +113,12 @@ fn render_library(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>
     }
 
     let body = match app.library_tab {
-        LibraryTab::Tracks | LibraryTab::Liked => {
+        LibraryTab::Tracks => {
             let tracks = app.current_visible_tracks();
             if tracks.is_empty() {
                 empty_state(
-                    if app.library_tab == LibraryTab::Liked {
-                        "No liked tracks yet"
-                    } else {
-                        "Your library is empty"
-                    },
-                    if app.library_tab == LibraryTab::Liked {
-                        "Click the heart on any playing track to save it here."
-                    } else {
-                        "Add a local music folder from the sidebar to start indexing."
-                    },
+                    "Your library is empty",
+                    "Add a local music folder from the Folders tab to start indexing.",
                     pal,
                 )
                 .into_any_element()
@@ -147,22 +136,57 @@ fn render_library(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>
             let pls = app.all_playlists();
             render_playlist_grid(pal, pls, cx)
         }
+        LibraryTab::Folders => render_folders(app, pal, cx),
     };
 
     let sel_bar = render_selection_bar(app, pal, cx);
+    let new_pl_e = entity.clone();
+    let add_folder_e = entity;
+    let show_new_pl = app.library_tab == LibraryTab::Playlists;
+    let show_add_folder = app.library_tab == LibraryTab::Folders;
 
     div()
         .size_full()
         .px(px(28.0))
-        .pt(px(22.0))
+        .pt(px(14.0))
         .flex()
         .flex_col()
-        .child(page_header(
-            "Library",
-            "Indexed from your local folders",
-            pal,
-        ))
-        .child(tabs_row)
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(tabs_row)
+                .when(show_new_pl, |d| {
+                    d.child(pill_btn(
+                        "lib-new-pl",
+                        "New Playlist",
+                        true,
+                        pal,
+                        move |_, cx| {
+                            new_pl_e.update(cx, |a, cx| {
+                                a.modal = Some(ModalState::NewPlaylist {
+                                    name: String::new(),
+                                });
+                                cx.notify();
+                            });
+                        },
+                    ))
+                })
+                .when(show_add_folder, |d| {
+                    d.child(pill_btn(
+                        "lib-add-folder",
+                        "Add Folder",
+                        true,
+                        pal,
+                        move |_, cx| {
+                            add_folder_e.update(cx, |a, cx| a.add_folder_dialog(cx));
+                        },
+                    ))
+                }),
+        )
         .when_some(sel_bar, |d, bar| d.child(bar))
         .child(div().flex_1().min_h_0().w_full().child(body))
         .into_any_element()
@@ -664,9 +688,8 @@ fn render_playlist_grid(
 
 fn render_folders(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> AnyElement {
     let entity = cx.entity().clone();
-    let add_e = entity.clone();
 
-    let mut cards = div().flex().flex_col().gap(px(12.0)).mt(px(18.0));
+    let mut cards = div().flex().flex_col().gap(px(12.0)).pb(px(24.0));
     if app.library.folders.is_empty() {
         cards = cards.child(empty_state(
             "No local folders yet",
@@ -703,7 +726,12 @@ fn render_folders(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) ->
                             .gap(px(4.0))
                             .cursor_pointer()
                             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                open_e.update(cx, |a, cx| a.navigate(Route::Library, cx));
+                                open_e.update(cx, |a, cx| {
+                                    a.library_tab = LibraryTab::Tracks;
+                                    a.active_index = 0;
+                                    a.selected_ids.clear();
+                                    cx.notify();
+                                });
                             })
                             .child(
                                 div()
@@ -761,76 +789,7 @@ fn render_folders(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) ->
         .id("folders-scroll")
         .size_full()
         .overflow_y_scroll()
-        .px(px(28.0))
-        .py(px(22.0))
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(page_header(
-                    "Folders",
-                    "Local music directories with live recursive sync",
-                    pal,
-                ))
-                .child(pill_btn(
-                    "folders-add",
-                    "Add Folder",
-                    true,
-                    pal,
-                    move |_, cx| {
-                        add_e.update(cx, |a, cx| a.add_folder_dialog(cx));
-                    },
-                )),
-        )
         .child(cards)
-        .into_any_element()
-}
-
-fn render_playlists(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> AnyElement {
-    let entity = cx.entity().clone();
-    let new_e = entity;
-    let pls = app.all_playlists();
-    div()
-        .size_full()
-        .px(px(28.0))
-        .pt(px(22.0))
-        .flex()
-        .flex_col()
-        .gap(px(16.0))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(page_header(
-                    "Playlists",
-                    "App playlists and portable .m3u8 files",
-                    pal,
-                ))
-                .child(pill_btn(
-                    "pls-new",
-                    "New Playlist",
-                    true,
-                    pal,
-                    move |_, cx| {
-                        new_e.update(cx, |a, cx| {
-                            a.modal = Some(ModalState::NewPlaylist {
-                                name: String::new(),
-                            });
-                            cx.notify();
-                        });
-                    },
-                )),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .child(render_playlist_grid(pal, pls, cx)),
-        )
         .into_any_element()
 }
 
@@ -1029,55 +988,6 @@ fn render_artist_detail(
                 .min_h_0()
                 .child(render_virtual_track_list(app, pal, art.tracks, cx)),
         )
-        .into_any_element()
-}
-
-fn render_recent(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> AnyElement {
-    let tracks = app.current_visible_tracks();
-    let entity = cx.entity().clone();
-    let sel_bar = render_selection_bar(app, pal, cx);
-
-    div()
-        .size_full()
-        .px(px(28.0))
-        .pt(px(22.0))
-        .flex()
-        .flex_col()
-        .gap(px(14.0))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(page_header(
-                    "Recent",
-                    "Tracks played for at least 5 seconds",
-                    pal,
-                ))
-                .when(!tracks.is_empty(), |d| {
-                    d.child(pill_btn(
-                        "rec-clear",
-                        "Clear History",
-                        false,
-                        pal,
-                        move |_, cx| {
-                            entity.update(cx, |a, cx| {
-                                let _ = a.store.lock().clear_history();
-                                a.history_ids.clear();
-                                a.toast("History cleared");
-                                cx.notify();
-                            });
-                        },
-                    ))
-                }),
-        )
-        .when_some(sel_bar, |d, b| d.child(b))
-        .child(div().flex_1().min_h_0().child(if tracks.is_empty() {
-            empty_state("No listening history", "Play a track to see it here.", pal)
-                .into_any_element()
-        } else {
-            render_virtual_track_list(app, pal, tracks, cx)
-        }))
         .into_any_element()
 }
 
