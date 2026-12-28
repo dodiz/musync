@@ -236,12 +236,9 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
             .into_any_element()
     };
 
-    div()
-        .w_full()
-        .h(px(TOPBAR_H))
-        .flex_shrink_0()
-        .px(px(14.0))
-        .bg(pal.bg)
+    let left_group = div()
+        .flex_1()
+        .min_w_0()
         .flex()
         .items_center()
         .gap(px(8.0))
@@ -310,66 +307,72 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
                 },
             )
             .into_any_element(),
+        ));
+
+    let search_bar = div()
+        .id("topbar-search")
+        .flex_1()
+        .min_w(px(140.0))
+        .max_w(px(420.0))
+        .h(px(36.0))
+        .px(px(12.0))
+        .rounded(px(18.0))
+        .bg(pal.bg_elevated)
+        .border_1()
+        .border_color(if app.search_focused || tb_focus(3) {
+            Palette::alpha(pal.primary, 0.9)
+        } else {
+            Palette::alpha(pal.bg_elevated, 0.0)
+        })
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            cx.stop_propagation();
+            search_e.update(cx, |a, cx| {
+                a.focus_zone = FocusZone::Topbar;
+                a.topbar_index = 3;
+                a.search_focused = true;
+                a.search_input.focus_end(&a.search_query);
+                cx.notify();
+            });
+        })
+        .child(render_icon(Icon::Search, 15.0, pal.muted))
+        .child(render_input_text(
+            &app.search_query,
+            "Search local tracks, albums, artists…  (/)",
+            app.search_input,
+            app.search_focused,
+            FS_META,
+            pal,
         ))
-        .child(
-            div()
-                .id("topbar-search")
-                .flex_1()
-                .min_w(px(110.0))
-                .max_w(px(420.0))
-                .h(px(36.0))
-                .px(px(12.0))
-                .rounded(px(18.0))
-                .bg(pal.bg_elevated)
-                .border_1()
-                .border_color(if app.search_focused || tb_focus(3) {
-                    Palette::alpha(pal.primary, 0.9)
-                } else {
-                    Palette::alpha(pal.bg_elevated, 0.0)
-                })
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .cursor_pointer()
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    cx.stop_propagation();
-                    search_e.update(cx, |a, cx| {
-                        a.focus_zone = FocusZone::Topbar;
-                        a.topbar_index = 3;
-                        a.search_focused = true;
-                        a.search_input.focus_end(&a.search_query);
+        .when(!app.search_query.is_empty(), |d| {
+            let clr_e = entity.clone();
+            d.child(icon_btn(
+                "tb-search-clear",
+                Icon::X,
+                false,
+                pal,
+                22.0,
+                13.0,
+                move |_, cx| {
+                    clr_e.update(cx, |a, cx| {
+                        a.search_query.clear();
+                        a.run_search();
                         cx.notify();
                     });
-                })
-                .child(render_icon(Icon::Search, 15.0, pal.muted))
-                .child(render_input_text(
-                    &app.search_query,
-                    "Search local tracks, albums, artists…  (/)",
-                    app.search_input,
-                    app.search_focused,
-                    FS_META,
-                    pal,
-                ))
-                .when(!app.search_query.is_empty(), |d| {
-                    let clr_e = entity.clone();
-                    d.child(icon_btn(
-                        "tb-search-clear",
-                        Icon::X,
-                        false,
-                        pal,
-                        22.0,
-                        13.0,
-                        move |_, cx| {
-                            clr_e.update(cx, |a, cx| {
-                                a.search_query.clear();
-                                a.run_search();
-                                cx.notify();
-                            });
-                        },
-                    ))
-                }),
-        )
-        .child(div().flex_1())
+                },
+            ))
+        });
+
+    let right_group = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .justify_end()
+        .gap(px(8.0))
         .child(wrap_tb(
             tb_focus(4),
             icon_btn(
@@ -428,7 +431,20 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
                 )
                 .into_any_element()
             },
-        ))
+        ));
+
+    div()
+        .w_full()
+        .h(px(TOPBAR_H))
+        .flex_shrink_0()
+        .px(px(14.0))
+        .bg(pal.bg)
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .child(left_group)
+        .child(search_bar)
+        .child(right_group)
         .into_any_element()
 }
 
