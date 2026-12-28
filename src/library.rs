@@ -764,6 +764,17 @@ pub fn spawn_scanner(store: Arc<Mutex<Store>>) -> ScannerHandle {
                 }
                 recv(watch_rx) -> msg => {
                     if let Ok(Ok(ev)) = msg {
+                        let is_mutation = matches!(
+                            ev.kind,
+                            notify::EventKind::Create(_)
+                                | notify::EventKind::Remove(_)
+                                | notify::EventKind::Modify(notify::event::ModifyKind::Data(_))
+                                | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
+                                | notify::EventKind::Modify(notify::event::ModifyKind::Any)
+                        );
+                        if !is_mutation {
+                            continue;
+                        }
                         let relevant = ev.paths.iter().any(|p| {
                             let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
                             if name.starts_with('.') {

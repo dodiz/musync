@@ -1137,9 +1137,25 @@ impl MusyncApp {
                     tracks,
                     folder_playlists,
                 } => {
+                    let changed = tracks.len() != self.library.tracks.len()
+                        || tracks.iter().any(|t| {
+                            self.library
+                                .track_by_id
+                                .get(&t.id)
+                                .and_then(|&i| self.library.tracks.get(i))
+                                .map(|old| {
+                                    old.last_modified != t.last_modified
+                                        || old.size != t.size
+                                        || old.has_embedded_cover != t.has_embedded_cover
+                                        || old.sibling_cover_path != t.sibling_cover_path
+                                })
+                                .unwrap_or(true)
+                        });
                     self.scanning = false;
                     self.library = LibrarySnapshot::build(folders, tracks, folder_playlists);
-                    self.covers.clear();
+                    if changed {
+                        self.covers.clear();
+                    }
                     if !self.search_query.is_empty() {
                         self.run_search();
                     }
@@ -1356,6 +1372,10 @@ impl MusyncApp {
             if self.side_panel != SidePanel::None {
                 self.side_panel = SidePanel::None;
                 cx.notify();
+                return;
+            }
+            if self.route == Route::Settings {
+                self.navigate(Route::Library, cx);
                 return;
             }
             return;
