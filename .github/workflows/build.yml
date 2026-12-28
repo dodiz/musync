@@ -52,7 +52,7 @@ jobs:
       - name: Package for Arch Linux (pacman)
         run: |
           set -euo pipefail
-          PKGVER=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
+          PKGVER=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([0-9]+\.[0-9]+).*/\1/')
           PKGREL=1
           PKGNAME=musync
           ARCH=x86_64
