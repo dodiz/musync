@@ -1741,7 +1741,7 @@ impl MusyncApp {
     pub fn handle_key_down(
         &mut self,
         ev: &KeyDownEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let key = ev.keystroke.key.as_str();
@@ -2128,6 +2128,7 @@ impl MusyncApp {
                             "left" if is_grid => {
                                 if count > 0 {
                                     self.active_index = self.active_index.saturating_sub(1);
+                                    self.scroll_grid_item_into_view(window, cx);
                                     cx.notify();
                                 }
                                 return;
@@ -2135,6 +2136,7 @@ impl MusyncApp {
                             "right" if is_grid => {
                                 if count > 0 {
                                     self.active_index = (self.active_index + 1).min(count - 1);
+                                    self.scroll_grid_item_into_view(window, cx);
                                     cx.notify();
                                 }
                                 return;
@@ -2144,6 +2146,7 @@ impl MusyncApp {
                                     self.focus_zone = FocusZone::Tabs;
                                 } else {
                                     self.active_index = self.active_index.saturating_sub(cols);
+                                    self.scroll_grid_item_into_view(window, cx);
                                 }
                                 cx.notify();
                                 return;
@@ -2151,6 +2154,7 @@ impl MusyncApp {
                             "down" | "j" => {
                                 if count > 0 {
                                     self.active_index = (self.active_index + cols).min(count - 1);
+                                    self.scroll_grid_item_into_view(window, cx);
                                     cx.notify();
                                 }
                                 return;
@@ -2324,6 +2328,36 @@ impl MusyncApp {
     fn jump_active(&mut self, delta: isize, cx: &mut Context<Self>) {
         let next = (self.active_index as isize + delta).max(0) as usize;
         self.move_active(next, false, cx);
+    }
+
+    fn scroll_grid_item_into_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cols = self.grid_columns().max(1);
+        let row = self.active_index / cols;
+        let (row_h, card_h) = match self.library_tab {
+            LibraryTab::Albums => (238.0, 222.0),
+            LibraryTab::Artists => (232.0, 216.0),
+            LibraryTab::Playlists => (76.0, 64.0),
+            LibraryTab::Folders => (92.0, 80.0),
+            LibraryTab::Tracks => return,
+        };
+        let item_top = row as f32 * row_h;
+        let item_bottom = item_top + card_h;
+        let max_y: f32 = f32::from(self.page_scroll.max_offset().y).max(0.0);
+        if max_y <= 0.5 {
+            return;
+        }
+        let view_h: f32 = f32::from(self.page_scroll.bounds().size.height).max(200.0);
+        let cur_scroll = (-f32::from(self.page_scroll.offset().y)).clamp(0.0, max_y);
+        let pad = 16.0;
+        let new_scroll = if item_top < cur_scroll + pad {
+            (item_top - pad).clamp(0.0, max_y)
+        } else if item_bottom > cur_scroll + view_h - pad {
+            (item_bottom - view_h + pad).clamp(0.0, max_y)
+        } else {
+            return;
+        };
+        self.page_spring
+            .scroll_to(&self.page_scroll, -new_scroll, cx.entity_id(), window);
     }
 }
 

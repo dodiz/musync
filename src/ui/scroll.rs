@@ -29,6 +29,25 @@ impl SpringScroll {
         self.overscroll_y
     }
 
+    pub fn scroll_to(
+        &mut self,
+        handle: &ScrollHandle,
+        target_y: f32,
+        entity_id: EntityId,
+        window: &mut Window,
+    ) {
+        let max_y: f32 = f32::from(handle.max_offset().y).max(0.0);
+        let actual_y: f32 = f32::from(handle.offset().y);
+        if !self.active {
+            self.current_y = actual_y;
+            self.velocity = 0.0;
+            self.last_frame = Some(Instant::now());
+        }
+        self.target_y = target_y.clamp(-max_y, 0.0);
+        self.active = true;
+        window.on_next_frame(move |_, cx| cx.notify(entity_id));
+    }
+
     pub fn reset(&mut self) {
         self.target_y = 0.0;
         self.current_y = 0.0;
