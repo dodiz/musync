@@ -76,4 +76,4 @@ cargo clippy --all-targets -- -D warnings
 
 ## License
 
-Apache-2.0 — see [license](license).
+Unlicense — see [license](license).

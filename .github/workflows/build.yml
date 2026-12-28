@@ -81,7 +81,7 @@ jobs:
           packager = GitHub Actions <actions@github.com>
           size = ${SIZE}
           arch = x86_64
-          license = Apache-2.0
+          license = Unlicense
           depend = alsa-lib
           depend = dbus
           depend = fontconfig
@@ -125,7 +125,7 @@ jobs:
           Version:        ${PKGVER}
           Release:        ${PKGREL}
           Summary:        Offline local folder desktop music player (Rust + GPUI)
-          License:        Apache-2.0
+          License:        Unlicense
           Requires:       alsa-lib, dbus-libs, fontconfig, libxcb, libxkbcommon, libxkbcommon-x11, vulkan-loader, wayland-client
 
           %description
