@@ -46,7 +46,7 @@ pub fn render_root(app: &mut MusyncApp, cx: &mut Context<MusyncApp>) -> AnyEleme
             let e = entity.clone();
             move |_, _, cx| {
                 e.update(cx, |a, cx| {
-                    if a.context_menu.take().is_some() {
+                    if a.context_menu.take().is_some() || a.playlist_menu.take().is_some() {
                         cx.notify();
                     }
                     if a.search_focused {
@@ -91,6 +91,9 @@ pub fn render_root(app: &mut MusyncApp, cx: &mut Context<MusyncApp>) -> AnyEleme
 
     if let Some(menu) = app.context_menu.clone() {
         root = root.child(render_context_menu(app, pal, menu, cx));
+    }
+    if let Some(pmenu) = app.playlist_menu.clone() {
+        root = root.child(render_playlist_menu(app, pal, pmenu, cx));
     }
     if let Some(modal) = app.modal.clone() {
         root = root.child(render_modal(app, pal, modal, cx));
@@ -1086,6 +1089,92 @@ fn render_context_menu(
         .into_any_element()
 }
 
+fn render_playlist_menu(
+    app: &MusyncApp,
+    pal: Palette,
+    menu: crate::ui::state::PlaylistMenuState,
+    cx: &mut Context<MusyncApp>,
+) -> AnyElement {
+    let entity = cx.entity().clone();
+    let max_x = (app.viewport_w - 208.0).max(12.0);
+    let max_y = (app.viewport_h - 140.0).max(12.0);
+    let mut box_el = div()
+        .absolute()
+        .left(px(menu.x.clamp(12.0, max_x)))
+        .top(px(menu.y.clamp(12.0, max_y)))
+        .w(px(196.0))
+        .p(px(6.0))
+        .rounded(px(10.0))
+        .bg(pal.card)
+        .border_1()
+        .border_color(pal.border)
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        });
+
+    type MenuAction = Box<dyn Fn(&mut MusyncApp, &mut Context<MusyncApp>)>;
+    let item = |id: &str, label: &str, danger: bool, f: MenuAction| {
+        let e = entity.clone();
+        div()
+            .id(id.to_string())
+            .w_full()
+            .px(px(10.0))
+            .py(px(8.0))
+            .rounded(px(7.0))
+            .text_size(px(FS_META))
+            .text_color(if danger { pal.danger } else { pal.fg })
+            .cursor_pointer()
+            .hover(move |s| s.bg(pal.card_hover))
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                e.update(cx, |a, cx| {
+                    a.playlist_menu = None;
+                    f(a, cx);
+                });
+            })
+            .child(label.to_string())
+    };
+
+    let pid_play = menu.playlist_id.clone();
+    box_el = box_el.child(item(
+        "pctx-play",
+        "Play",
+        false,
+        Box::new(move |a, cx| {
+            let tracks = a.playlist_tracks(&pid_play);
+            if !tracks.is_empty() {
+                a.play_queue_from(tracks, 0, cx);
+            }
+        }),
+    ));
+
+    let pid_ren = menu.playlist_id.clone();
+    box_el = box_el.child(item(
+        "pctx-rename",
+        "Rename…",
+        false,
+        Box::new(move |a, cx| a.open_rename_playlist(&pid_ren, cx)),
+    ));
+
+    let pid_del = menu.playlist_id;
+    box_el = box_el.child(item(
+        "pctx-delete",
+        "Delete",
+        true,
+        Box::new(move |a, cx| a.delete_playlist(&pid_del, cx)),
+    ));
+
+    box_el
+        .with_animation(
+            "pl-ctx-menu-in",
+            Animation::new(Duration::from_millis(140)).with_easing(ease_out_quint()),
+            move |d, t| d.opacity(t).mt(px((1.0 - t) * 6.0)),
+        )
+        .into_any_element()
+}
+
 fn render_modal(
     app: &MusyncApp,
     pal: Palette,
@@ -1096,6 +1185,68 @@ fn render_modal(
     let close_e = entity.clone();
 
     let card = match modal {
+        ModalState::RenamePlaylist { id, name } => {
+            let save_e = entity.clone();
+            let cancel_e = entity;
+            let name_clone = name.clone();
+            div()
+                .w(px(380.0))
+                .p(px(20.0))
+                .rounded(px(14.0))
+                .bg(pal.card)
+                .border_1()
+                .border_color(pal.border)
+                .flex()
+                .flex_col()
+                .gap(px(14.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .text_size(px(FS_HEADING))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .child("Rename Playlist"),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(38.0))
+                        .px(px(12.0))
+                        .rounded(px(8.0))
+                        .bg(pal.bg)
+                        .border_1()
+                        .border_color(pal.primary)
+                        .flex()
+                        .items_center()
+                        .child(render_input_text(
+                            &name,
+                            "Playlist name…",
+                            app.modal_input,
+                            true,
+                            FS_BODY,
+                            pal,
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .child(pill_btn("m-cancel", "Cancel", false, pal, move |_, cx| {
+                            cancel_e.update(cx, |a, cx| {
+                                a.modal_input.reset();
+                                a.modal = None;
+                                cx.notify();
+                            });
+                        }))
+                        .child(pill_btn("m-rename", "Save", true, pal, move |_, cx| {
+                            save_e.update(cx, |a, cx| {
+                                a.modal_input.reset();
+                                a.rename_playlist(&id, name_clone.clone(), cx);
+                                a.modal = None;
+                            });
+                        })),
+                )
+        }
         ModalState::NewPlaylist { name } => {
             let create_e = entity.clone();
             let cancel_e = entity;

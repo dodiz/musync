@@ -757,7 +757,12 @@ fn render_playlist_grid(
 
         let is_focused = app.focus_zone == FocusZone::Content && i == app.active_index;
         let e = entity.clone();
+        let e_ctx = entity.clone();
+        let e_play = entity.clone();
         let pid = pl.id.clone();
+        let pid_ctx = pl.id.clone();
+        let pid_play = pl.id.clone();
+        let group_name = format!("pl-card-grp-{i}");
         let bg = if is_focused {
             Palette::alpha(pal.fg, 0.14)
         } else {
@@ -772,6 +777,7 @@ fn render_playlist_grid(
         };
         div()
             .id(format!("pl-card-{i}"))
+            .group(group_name.clone())
             .flex_1()
             .min_w_0()
             .h(px(64.0))
@@ -792,12 +798,22 @@ fn render_playlist_grid(
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 e.update(cx, |a, cx| a.navigate(Route::Playlist(pid.clone()), cx));
             })
+            .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
+                cx.stop_propagation();
+                e_ctx.update(cx, |a, cx| {
+                    a.open_playlist_menu(
+                        ev.position.x.into(),
+                        ev.position.y.into(),
+                        pid_ctx.clone(),
+                        cx,
+                    );
+                });
+            })
             .child(cover_box)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .pr(px(14.0))
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
@@ -815,6 +831,33 @@ fn render_playlist_grid(
                             .text_color(pal.muted)
                             .child(count_label),
                     ),
+            )
+            .child(
+                div()
+                    .id(format!("pl-play-{i}"))
+                    .mr(px(12.0))
+                    .w(px(36.0))
+                    .h(px(36.0))
+                    .flex_shrink_0()
+                    .rounded(px(18.0))
+                    .bg(pal.primary)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .opacity(if is_focused { 1.0 } else { 0.0 })
+                    .group_hover(group_name, |s| s.opacity(1.0))
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        cx.stop_propagation();
+                        e_play.update(cx, |a, cx| {
+                            let tracks = a.playlist_tracks(&pid_play);
+                            if !tracks.is_empty() {
+                                a.play_queue_from(tracks, 0, cx);
+                            }
+                        });
+                    })
+                    .pl(px(2.0))
+                    .child(render_icon(Icon::PlayFilled, 15.0, pal.primary_fg)),
             )
             .into_any_element()
     };
@@ -979,11 +1022,13 @@ fn render_playlist_detail(
     let tracks = app.current_visible_tracks();
     let entity = cx.entity().clone();
     let play_e = entity.clone();
+    let ren_e = entity.clone();
     let pin_e = entity.clone();
     let del_e = entity;
     let tracks_play = tracks.clone();
     let href = format!("/playlist/{id}");
     let is_pinned = app.pinned.iter().any(|p| p.href == href);
+    let pid_ren = pl.id.clone();
     let pid_del = pl.id.clone();
     let pl_name = pl.name.clone();
     let sel_bar = render_selection_bar(app, pal, cx);
@@ -1012,6 +1057,9 @@ fn render_playlist_detail(
                         .child(pill_btn("pl-play", "Play All", true, pal, move |_, cx| {
                             play_e
                                 .update(cx, |a, cx| a.play_queue_from(tracks_play.clone(), 0, cx));
+                        }))
+                        .child(pill_btn("pl-rename", "Rename", false, pal, move |_, cx| {
+                            ren_e.update(cx, |a, cx| a.open_rename_playlist(&pid_ren, cx));
                         }))
                         .child(pill_btn(
                             "pl-pin",

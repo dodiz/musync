@@ -101,8 +101,20 @@ pub struct ContextMenuState {
 }
 
 #[derive(Clone, Debug)]
+pub struct PlaylistMenuState {
+    pub x: f32,
+    pub y: f32,
+    pub playlist_id: String,
+}
+
+#[derive(Clone, Debug)]
+#[allow(clippy::enum_variant_names)]
 pub enum ModalState {
     NewPlaylist {
+        name: String,
+    },
+    RenamePlaylist {
+        id: String,
         name: String,
     },
     AddToPlaylist {
@@ -182,6 +194,7 @@ pub struct MusyncApp {
 
     // Overlays
     pub context_menu: Option<ContextMenuState>,
+    pub playlist_menu: Option<PlaylistMenuState>,
     pub modal: Option<ModalState>,
     pub toast: Option<Toast>,
     pub last_mpris_sync: Instant,
@@ -321,6 +334,7 @@ impl MusyncApp {
             page_scroll: ScrollHandle::new(),
             queue_active_index: 0,
             context_menu: None,
+            playlist_menu: None,
             modal: None,
             toast: None,
             last_mpris_sync: Instant::now(),
@@ -381,6 +395,7 @@ impl MusyncApp {
             self.selection_anchor = None;
             self.selected_ids.clear();
             self.context_menu = None;
+            self.playlist_menu = None;
             self.page_scroll
                 .set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
             cx.notify();
@@ -394,6 +409,7 @@ impl MusyncApp {
             self.active_index = 0;
             self.selected_ids.clear();
             self.context_menu = None;
+            self.playlist_menu = None;
             cx.notify();
         }
     }
@@ -405,6 +421,7 @@ impl MusyncApp {
             self.active_index = 0;
             self.selected_ids.clear();
             self.context_menu = None;
+            self.playlist_menu = None;
             cx.notify();
         }
     }
@@ -1225,6 +1242,96 @@ impl MusyncApp {
         }
     }
 
+    pub fn playlist_tracks(&self, playlist_id: &str) -> Vec<Track> {
+        let Some(pl) = self.find_playlist(playlist_id) else {
+            return Vec::new();
+        };
+        pl.track_ids
+            .iter()
+            .filter_map(|id| self.library.track_by_id.get(id))
+            .filter_map(|&idx| self.library.tracks.get(idx).cloned())
+            .collect()
+    }
+
+    pub fn open_rename_playlist(&mut self, playlist_id: &str, cx: &mut Context<Self>) {
+        let Some(pl) = self.find_playlist(playlist_id) else {
+            return;
+        };
+        let name = pl.name;
+        self.modal_input.focus_end(&name);
+        self.modal = Some(ModalState::RenamePlaylist {
+            id: playlist_id.to_string(),
+            name,
+        });
+        cx.notify();
+    }
+
+    pub fn rename_playlist(&mut self, playlist_id: &str, new_name: String, cx: &mut Context<Self>) {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let href = format!("/playlist/{playlist_id}");
+        if let Some(pl) = self.app_playlists.iter_mut().find(|p| p.id == playlist_id) {
+            if pl.name == trimmed {
+                return;
+            }
+            pl.name = trimmed.to_string();
+            pl.updated_at = now_ms();
+            let _ = self.store.lock().save_playlist(pl);
+            if let Some(pin) = self.pinned.iter_mut().find(|p| p.href == href) {
+                pin.title = trimmed.to_string();
+            }
+            self.toast("Playlist renamed");
+            cx.notify();
+            return;
+        }
+        if let Some(pl) = self
+            .library
+            .folder_playlists
+            .iter_mut()
+            .find(|p| p.id == playlist_id)
+        {
+            if pl.name == trimmed {
+                return;
+            }
+            let new_filename = sanitize_playlist_filename(trimmed);
+            if let Some(old_path_str) = pl.file_path.clone() {
+                let old_path = std::path::Path::new(&old_path_str);
+                if let Some(parent) = old_path.parent() {
+                    let new_path = parent.join(&new_filename);
+                    if new_path != old_path && !new_path.exists() {
+                        let _ = std::fs::rename(old_path, &new_path);
+                        pl.file_path = Some(new_path.to_string_lossy().to_string());
+                        if let Some(dir) = pl.dir_path.as_deref()
+                            && let Ok(rel) = new_path.strip_prefix(dir)
+                        {
+                            pl.relative_path = Some(rel.to_string_lossy().to_string());
+                        }
+                    }
+                }
+            }
+            pl.name = trimmed.to_string();
+            if let Some(pin) = self.pinned.iter_mut().find(|p| p.href == href) {
+                pin.title = trimmed.to_string();
+            }
+            self.toast("Playlist renamed");
+            cx.notify();
+        }
+    }
+
+    pub fn open_playlist_menu(
+        &mut self,
+        x: f32,
+        y: f32,
+        playlist_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu = None;
+        self.playlist_menu = Some(PlaylistMenuState { x, y, playlist_id });
+        cx.notify();
+    }
+
     pub fn delete_playlist(&mut self, playlist_id: &str, cx: &mut Context<Self>) {
         if let Some(pos) = self.app_playlists.iter().position(|p| p.id == playlist_id) {
             self.app_playlists.remove(pos);
@@ -1317,6 +1424,7 @@ impl MusyncApp {
             Route::Playlist(id) => Some(id.clone()),
             _ => None,
         };
+        self.playlist_menu = None;
         self.context_menu = Some(ContextMenuState {
             x,
             y,
@@ -1593,6 +1701,17 @@ impl MusyncApp {
                     cx.notify();
                     return;
                 }
+                ModalState::RenamePlaylist { id, mut name } => {
+                    if key == "enter" {
+                        self.modal_input.reset();
+                        self.rename_playlist(&id, name, cx);
+                        return;
+                    }
+                    apply_text_input_key(&mut name, &mut self.modal_input, ev, cx);
+                    self.modal = Some(ModalState::RenamePlaylist { id, name });
+                    cx.notify();
+                    return;
+                }
                 ModalState::AddToPlaylist {
                     tracks,
                     mut new_name,
@@ -1668,7 +1787,7 @@ impl MusyncApp {
 
         // 3. Layered Escape dismiss
         if key == "escape" {
-            if self.context_menu.take().is_some() {
+            if self.context_menu.take().is_some() || self.playlist_menu.take().is_some() {
                 cx.notify();
                 return;
             }
