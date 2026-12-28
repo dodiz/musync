@@ -1,5 +1,7 @@
 # Musync
 
+![](preview.png)
+
 A fast, offline-first desktop music player written in **Rust** with **GPUI**, built for **Linux / Wayland first (Hyprland)**.
 
 - Native GPU-accelerated UI (`gpui` + `wgpu` / Vulkan) with automatic Wayland fractional scaling
