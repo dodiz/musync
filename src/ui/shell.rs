@@ -14,8 +14,9 @@ use crate::theme::{
 use crate::ui::fullscreen;
 use crate::ui::icons::{Icon, render_icon};
 use crate::ui::pages;
+use crate::ui::scroll::smooth_scroll_container;
 use crate::ui::state::{FocusZone, InputCursor, ModalState, MusyncApp, Route, SidePanel};
-use crate::ui::widgets::{cover_tile, icon_btn, pill_btn, seek_bar};
+use crate::ui::widgets::{cover_tile, icon_btn, icon_btn_tip, make_tooltip, pill_btn, seek_bar};
 
 pub fn render_root(app: &mut MusyncApp, cx: &mut Context<MusyncApp>) -> AnyElement {
     let pal = app.palette();
@@ -46,7 +47,10 @@ pub fn render_root(app: &mut MusyncApp, cx: &mut Context<MusyncApp>) -> AnyEleme
             let e = entity.clone();
             move |_, _, cx| {
                 e.update(cx, |a, cx| {
-                    if a.context_menu.take().is_some() || a.playlist_menu.take().is_some() {
+                    if a.context_menu.take().is_some()
+                        || a.playlist_menu.take().is_some()
+                        || a.tab_menu.take().is_some()
+                    {
                         cx.notify();
                     }
                     if a.search_focused {
@@ -94,6 +98,9 @@ pub fn render_root(app: &mut MusyncApp, cx: &mut Context<MusyncApp>) -> AnyEleme
     }
     if let Some(pmenu) = app.playlist_menu.clone() {
         root = root.child(render_playlist_menu(app, pal, pmenu, cx));
+    }
+    if let Some(tmenu) = app.tab_menu.clone() {
+        root = root.child(render_tab_menu(app, pal, tmenu, cx));
     }
     if let Some(modal) = app.modal.clone() {
         root = root.child(render_modal(app, pal, modal, cx));
@@ -478,6 +485,8 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                 .id("pb-cover")
                 .flex_shrink_0()
                 .cursor_pointer()
+                .tooltip_show_delay(Duration::from_millis(240))
+                .tooltip(make_tooltip("Fullscreen", Some("F"), pal))
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     open_fs.update(cx, |a, cx| {
                         a.fullscreen = true;
@@ -521,13 +530,15 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
         )
         .when(show_add, |d| {
             d.when_some(add_pl_track, |d, t| {
-                d.child(icon_btn(
+                d.child(icon_btn_tip(
                     "pb-add-pl",
                     Icon::Plus,
                     false,
                     pal,
                     30.0,
                     16.0,
+                    "Add to playlist",
+                    Some("A"),
                     move |_, cx| {
                         add_pl_e.update(cx, |a, cx| {
                             a.modal = Some(ModalState::AddToPlaylist {
@@ -554,13 +565,19 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                 .items_center()
                 .gap(px(8.0))
                 .when(show_shuffle_repeat, |d| {
-                    d.child(icon_btn(
+                    d.child(icon_btn_tip(
                         "pb-shuffle",
                         Icon::Shuffle,
                         app.settings.shuffle,
                         pal,
                         30.0,
                         16.0,
+                        if app.settings.shuffle {
+                            "Shuffle on"
+                        } else {
+                            "Shuffle off"
+                        },
+                        Some("S"),
                         move |_, cx| {
                             shuf_e.update(cx, |a, cx| {
                                 a.settings.shuffle = !a.settings.shuffle;
@@ -570,13 +587,15 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                         },
                     ))
                 })
-                .child(icon_btn(
+                .child(icon_btn_tip(
                     "pb-prev",
                     Icon::SkipBackFilled,
                     false,
                     pal,
                     32.0,
                     17.0,
+                    "Previous",
+                    Some("Shift+←"),
                     move |_, cx| {
                         prev_e.update(cx, |a, cx| a.play_prev(cx));
                     },
@@ -594,6 +613,12 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                         .justify_center()
                         .cursor_pointer()
                         .hover(|s| s.opacity(0.9))
+                        .tooltip_show_delay(Duration::from_millis(240))
+                        .tooltip(make_tooltip(
+                            if app.playing { "Pause" } else { "Play" },
+                            Some("Space"),
+                            pal,
+                        ))
                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                             play_e.update(cx, |a, cx| a.toggle_play(cx));
                         })
@@ -607,19 +632,21 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                             pal.primary_fg,
                         )),
                 )
-                .child(icon_btn(
+                .child(icon_btn_tip(
                     "pb-next",
                     Icon::SkipForwardFilled,
                     false,
                     pal,
                     32.0,
                     17.0,
+                    "Next",
+                    Some("Shift+→"),
                     move |_, cx| {
                         next_e.update(cx, |a, cx| a.play_next(cx));
                     },
                 ))
                 .when(show_shuffle_repeat, |d| {
-                    d.child(icon_btn(
+                    d.child(icon_btn_tip(
                         "pb-repeat",
                         match app.settings.repeat {
                             RepeatMode::One => Icon::Repeat1,
@@ -629,6 +656,12 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                         pal,
                         30.0,
                         16.0,
+                        match app.settings.repeat {
+                            RepeatMode::Off => "Repeat off",
+                            RepeatMode::All => "Repeat all",
+                            RepeatMode::One => "Repeat one",
+                        },
+                        Some("R"),
                         move |_, cx| {
                             rep_e.update(cx, |a, cx| {
                                 a.settings.repeat = a.settings.repeat.next();
@@ -686,13 +719,15 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
         .justify_end()
         .gap(px(4.0))
         .when(show_extra_right, |d| {
-            d.child(icon_btn(
+            d.child(icon_btn_tip(
                 "pb-lyrics",
                 Icon::Lyrics,
                 app.side_panel == SidePanel::Lyrics,
                 pal,
                 30.0,
                 16.0,
+                "Lyrics",
+                Some("L"),
                 move |_, cx| {
                     lyr_e.update(cx, |a, cx| {
                         a.side_panel = if a.side_panel == SidePanel::Lyrics {
@@ -705,13 +740,15 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                 },
             ))
         })
-        .child(icon_btn(
+        .child(icon_btn_tip(
             "pb-queue",
             Icon::Queue,
             app.side_panel == SidePanel::Queue,
             pal,
             30.0,
             16.0,
+            "Queue",
+            Some("Q"),
             move |_, cx| {
                 q_e.update(cx, |a, cx| {
                     a.side_panel = if a.side_panel == SidePanel::Queue {
@@ -724,13 +761,15 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
             },
         ))
         .when(show_extra_right, |d| {
-            d.child(icon_btn(
+            d.child(icon_btn_tip(
                 "pb-fs",
                 Icon::Maximize,
                 app.fullscreen,
                 pal,
                 30.0,
                 15.0,
+                "Fullscreen",
+                Some("F"),
                 move |_, cx| {
                     fs_e.update(cx, |a, cx| {
                         a.fullscreen = !a.fullscreen;
@@ -739,7 +778,7 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                 },
             ))
         })
-        .child(icon_btn(
+        .child(icon_btn_tip(
             "pb-mute",
             if app.muted || app.settings.volume <= 0.001 {
                 Icon::VolumeMuted
@@ -750,6 +789,8 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
             pal,
             30.0,
             16.0,
+            if app.muted { "Unmute" } else { "Mute" },
+            Some("M"),
             move |_, cx| {
                 mute_e.update(cx, |a, cx| a.toggle_mute(cx));
             },
@@ -822,13 +863,7 @@ fn render_side_panel(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
     );
 
     if is_queue {
-        let mut list = div()
-            .id("queue-scroll")
-            .flex_1()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(4.0));
+        let mut list = div().w_full().flex().flex_col().gap(px(4.0));
         for (i, t) in app.queue.iter().enumerate() {
             let is_cur = app.queue_index == Some(i);
             let e_play = entity.clone();
@@ -909,16 +944,29 @@ fn render_side_panel(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                     .child("Queue is empty"),
             );
         }
-        panel = panel.child(list);
+        let q_scroll_e = entity;
+        panel = panel.child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(smooth_scroll_container(
+                    "queue-scroll",
+                    app.queue_scroll.clone(),
+                    app.queue_spring.overscroll_y(),
+                    list,
+                    move |ev, window, cx| {
+                        cx.stop_propagation();
+                        q_scroll_e.update(cx, |a, cx| {
+                            a.queue_spring.on_wheel(&a.queue_scroll, ev, window);
+                            cx.notify();
+                        });
+                    },
+                )),
+        );
     } else {
         let active_idx = app.lyrics.active_index(app.position_sec);
-        let mut list = div()
-            .id("lyrics-scroll")
-            .flex_1()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(10.0));
+        let mut list = div().w_full().flex().flex_col().gap(px(10.0));
         if app.lyrics.lines.is_empty() {
             list = list.child(
                 div()
@@ -953,7 +1001,26 @@ fn render_side_panel(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                 );
             }
         }
-        panel = panel.child(list);
+        let l_scroll_e = entity;
+        panel = panel.child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(smooth_scroll_container(
+                    "lyrics-scroll",
+                    app.lyrics_scroll.clone(),
+                    app.lyrics_spring.overscroll_y(),
+                    list,
+                    move |ev, window, cx| {
+                        cx.stop_propagation();
+                        l_scroll_e.update(cx, |a, cx| {
+                            a.lyrics_spring.on_wheel(&a.lyrics_scroll, ev, window);
+                            cx.notify();
+                        });
+                    },
+                )),
+        );
     }
 
     panel
@@ -1175,6 +1242,62 @@ fn render_playlist_menu(
         .into_any_element()
 }
 
+fn render_tab_menu(
+    app: &MusyncApp,
+    pal: Palette,
+    menu: crate::ui::state::TabMenuState,
+    cx: &mut Context<MusyncApp>,
+) -> AnyElement {
+    let entity = cx.entity().clone();
+    let max_x = (app.viewport_w - 208.0).max(12.0);
+    let max_y = (app.viewport_h - 80.0).max(12.0);
+    div()
+        .absolute()
+        .left(px(menu.x.clamp(12.0, max_x)))
+        .top(px(menu.y.clamp(12.0, max_y)))
+        .w(px(196.0))
+        .p(px(6.0))
+        .rounded(px(10.0))
+        .bg(pal.card)
+        .border_1()
+        .border_color(pal.border)
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .child(
+            div()
+                .id("tctx-new-pl")
+                .w_full()
+                .px(px(10.0))
+                .py(px(8.0))
+                .rounded(px(7.0))
+                .text_size(px(FS_META))
+                .text_color(pal.fg)
+                .cursor_pointer()
+                .hover(move |s| s.bg(pal.card_hover))
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    entity.update(cx, |a, cx| {
+                        a.tab_menu = None;
+                        a.modal_input.reset();
+                        a.modal = Some(ModalState::NewPlaylist {
+                            name: String::new(),
+                        });
+                        cx.notify();
+                    });
+                })
+                .child("New Playlist…"),
+        )
+        .with_animation(
+            "tab-ctx-menu-in",
+            Animation::new(Duration::from_millis(140)).with_easing(ease_out_quint()),
+            move |d, t| d.opacity(t).mt(px((1.0 - t) * 6.0)),
+        )
+        .into_any_element()
+}
+
 fn render_modal(
     app: &MusyncApp,
     pal: Palette,
@@ -1378,13 +1501,7 @@ fn render_modal(
                     })),
             );
 
-            let mut list = div()
-                .id("modal-pl-list")
-                .flex_1()
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap(px(4.0));
+            let mut list = div().w_full().flex().flex_col().gap(px(4.0));
             for pl in pls {
                 let e = entity.clone();
                 let pid = pl.id.clone();
@@ -1416,7 +1533,26 @@ fn render_modal(
                         ),
                 );
             }
-            inner.child(list)
+            let m_scroll_e = entity;
+            inner.child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(smooth_scroll_container(
+                        "modal-pl-list",
+                        app.modal_pl_scroll.clone(),
+                        app.modal_pl_spring.overscroll_y(),
+                        list,
+                        move |ev, window, cx| {
+                            cx.stop_propagation();
+                            m_scroll_e.update(cx, |a, cx| {
+                                a.modal_pl_spring.on_wheel(&a.modal_pl_scroll, ev, window);
+                                cx.notify();
+                            });
+                        },
+                    )),
+            )
         }
     };
 

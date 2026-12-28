@@ -1,14 +1,164 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Bounds, ElementId, ImageSource, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, RenderImage, Rgba, Styled, StyledImage, canvas, div, img, point, px,
-    quad, size,
+    Animation, AnimationExt, AnyElement, AnyView, AppContext, Bounds, Context, ElementId,
+    ImageSource, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render,
+    RenderImage, Rgba, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window,
+    canvas, div, ease_out_quint, img, point, px, quad, size,
 };
 
-use crate::theme::{FS_BODY, FS_META, Palette};
+use crate::theme::{FS_BODY, FS_EYEBROW, FS_META, Palette};
 use crate::ui::icons::{Icon, render_icon};
+
+pub struct AnimatedTooltip {
+    label: SharedString,
+    shortcut: Option<SharedString>,
+    pal: Palette,
+}
+
+impl AnimatedTooltip {
+    pub fn new(
+        label: impl Into<SharedString>,
+        shortcut: Option<impl Into<SharedString>>,
+        pal: Palette,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            shortcut: shortcut.map(Into::into),
+            pal,
+        }
+    }
+}
+
+impl Render for AnimatedTooltip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let pal = self.pal;
+        div()
+            .px(px(9.0))
+            .py(px(5.0))
+            .rounded(px(7.0))
+            .bg(pal.card)
+            .border_1()
+            .border_color(pal.border)
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .text_size(px(FS_EYEBROW))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(pal.fg)
+                    .whitespace_nowrap()
+                    .child(self.label.clone()),
+            )
+            .when_some(self.shortcut.clone(), |d, key| {
+                d.child(
+                    div()
+                        .px(px(4.0))
+                        .py(px(1.0))
+                        .rounded(px(4.0))
+                        .bg(Palette::alpha(pal.fg, 0.08))
+                        .text_size(px(10.0))
+                        .text_color(pal.muted)
+                        .whitespace_nowrap()
+                        .child(key),
+                )
+            })
+            .with_animation(
+                "tooltip-in",
+                Animation::new(Duration::from_millis(140)).with_easing(ease_out_quint()),
+                |d, t| d.opacity(t).mt(px((1.0 - t) * 5.0)),
+            )
+    }
+}
+
+pub fn make_tooltip(
+    label: impl Into<SharedString> + Clone + 'static,
+    shortcut: Option<&'static str>,
+    pal: Palette,
+) -> impl Fn(&mut Window, &mut gpui::App) -> AnyView + 'static {
+    move |_, cx| {
+        let label = label.clone();
+        cx.new(|_| AnimatedTooltip::new(label, shortcut, pal))
+            .into()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn icon_btn_tip(
+    id: impl Into<ElementId>,
+    icon: Icon,
+    active: bool,
+    pal: Palette,
+    dim: f32,
+    icon_size: f32,
+    label: impl Into<SharedString> + Clone + 'static,
+    shortcut: Option<&'static str>,
+    on_click: impl Fn(&mut Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    let fg = if active { pal.primary } else { pal.muted };
+    let bg = if active {
+        Palette::alpha(pal.primary, 0.14)
+    } else {
+        Palette::alpha(pal.card, 0.0)
+    };
+    let hover_bg = if active {
+        Palette::alpha(pal.primary, 0.22)
+    } else {
+        Palette::alpha(pal.card_hover, 0.9)
+    };
+    div()
+        .id(id)
+        .w(px(dim))
+        .h(px(dim))
+        .flex_shrink_0()
+        .rounded(px(8.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(bg)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg))
+        .tooltip_show_delay(Duration::from_millis(240))
+        .tooltip(make_tooltip(label, shortcut, pal))
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            on_click(window, cx);
+        })
+        .child(render_icon(icon, icon_size, fg))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn primary_icon_btn_tip(
+    id: impl Into<ElementId>,
+    icon: Icon,
+    pal: Palette,
+    dim: f32,
+    icon_size: f32,
+    label: impl Into<SharedString> + Clone + 'static,
+    shortcut: Option<&'static str>,
+    on_click: impl Fn(&mut Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .w(px(dim))
+        .h(px(dim))
+        .flex_shrink_0()
+        .rounded(px(dim * 0.5))
+        .bg(pal.primary)
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.88))
+        .tooltip_show_delay(Duration::from_millis(240))
+        .tooltip(make_tooltip(label, shortcut, pal))
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            on_click(window, cx);
+        })
+        .child(render_icon(icon, icon_size, pal.primary_fg))
+}
 
 pub fn cover_tile(
     image: Option<Arc<RenderImage>>,

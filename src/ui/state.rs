@@ -108,6 +108,12 @@ pub struct PlaylistMenuState {
 }
 
 #[derive(Clone, Debug)]
+pub struct TabMenuState {
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Clone, Debug)]
 #[allow(clippy::enum_variant_names)]
 pub enum ModalState {
     NewPlaylist {
@@ -171,6 +177,7 @@ pub struct MusyncApp {
     // Playback state
     pub queue: Vec<Track>,
     pub queue_index: Option<usize>,
+    pub play_history: Vec<String>,
     pub current_track: Option<Track>,
     pub playing: bool,
     pub position_sec: f64,
@@ -189,12 +196,21 @@ pub struct MusyncApp {
     pub selected_ids: HashSet<String>,
     pub pending_chord: Option<(PendingChord, Instant)>,
     pub list_scroll: UniformListScrollHandle,
+    pub list_spring: super::scroll::SpringScroll,
     pub page_scroll: ScrollHandle,
+    pub page_spring: super::scroll::SpringScroll,
+    pub queue_scroll: ScrollHandle,
+    pub queue_spring: super::scroll::SpringScroll,
+    pub lyrics_scroll: ScrollHandle,
+    pub lyrics_spring: super::scroll::SpringScroll,
+    pub modal_pl_scroll: ScrollHandle,
+    pub modal_pl_spring: super::scroll::SpringScroll,
     pub queue_active_index: usize,
 
     // Overlays
     pub context_menu: Option<ContextMenuState>,
     pub playlist_menu: Option<PlaylistMenuState>,
+    pub tab_menu: Option<TabMenuState>,
     pub modal: Option<ModalState>,
     pub toast: Option<Toast>,
     pub last_mpris_sync: Instant,
@@ -316,6 +332,7 @@ impl MusyncApp {
             search_artist_hits: Vec::new(),
             queue: Vec::new(),
             queue_index: None,
+            play_history: Vec::new(),
             current_track: None,
             playing: false,
             position_sec: 0.0,
@@ -331,10 +348,19 @@ impl MusyncApp {
             selected_ids: HashSet::new(),
             pending_chord: None,
             list_scroll: UniformListScrollHandle::new(),
+            list_spring: super::scroll::SpringScroll::default(),
             page_scroll: ScrollHandle::new(),
+            page_spring: super::scroll::SpringScroll::default(),
+            queue_scroll: ScrollHandle::new(),
+            queue_spring: super::scroll::SpringScroll::default(),
+            lyrics_scroll: ScrollHandle::new(),
+            lyrics_spring: super::scroll::SpringScroll::default(),
+            modal_pl_scroll: ScrollHandle::new(),
+            modal_pl_spring: super::scroll::SpringScroll::default(),
             queue_active_index: 0,
             context_menu: None,
             playlist_menu: None,
+            tab_menu: None,
             modal: None,
             toast: None,
             last_mpris_sync: Instant::now(),
@@ -396,8 +422,11 @@ impl MusyncApp {
             self.selected_ids.clear();
             self.context_menu = None;
             self.playlist_menu = None;
+            self.tab_menu = None;
             self.page_scroll
                 .set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
+            self.page_spring.reset();
+            self.list_spring.reset();
             cx.notify();
         }
     }
@@ -410,6 +439,7 @@ impl MusyncApp {
             self.selected_ids.clear();
             self.context_menu = None;
             self.playlist_menu = None;
+            self.tab_menu = None;
             cx.notify();
         }
     }
@@ -422,6 +452,7 @@ impl MusyncApp {
             self.selected_ids.clear();
             self.context_menu = None;
             self.playlist_menu = None;
+            self.tab_menu = None;
             cx.notify();
         }
     }
@@ -551,6 +582,10 @@ impl MusyncApp {
             self.active_index = 0;
             self.selected_ids.clear();
             self.selection_anchor = None;
+            self.page_scroll
+                .set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
+            self.page_spring.reset();
+            self.list_spring.reset();
             cx.notify();
         }
     }
@@ -831,6 +866,7 @@ impl MusyncApp {
         let idx = index.min(tracks.len() - 1);
         self.queue = tracks;
         self.queue_index = Some(idx);
+        self.play_history.clear();
         let t = self.queue[idx].clone();
         self.load_and_play(t, true, cx);
     }
@@ -912,6 +948,14 @@ impl MusyncApp {
                 return;
             }
         };
+        if let Some(cur_id) = self.current_track.as_ref().map(|t| t.id.clone())
+            && self.play_history.last().map(String::as_str) != Some(cur_id.as_str())
+        {
+            self.play_history.push(cur_id);
+            if self.play_history.len() > 200 {
+                self.play_history.remove(0);
+            }
+        }
         self.queue_index = Some(next);
         let t = self.queue[next].clone();
         self.load_and_play(t, true, cx);
@@ -924,6 +968,18 @@ impl MusyncApp {
         if self.position_sec > 3.0 {
             self.seek_to(0.0, cx);
             return;
+        }
+        let cur_id = self.current_track.as_ref().map(|t| t.id.as_str());
+        while let Some(prev_id) = self.play_history.pop() {
+            if cur_id == Some(prev_id.as_str()) && self.queue.len() > 1 {
+                continue;
+            }
+            if let Some(pos) = self.queue.iter().position(|t| t.id == prev_id) {
+                self.queue_index = Some(pos);
+                let t = self.queue[pos].clone();
+                self.load_and_play(t, true, cx);
+                return;
+            }
         }
         let cur = self.queue_index.unwrap_or(0);
         let prev = if cur > 0 {
@@ -1328,7 +1384,15 @@ impl MusyncApp {
         cx: &mut Context<Self>,
     ) {
         self.context_menu = None;
+        self.tab_menu = None;
         self.playlist_menu = Some(PlaylistMenuState { x, y, playlist_id });
+        cx.notify();
+    }
+
+    pub fn open_tab_menu(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
+        self.context_menu = None;
+        self.playlist_menu = None;
+        self.tab_menu = Some(TabMenuState { x, y });
         cx.notify();
     }
 
@@ -1425,6 +1489,7 @@ impl MusyncApp {
             _ => None,
         };
         self.playlist_menu = None;
+        self.tab_menu = None;
         self.context_menu = Some(ContextMenuState {
             x,
             y,
@@ -1787,7 +1852,10 @@ impl MusyncApp {
 
         // 3. Layered Escape dismiss
         if key == "escape" {
-            if self.context_menu.take().is_some() || self.playlist_menu.take().is_some() {
+            if self.context_menu.take().is_some()
+                || self.playlist_menu.take().is_some()
+                || self.tab_menu.take().is_some()
+            {
                 cx.notify();
                 return;
             }
@@ -2247,6 +2315,7 @@ impl MusyncApp {
             }
         }
         self.active_index = clamped;
+        self.list_spring.reset();
         self.list_scroll
             .scroll_to_item(clamped, ScrollStrategy::Center);
         cx.notify();
@@ -2598,6 +2667,16 @@ impl Render for MusyncApp {
         let vp = window.viewport_size();
         self.viewport_w = vp.width.into();
         self.viewport_h = vp.height.into();
+        let list_base = self.list_scroll.0.borrow().base_handle.clone();
+        let entity_id = cx.entity_id();
+        self.list_spring.step(&list_base, entity_id, window);
+        self.page_spring.step(&self.page_scroll, entity_id, window);
+        self.queue_spring
+            .step(&self.queue_scroll, entity_id, window);
+        self.lyrics_spring
+            .step(&self.lyrics_scroll, entity_id, window);
+        self.modal_pl_spring
+            .step(&self.modal_pl_scroll, entity_id, window);
         super::shell::render_root(self, cx)
     }
 }

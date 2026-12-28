@@ -3,15 +3,17 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Animation, AnimationExt, AnyElement, Context, ImageSource, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, StatefulInteractiveElement, Styled, StyledImage, div,
-    ease_out_quint, img, px, uniform_list,
+    MouseButton, ParentElement, Styled, StyledImage, div, ease_out_quint, img, px, uniform_list,
 };
 
 use crate::models::{AppFont, AppTheme, EQ_FREQS, Playlist, ReplayGainMode, Track, format_time};
 use crate::theme::{FS_BODY, FS_EYEBROW, FS_HEADING, FS_META, FS_SECTION, FS_TITLE, Palette};
 use crate::ui::icons::{Icon, render_icon};
+use crate::ui::scroll::smooth_scroll_container;
 use crate::ui::state::{FocusZone, LibraryTab, ModalState, MusyncApp, Route};
-use crate::ui::widgets::{cover_tile, empty_state, icon_btn, pill_btn, seek_bar, toggle_switch};
+use crate::ui::widgets::{
+    cover_tile, empty_state, icon_btn, pill_btn, primary_icon_btn_tip, seek_bar, toggle_switch,
+};
 
 pub fn render_page(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> AnyElement {
     match app.route.clone() {
@@ -174,13 +176,17 @@ fn render_library(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>
                 .gap(px(12.0))
                 .child(tabs_row)
                 .when(show_new_pl, |d| {
-                    d.child(pill_btn(
+                    d.child(primary_icon_btn_tip(
                         "lib-new-pl",
-                        "New Playlist",
-                        true,
+                        Icon::Plus,
                         pal,
+                        34.0,
+                        17.0,
+                        "New Playlist",
+                        None,
                         move |_, cx| {
                             new_pl_e.update(cx, |a, cx| {
+                                a.modal_input.reset();
                                 a.modal = Some(ModalState::NewPlaylist {
                                     name: String::new(),
                                 });
@@ -190,11 +196,14 @@ fn render_library(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>
                     ))
                 })
                 .when(show_add_folder, |d| {
-                    d.child(pill_btn(
+                    d.child(primary_icon_btn_tip(
                         "lib-add-folder",
-                        "Add Folder",
-                        true,
+                        Icon::Plus,
                         pal,
+                        34.0,
+                        17.0,
+                        "Add Folder",
+                        None,
                         move |_, cx| {
                             add_folder_e.update(cx, |a, cx| a.add_folder_dialog(cx));
                         },
@@ -347,6 +356,7 @@ fn render_virtual_track_list(
                 };
 
                 let row_group: gpui::SharedString = format!("trk-grp-{i}").into();
+                let scroll_e = entity.clone();
                 div()
                     .id(format!("trk-row-{i}"))
                     .group(row_group.clone())
@@ -360,6 +370,14 @@ fn render_virtual_track_list(
                     .gap(px(12.0))
                     .cursor_pointer()
                     .hover(move |s| s.bg(pal.card_hover))
+                    .on_scroll(move |ev, window, cx| {
+                        cx.stop_propagation();
+                        scroll_e.update(cx, |a, cx| {
+                            let base = a.list_scroll.0.borrow().base_handle.clone();
+                            a.list_spring.on_wheel(&base, ev, window);
+                            cx.notify();
+                        });
+                    })
                     .on_mouse_down(MouseButton::Left, move |ev, _, cx| {
                         row_e.update(cx, |a, cx| {
                             a.handle_row_click(i, &row_t, ev.modifiers, cx);
@@ -491,7 +509,16 @@ fn render_virtual_track_list(
     .track_scroll(&scroll_handle)
     .size_full();
 
-    list_el.into_any_element()
+    div()
+        .size_full()
+        .overflow_hidden()
+        .child(
+            div()
+                .size_full()
+                .mt(px(app.list_spring.overscroll_y()))
+                .child(list_el),
+        )
+        .into_any_element()
 }
 
 fn render_album_grid(
@@ -578,12 +605,20 @@ fn render_album_grid(
                 ),
         );
     }
-    div()
-        .id("album-grid-scroll")
-        .size_full()
-        .overflow_y_scroll()
-        .child(grid)
-        .into_any_element()
+    let scroll_e = entity;
+    smooth_scroll_container(
+        "album-grid-scroll",
+        app.page_scroll.clone(),
+        app.page_spring.overscroll_y(),
+        grid,
+        move |ev, window, cx| {
+            cx.stop_propagation();
+            scroll_e.update(cx, |a, cx| {
+                a.page_spring.on_wheel(&a.page_scroll, ev, window);
+                cx.notify();
+            });
+        },
+    )
 }
 
 fn render_artist_grid(
@@ -666,12 +701,20 @@ fn render_artist_grid(
                 ),
         );
     }
-    div()
-        .id("artist-grid-scroll")
-        .size_full()
-        .overflow_y_scroll()
-        .child(grid)
-        .into_any_element()
+    let scroll_e = entity;
+    smooth_scroll_container(
+        "artist-grid-scroll",
+        app.page_scroll.clone(),
+        app.page_spring.overscroll_y(),
+        grid,
+        move |ev, window, cx| {
+            cx.stop_propagation();
+            scroll_e.update(cx, |a, cx| {
+                a.page_spring.on_wheel(&a.page_scroll, ev, window);
+                cx.notify();
+            });
+        },
+    )
 }
 
 fn render_playlist_grid(
@@ -683,20 +726,30 @@ fn render_playlist_grid(
     let entity = cx.entity().clone();
     if pls.is_empty() {
         let has_query = !app.search_query.trim().is_empty();
-        return empty_state(
-            if has_query {
-                "No matching playlists"
-            } else {
-                "No playlists yet"
-            },
-            if has_query {
-                "Try another search query."
-            } else {
-                "Create a playlist to get started."
-            },
-            pal,
-        )
-        .into_any_element();
+        let e_empty = entity;
+        return div()
+            .id("pl-grid-empty")
+            .size_full()
+            .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
+                cx.stop_propagation();
+                e_empty.update(cx, |a, cx| {
+                    a.open_tab_menu(ev.position.x.into(), ev.position.y.into(), cx);
+                });
+            })
+            .child(empty_state(
+                if has_query {
+                    "No matching playlists"
+                } else {
+                    "No playlists yet"
+                },
+                if has_query {
+                    "Try another search query."
+                } else {
+                    "Create a playlist to get started."
+                },
+                pal,
+            ))
+            .into_any_element();
     }
     let two_cols = app.viewport_w >= 640.0;
     let mut rows = div().flex().flex_col().gap(px(12.0)).pb(px(24.0));
@@ -884,11 +937,30 @@ fn render_playlist_grid(
         }
     }
 
+    let e_bg = entity.clone();
+    let scroll_e = entity;
     div()
-        .id("pl-grid-scroll")
+        .id("pl-grid-wrap")
         .size_full()
-        .overflow_y_scroll()
-        .child(rows)
+        .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
+            cx.stop_propagation();
+            e_bg.update(cx, |a, cx| {
+                a.open_tab_menu(ev.position.x.into(), ev.position.y.into(), cx);
+            });
+        })
+        .child(smooth_scroll_container(
+            "pl-grid-scroll",
+            app.page_scroll.clone(),
+            app.page_spring.overscroll_y(),
+            rows,
+            move |ev, window, cx| {
+                cx.stop_propagation();
+                scroll_e.update(cx, |a, cx| {
+                    a.page_spring.on_wheel(&a.page_scroll, ev, window);
+                    cx.notify();
+                });
+            },
+        ))
         .into_any_element()
 }
 
@@ -1001,12 +1073,20 @@ fn render_folders(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) ->
         }
     }
 
-    div()
-        .id("folders-scroll")
-        .size_full()
-        .overflow_y_scroll()
-        .child(cards)
-        .into_any_element()
+    let scroll_e = entity;
+    smooth_scroll_container(
+        "folders-scroll",
+        app.page_scroll.clone(),
+        app.page_spring.overscroll_y(),
+        cards,
+        move |ev, window, cx| {
+            cx.stop_propagation();
+            scroll_e.update(cx, |a, cx| {
+                a.page_spring.on_wheel(&a.page_scroll, ev, window);
+                cx.notify();
+            });
+        },
+    )
 }
 
 fn render_playlist_detail(
@@ -1628,10 +1708,9 @@ fn render_settings(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -
         .child(eq_bands);
 
     let pad_x = if app.viewport_w < 700.0 { 16.0 } else { 28.0 };
-    div()
-        .id("settings-scroll")
-        .size_full()
-        .overflow_y_scroll()
+    let scroll_e = cx.entity().clone();
+    let content = div()
+        .w_full()
         .px(px(pad_x))
         .py(px(22.0))
         .pb(px(32.0))
@@ -1645,6 +1724,19 @@ fn render_settings(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -
         ))
         .child(settings_card("Appearance", pal, appearance))
         .child(settings_card("Audio & Playback", pal, audio_body))
-        .child(settings_card("Equalizer & DSP", pal, dsp_body))
-        .into_any_element()
+        .child(settings_card("Equalizer & DSP", pal, dsp_body));
+
+    smooth_scroll_container(
+        "settings-scroll",
+        app.page_scroll.clone(),
+        app.page_spring.overscroll_y(),
+        content,
+        move |ev, window, cx| {
+            cx.stop_propagation();
+            scroll_e.update(cx, |a, cx| {
+                a.page_spring.on_wheel(&a.page_scroll, ev, window);
+                cx.notify();
+            });
+        },
+    )
 }
