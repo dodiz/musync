@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, unbounded};
 use gpui::{
-    Context, FocusHandle, KeyDownEvent, Render, Rgba, ScrollHandle, ScrollStrategy,
+    ClipboardItem, Context, FocusHandle, KeyDownEvent, Render, Rgba, ScrollHandle, ScrollStrategy,
     UniformListScrollHandle, Window,
 };
 use parking_lot::Mutex;
@@ -82,6 +82,15 @@ pub enum SidePanel {
     Lyrics,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum FocusZone {
+    Topbar,
+    Tabs,
+    #[default]
+    Content,
+    Queue,
+}
+
 #[derive(Clone, Debug)]
 pub struct ContextMenuState {
     pub x: f32,
@@ -139,6 +148,10 @@ pub struct MusyncApp {
     pub fullscreen: bool,
     pub search_query: String,
     pub search_focused: bool,
+    pub search_input: InputCursor,
+    pub modal_input: InputCursor,
+    pub focus_zone: FocusZone,
+    pub topbar_index: usize,
     pub search_track_hits: Vec<usize>,
     pub search_album_hits: Vec<usize>,
     pub search_artist_hits: Vec<usize>,
@@ -281,6 +294,10 @@ impl MusyncApp {
             fullscreen: false,
             search_query: String::new(),
             search_focused: false,
+            search_input: InputCursor::default(),
+            modal_input: InputCursor::default(),
+            focus_zone: FocusZone::Content,
+            topbar_index: 0,
             search_track_hits: Vec::new(),
             search_album_hits: Vec::new(),
             search_artist_hits: Vec::new(),
@@ -360,6 +377,7 @@ impl MusyncApp {
             self.history_forward.clear();
             self.route = route;
             self.active_index = 0;
+            self.focus_zone = FocusZone::Content;
             self.selection_anchor = None;
             self.selected_ids.clear();
             self.context_menu = None;
@@ -508,7 +526,202 @@ impl MusyncApp {
         }
     }
 
+    pub fn switch_library_tab(&mut self, tab: LibraryTab, cx: &mut Context<Self>) {
+        if self.library_tab != tab {
+            self.library_tab = tab;
+            self.search_query.clear();
+            self.run_search();
+            self.active_index = 0;
+            self.selected_ids.clear();
+            self.selection_anchor = None;
+            cx.notify();
+        }
+    }
+
+    pub fn visible_playlists(&self) -> Vec<Playlist> {
+        let q = self.search_query.trim().to_lowercase();
+        self.all_playlists()
+            .into_iter()
+            .filter(|p| q.is_empty() || p.name.to_lowercase().contains(&q))
+            .collect()
+    }
+
+    pub fn visible_album_indices(&self) -> Vec<usize> {
+        if self.search_query.trim().is_empty() {
+            (0..self.library.albums.len()).collect()
+        } else {
+            self.search_album_hits.clone()
+        }
+    }
+
+    pub fn visible_artist_indices(&self) -> Vec<usize> {
+        if self.search_query.trim().is_empty() {
+            (0..self.library.artists.len()).collect()
+        } else {
+            self.search_artist_hits.clone()
+        }
+    }
+
+    pub fn visible_folders(&self) -> Vec<crate::models::Folder> {
+        let q = self.search_query.trim().to_lowercase();
+        self.library
+            .folders
+            .iter()
+            .filter(|f| {
+                q.is_empty()
+                    || f.name.to_lowercase().contains(&q)
+                    || f.path.to_lowercase().contains(&q)
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn grid_columns(&self) -> usize {
+        if self.route != Route::Library {
+            return 1;
+        }
+        match self.library_tab {
+            LibraryTab::Playlists => {
+                if self.viewport_w >= 640.0 {
+                    2
+                } else {
+                    1
+                }
+            }
+            LibraryTab::Albums | LibraryTab::Artists => {
+                let side_w = if self.side_panel != SidePanel::None {
+                    crate::theme::PANEL_W + 8.0
+                } else {
+                    0.0
+                };
+                let inner_w = (self.viewport_w - side_w - 20.0 - 56.0).max(176.0);
+                ((inner_w + 16.0) / 192.0).floor().max(1.0) as usize
+            }
+            LibraryTab::Tracks | LibraryTab::Folders => 1,
+        }
+    }
+
+    fn content_item_count(&self) -> usize {
+        match &self.route {
+            Route::Library => match self.library_tab {
+                LibraryTab::Tracks => self.current_visible_tracks().len(),
+                LibraryTab::Playlists => self.visible_playlists().len(),
+                LibraryTab::Albums => self.visible_album_indices().len(),
+                LibraryTab::Artists => self.visible_artist_indices().len(),
+                LibraryTab::Folders => self.visible_folders().len(),
+            },
+            Route::Playlist(_) | Route::Album(_) | Route::Artist(_) => {
+                self.current_visible_tracks().len()
+            }
+            Route::Settings => 0,
+        }
+    }
+
+    fn active_focus_zones(&self) -> Vec<FocusZone> {
+        let mut zones = vec![FocusZone::Topbar];
+        if self.route == Route::Library {
+            zones.push(FocusZone::Tabs);
+        }
+        if self.route != Route::Settings {
+            zones.push(FocusZone::Content);
+        }
+        if self.side_panel == SidePanel::Queue {
+            zones.push(FocusZone::Queue);
+        }
+        zones
+    }
+
+    fn cycle_focus_zone(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let zones = self.active_focus_zones();
+        if zones.is_empty() {
+            return;
+        }
+        let cur = zones.iter().position(|&z| z == self.focus_zone);
+        let next = match cur {
+            Some(i) if forward => (i + 1) % zones.len(),
+            Some(i) => (i + zones.len() - 1) % zones.len(),
+            None if forward => 0,
+            None => zones.len() - 1,
+        };
+        self.focus_zone = zones[next];
+        if self.focus_zone == FocusZone::Queue && !self.queue.is_empty() {
+            self.queue_active_index = self.queue_active_index.min(self.queue.len() - 1);
+        }
+        if self.focus_zone == FocusZone::Content {
+            let count = self.content_item_count();
+            if count > 0 {
+                self.active_index = self.active_index.min(count - 1);
+            }
+        }
+        cx.notify();
+    }
+
+    fn activate_topbar_item(&mut self, cx: &mut Context<Self>) {
+        match self.topbar_index {
+            0 => self.navigate(Route::Library, cx),
+            1 => self.go_back(cx),
+            2 => self.go_forward(cx),
+            3 => {
+                self.search_focused = true;
+                self.search_input.focus_end(&self.search_query);
+                cx.notify();
+            }
+            4 => self.navigate(Route::Settings, cx),
+            5 => self.rescan_all(true, cx),
+            _ => {}
+        }
+    }
+
+    fn activate_content_item(&mut self, cx: &mut Context<Self>) {
+        if self.route == Route::Library {
+            match self.library_tab {
+                LibraryTab::Playlists => {
+                    let pls = self.visible_playlists();
+                    if let Some(pl) = pls.get(self.active_index) {
+                        self.navigate(Route::Playlist(pl.id.clone()), cx);
+                    }
+                    return;
+                }
+                LibraryTab::Albums => {
+                    let ids = self.visible_album_indices();
+                    if let Some(&idx) = ids.get(self.active_index)
+                        && let Some(alb) = self.library.albums.get(idx)
+                    {
+                        self.navigate(Route::Album(alb.id.clone()), cx);
+                    }
+                    return;
+                }
+                LibraryTab::Artists => {
+                    let ids = self.visible_artist_indices();
+                    if let Some(&idx) = ids.get(self.active_index)
+                        && let Some(art) = self.library.artists.get(idx)
+                    {
+                        self.navigate(Route::Artist(art.id.clone()), cx);
+                    }
+                    return;
+                }
+                LibraryTab::Folders => {
+                    if !self.visible_folders().is_empty() {
+                        self.switch_library_tab(LibraryTab::Tracks, cx);
+                        self.focus_zone = FocusZone::Content;
+                        cx.notify();
+                    }
+                    return;
+                }
+                LibraryTab::Tracks => {}
+            }
+        }
+        let vis = self.current_visible_tracks();
+        if !vis.is_empty() {
+            let idx = self.active_index.min(vis.len() - 1);
+            self.play_queue_from(vis, idx, cx);
+        }
+    }
+
     pub fn run_search(&mut self) {
+        if self.search_query.is_empty() {
+            self.search_input.reset();
+        }
         let (t, a, ar) = self.library.search(&self.search_query);
         self.search_track_hits = t;
         self.search_album_hits = a;
@@ -1364,23 +1577,18 @@ impl MusyncApp {
         // 1. Modal text input captures keys first
         if let Some(modal) = self.modal.take() {
             if key == "escape" {
+                self.modal_input.reset();
                 cx.notify();
                 return;
             }
             match modal {
                 ModalState::NewPlaylist { mut name } => {
                     if key == "enter" {
+                        self.modal_input.reset();
                         self.create_playlist(name, Vec::new(), cx);
                         return;
-                    } else if key == "backspace" {
-                        name.pop();
-                    } else if let Some(ch) = &ev.keystroke.key_char
-                        && !mods.control
-                        && !mods.alt
-                        && ch.chars().all(|c| !c.is_control())
-                    {
-                        name.push_str(ch);
                     }
+                    apply_text_input_key(&mut name, &mut self.modal_input, ev, cx);
                     self.modal = Some(ModalState::NewPlaylist { name });
                     cx.notify();
                     return;
@@ -1391,17 +1599,12 @@ impl MusyncApp {
                 } => {
                     if key == "enter" {
                         if !new_name.trim().is_empty() {
+                            self.modal_input.reset();
                             self.create_playlist(new_name, tracks, cx);
                             return;
                         }
-                    } else if key == "backspace" {
-                        new_name.pop();
-                    } else if let Some(ch) = &ev.keystroke.key_char
-                        && !mods.control
-                        && !mods.alt
-                        && ch.chars().all(|c| !c.is_control())
-                    {
-                        new_name.push_str(ch);
+                    } else {
+                        apply_text_input_key(&mut new_name, &mut self.modal_input, ev, cx);
                     }
                     self.modal = Some(ModalState::AddToPlaylist { tracks, new_name });
                     cx.notify();
@@ -1413,31 +1616,53 @@ impl MusyncApp {
         // 2. Search bar input captures typing when focused
         if self.search_focused {
             match key {
-                "escape" => {
+                "escape" | "enter" => {
                     self.search_focused = false;
+                    self.search_input.clear_selection(&self.search_query);
                     cx.notify();
                 }
-                "enter" => {
+                "tab" => {
                     self.search_focused = false;
+                    self.search_input.clear_selection(&self.search_query);
+                    if mods.shift {
+                        self.focus_zone = FocusZone::Topbar;
+                        self.topbar_index = 2;
+                    } else {
+                        self.focus_zone = if self.route == Route::Library {
+                            FocusZone::Tabs
+                        } else if self.route != Route::Settings {
+                            FocusZone::Content
+                        } else {
+                            FocusZone::Topbar
+                        };
+                    }
                     cx.notify();
                 }
-                "backspace" => {
-                    self.search_query.pop();
-                    self.run_search();
+                "down" => {
+                    self.search_focused = false;
+                    self.search_input.clear_selection(&self.search_query);
+                    self.focus_zone = if self.route == Route::Settings {
+                        FocusZone::Topbar
+                    } else {
+                        FocusZone::Content
+                    };
+                    self.active_index = 0;
                     cx.notify();
                 }
                 _ => {
-                    if let Some(ch) = &ev.keystroke.key_char
-                        && !mods.control
-                        && !mods.alt
-                        && ch.chars().all(|c| !c.is_control())
+                    if apply_text_input_key(&mut self.search_query, &mut self.search_input, ev, cx)
                     {
-                        self.search_query.push_str(ch);
                         self.run_search();
-                        cx.notify();
                     }
+                    cx.notify();
                 }
             }
+            return;
+        }
+
+        // 2b. Tab / Shift+Tab cycles global focus zones
+        if key == "tab" && !mods.control && !mods.alt {
+            self.cycle_focus_zone(!mods.shift, cx);
             return;
         }
 
@@ -1460,11 +1685,19 @@ impl MusyncApp {
             }
             if self.side_panel != SidePanel::None {
                 self.side_panel = SidePanel::None;
+                if self.focus_zone == FocusZone::Queue {
+                    self.focus_zone = FocusZone::Content;
+                }
                 cx.notify();
                 return;
             }
             if self.route == Route::Settings {
                 self.navigate(Route::Library, cx);
+                return;
+            }
+            if self.focus_zone != FocusZone::Content {
+                self.focus_zone = FocusZone::Content;
+                cx.notify();
                 return;
             }
             return;
@@ -1507,7 +1740,10 @@ impl MusyncApp {
         if mods.control && !mods.alt {
             match key {
                 "k" => {
+                    self.focus_zone = FocusZone::Topbar;
+                    self.topbar_index = 3;
                     self.search_focused = true;
+                    self.search_input.focus_end(&self.search_query);
                     cx.notify();
                     return;
                 }
@@ -1579,7 +1815,10 @@ impl MusyncApp {
                     return;
                 }
                 "/" | "?" => {
+                    self.focus_zone = FocusZone::Topbar;
+                    self.topbar_index = 3;
                     self.search_focused = true;
+                    self.search_input.focus_end(&self.search_query);
                     cx.notify();
                     return;
                 }
@@ -1589,6 +1828,161 @@ impl MusyncApp {
                         self.open_context_menu(420.0, 220.0, t, cx);
                     }
                     return;
+                }
+                _ => {}
+            }
+        }
+
+        // 7b. Focus-zone specific arrow & enter navigation
+        if !mods.control && !mods.alt && !mods.shift {
+            match self.focus_zone {
+                FocusZone::Topbar => match key {
+                    "left" => {
+                        self.topbar_index = (self.topbar_index + 5) % 6;
+                        cx.notify();
+                        return;
+                    }
+                    "right" => {
+                        self.topbar_index = (self.topbar_index + 1) % 6;
+                        cx.notify();
+                        return;
+                    }
+                    "down" => {
+                        self.focus_zone = if self.route == Route::Library {
+                            FocusZone::Tabs
+                        } else if self.route != Route::Settings {
+                            FocusZone::Content
+                        } else {
+                            FocusZone::Topbar
+                        };
+                        cx.notify();
+                        return;
+                    }
+                    "enter" | "space" => {
+                        self.activate_topbar_item(cx);
+                        return;
+                    }
+                    _ => {}
+                },
+                FocusZone::Tabs if self.route == Route::Library => match key {
+                    "left" => {
+                        let cur = LibraryTab::ALL
+                            .iter()
+                            .position(|&t| t == self.library_tab)
+                            .unwrap_or(0);
+                        let prev = (cur + LibraryTab::ALL.len() - 1) % LibraryTab::ALL.len();
+                        self.switch_library_tab(LibraryTab::ALL[prev], cx);
+                        return;
+                    }
+                    "right" => {
+                        let cur = LibraryTab::ALL
+                            .iter()
+                            .position(|&t| t == self.library_tab)
+                            .unwrap_or(0);
+                        let next = (cur + 1) % LibraryTab::ALL.len();
+                        self.switch_library_tab(LibraryTab::ALL[next], cx);
+                        return;
+                    }
+                    "up" => {
+                        self.focus_zone = FocusZone::Topbar;
+                        cx.notify();
+                        return;
+                    }
+                    "down" | "enter" => {
+                        self.focus_zone = FocusZone::Content;
+                        self.active_index = 0;
+                        cx.notify();
+                        return;
+                    }
+                    _ => {}
+                },
+                FocusZone::Queue if self.side_panel == SidePanel::Queue => match key {
+                    "up" | "k" => {
+                        self.queue_active_index = self.queue_active_index.saturating_sub(1);
+                        cx.notify();
+                        return;
+                    }
+                    "down" | "j" => {
+                        if !self.queue.is_empty() {
+                            self.queue_active_index =
+                                (self.queue_active_index + 1).min(self.queue.len() - 1);
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    "left" => {
+                        self.focus_zone = FocusZone::Content;
+                        cx.notify();
+                        return;
+                    }
+                    "enter" if !self.queue.is_empty() => {
+                        let idx = self.queue_active_index.min(self.queue.len() - 1);
+                        self.queue_index = Some(idx);
+                        if let Some(track) = self.queue.get(idx).cloned() {
+                            self.load_and_play(track, true, cx);
+                        }
+                        return;
+                    }
+                    _ => {}
+                },
+                FocusZone::Content => {
+                    let is_grid = self.route == Route::Library
+                        && matches!(
+                            self.library_tab,
+                            LibraryTab::Playlists | LibraryTab::Albums | LibraryTab::Artists
+                        );
+                    let is_folders =
+                        self.route == Route::Library && self.library_tab == LibraryTab::Folders;
+                    let count = self.content_item_count();
+                    let cols = self.grid_columns();
+
+                    if is_grid || is_folders {
+                        match key {
+                            "left" if is_grid => {
+                                if count > 0 {
+                                    self.active_index = self.active_index.saturating_sub(1);
+                                    cx.notify();
+                                }
+                                return;
+                            }
+                            "right" if is_grid => {
+                                if count > 0 {
+                                    self.active_index = (self.active_index + 1).min(count - 1);
+                                    cx.notify();
+                                }
+                                return;
+                            }
+                            "up" | "k" => {
+                                if self.active_index < cols {
+                                    self.focus_zone = FocusZone::Tabs;
+                                } else {
+                                    self.active_index = self.active_index.saturating_sub(cols);
+                                }
+                                cx.notify();
+                                return;
+                            }
+                            "down" | "j" => {
+                                if count > 0 {
+                                    self.active_index = (self.active_index + cols).min(count - 1);
+                                    cx.notify();
+                                }
+                                return;
+                            }
+                            "enter" => {
+                                self.activate_content_item(cx);
+                                return;
+                            }
+                            _ => {}
+                        }
+                    } else if (key == "up" || key == "k") && self.active_index == 0 {
+                        self.focus_zone = if self.route == Route::Library {
+                            FocusZone::Tabs
+                        } else {
+                            FocusZone::Topbar
+                        };
+                        cx.notify();
+                        return;
+                    }
                 }
                 _ => {}
             }
@@ -1632,6 +2026,9 @@ impl MusyncApp {
             }
             "q" => {
                 self.side_panel = if self.side_panel == SidePanel::Queue {
+                    if self.focus_zone == FocusZone::Queue {
+                        self.focus_zone = FocusZone::Content;
+                    }
                     SidePanel::None
                 } else {
                     SidePanel::Queue
@@ -1643,7 +2040,10 @@ impl MusyncApp {
                 cx.notify();
             }
             "/" => {
+                self.focus_zone = FocusZone::Topbar;
+                self.topbar_index = 3;
                 self.search_focused = true;
+                self.search_input.focus_end(&self.search_query);
                 cx.notify();
             }
             "g" => {
@@ -1660,11 +2060,7 @@ impl MusyncApp {
                 self.move_active(next, false, cx);
             }
             "enter" => {
-                let vis = self.current_visible_tracks();
-                if !vis.is_empty() {
-                    let idx = self.active_index.min(vis.len() - 1);
-                    self.play_queue_from(vis, idx, cx);
-                }
+                self.activate_content_item(cx);
             }
             "x" => {
                 let vis = self.current_visible_tracks();
@@ -1740,6 +2136,341 @@ impl MusyncApp {
     fn jump_active(&mut self, delta: isize, cx: &mut Context<Self>) {
         let next = (self.active_index as isize + delta).max(0) as usize;
         self.move_active(next, false, cx);
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InputCursor {
+    pub cursor: usize,
+    pub anchor: Option<usize>,
+}
+
+impl InputCursor {
+    pub fn reset(&mut self) {
+        self.cursor = 0;
+        self.anchor = None;
+    }
+
+    pub fn focus_end(&mut self, text: &str) {
+        self.cursor = text.len();
+        self.anchor = None;
+    }
+
+    pub fn clear_selection(&mut self, text: &str) {
+        self.cursor = clamp_char_boundary(text, self.cursor);
+        self.anchor = None;
+    }
+
+    pub fn selection(&self, text: &str) -> Option<(usize, usize)> {
+        let a = clamp_char_boundary(text, self.anchor?);
+        let c = clamp_char_boundary(text, self.cursor);
+        if a == c {
+            None
+        } else {
+            Some((a.min(c), a.max(c)))
+        }
+    }
+
+    pub fn clamped_cursor(&self, text: &str) -> usize {
+        clamp_char_boundary(text, self.cursor)
+    }
+
+    fn delete_selection(&mut self, text: &mut String) -> bool {
+        let Some((lo, hi)) = self.selection(text) else {
+            self.anchor = None;
+            return false;
+        };
+        text.replace_range(lo..hi, "");
+        self.cursor = lo;
+        self.anchor = None;
+        true
+    }
+
+    fn replace_selection_or_insert(&mut self, text: &mut String, s: &str) {
+        self.delete_selection(text);
+        let pos = clamp_char_boundary(text, self.cursor);
+        text.insert_str(pos, s);
+        self.cursor = pos + s.len();
+        self.anchor = None;
+    }
+
+    fn move_to(&mut self, pos: usize, extend: bool, text: &str) {
+        let next = clamp_char_boundary(text, pos);
+        if extend {
+            if self.anchor.is_none() {
+                self.anchor = Some(clamp_char_boundary(text, self.cursor));
+            }
+            if self.anchor == Some(next) {
+                self.anchor = None;
+            }
+        } else {
+            self.anchor = None;
+        }
+        self.cursor = next;
+    }
+}
+
+fn clamp_char_boundary(text: &str, idx: usize) -> usize {
+    let mut i = idx.min(text.len());
+    while i > 0 && !text.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+fn prev_char_pos(text: &str, pos: usize) -> usize {
+    let p = clamp_char_boundary(text, pos);
+    text[..p].char_indices().next_back().map_or(0, |(i, _)| i)
+}
+
+fn next_char_pos(text: &str, pos: usize) -> usize {
+    let p = clamp_char_boundary(text, pos);
+    text[p..]
+        .chars()
+        .next()
+        .map_or(text.len(), |c| p + c.len_utf8())
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+fn prev_word_pos(text: &str, pos: usize) -> usize {
+    let mut p = clamp_char_boundary(text, pos);
+    while p > 0 {
+        let np = prev_char_pos(text, p);
+        if text[np..p]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_whitespace())
+        {
+            p = np;
+        } else {
+            break;
+        }
+    }
+    if p == 0 {
+        return 0;
+    }
+    let last_prev = prev_char_pos(text, p);
+    let word = text[last_prev..p].chars().next().is_some_and(is_word_char);
+    while p > 0 {
+        let np = prev_char_pos(text, p);
+        let ch = text[np..p].chars().next();
+        let match_cls = if word {
+            ch.is_some_and(is_word_char)
+        } else {
+            ch.is_some_and(|c| !c.is_whitespace() && !is_word_char(c))
+        };
+        if match_cls {
+            p = np;
+        } else {
+            break;
+        }
+    }
+    p
+}
+
+fn next_word_pos(text: &str, pos: usize) -> usize {
+    let mut p = clamp_char_boundary(text, pos);
+    let len = text.len();
+    while p < len {
+        if let Some(c) = text[p..].chars().next()
+            && c.is_whitespace()
+        {
+            p += c.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if p >= len {
+        return len;
+    }
+    let word = text[p..].chars().next().is_some_and(is_word_char);
+    while p < len {
+        let Some(c) = text[p..].chars().next() else {
+            break;
+        };
+        let match_cls = if word {
+            is_word_char(c)
+        } else {
+            !c.is_whitespace() && !is_word_char(c)
+        };
+        if match_cls {
+            p += c.len_utf8();
+        } else {
+            break;
+        }
+    }
+    p
+}
+
+fn apply_text_input_key(
+    text: &mut String,
+    state: &mut InputCursor,
+    ev: &KeyDownEvent,
+    cx: &mut Context<MusyncApp>,
+) -> bool {
+    let key = ev.keystroke.key.as_str();
+    let mods = ev.keystroke.modifiers;
+
+    if mods.control && !mods.alt {
+        if key.eq_ignore_ascii_case("a") {
+            if !text.is_empty() {
+                state.anchor = Some(0);
+                state.cursor = text.len();
+            }
+            return false;
+        }
+        if key.eq_ignore_ascii_case("c") {
+            if let Some((lo, hi)) = state.selection(text) {
+                cx.write_to_clipboard(ClipboardItem::new_string(text[lo..hi].to_string()));
+            }
+            return false;
+        }
+        if key.eq_ignore_ascii_case("x") {
+            if let Some((lo, hi)) = state.selection(text) {
+                cx.write_to_clipboard(ClipboardItem::new_string(text[lo..hi].to_string()));
+                return state.delete_selection(text);
+            }
+            return false;
+        }
+        if key.eq_ignore_ascii_case("v") {
+            if let Some(clip) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                let clean: String = clip
+                    .chars()
+                    .map(|c| {
+                        if matches!(c, '\n' | '\r' | '\t') {
+                            ' '
+                        } else {
+                            c
+                        }
+                    })
+                    .filter(|c| !c.is_control())
+                    .collect();
+                if !clean.is_empty() {
+                    state.replace_selection_or_insert(text, &clean);
+                    return true;
+                }
+            }
+            return false;
+        }
+        match key {
+            "backspace" => {
+                if state.delete_selection(text) {
+                    return true;
+                }
+                let hi = state.clamped_cursor(text);
+                let lo = prev_word_pos(text, hi);
+                if lo < hi {
+                    text.replace_range(lo..hi, "");
+                    state.cursor = lo;
+                    state.anchor = None;
+                    return true;
+                }
+                return false;
+            }
+            "delete" => {
+                if state.delete_selection(text) {
+                    return true;
+                }
+                let lo = state.clamped_cursor(text);
+                let hi = next_word_pos(text, lo);
+                if lo < hi {
+                    text.replace_range(lo..hi, "");
+                    state.cursor = lo;
+                    state.anchor = None;
+                    return true;
+                }
+                return false;
+            }
+            "left" => {
+                let target = prev_word_pos(text, state.cursor);
+                state.move_to(target, mods.shift, text);
+                return false;
+            }
+            "right" => {
+                let target = next_word_pos(text, state.cursor);
+                state.move_to(target, mods.shift, text);
+                return false;
+            }
+            _ => return false,
+        }
+    }
+
+    match key {
+        "backspace" => {
+            if state.delete_selection(text) {
+                return true;
+            }
+            let hi = state.clamped_cursor(text);
+            let lo = prev_char_pos(text, hi);
+            if lo < hi {
+                text.replace_range(lo..hi, "");
+                state.cursor = lo;
+                state.anchor = None;
+                true
+            } else {
+                false
+            }
+        }
+        "delete" => {
+            if state.delete_selection(text) {
+                return true;
+            }
+            let lo = state.clamped_cursor(text);
+            let hi = next_char_pos(text, lo);
+            if lo < hi {
+                text.replace_range(lo..hi, "");
+                state.cursor = lo;
+                state.anchor = None;
+                true
+            } else {
+                false
+            }
+        }
+        "left" => {
+            if !mods.shift
+                && let Some((lo, _)) = state.selection(text)
+            {
+                state.move_to(lo, false, text);
+            } else {
+                let target = prev_char_pos(text, state.cursor);
+                state.move_to(target, mods.shift, text);
+            }
+            false
+        }
+        "right" => {
+            if !mods.shift
+                && let Some((_, hi)) = state.selection(text)
+            {
+                state.move_to(hi, false, text);
+            } else {
+                let target = next_char_pos(text, state.cursor);
+                state.move_to(target, mods.shift, text);
+            }
+            false
+        }
+        "home" => {
+            state.move_to(0, mods.shift, text);
+            false
+        }
+        "end" => {
+            state.move_to(text.len(), mods.shift, text);
+            false
+        }
+        _ => {
+            if let Some(ch) = &ev.keystroke.key_char
+                && !mods.control
+                && !mods.alt
+                && ch.chars().all(|c| !c.is_control())
+            {
+                state.replace_selection_or_insert(text, ch);
+                true
+            } else {
+                false
+            }
+        }
     }
 }
 

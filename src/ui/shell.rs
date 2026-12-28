@@ -14,7 +14,7 @@ use crate::theme::{
 use crate::ui::fullscreen;
 use crate::ui::icons::{Icon, render_icon};
 use crate::ui::pages;
-use crate::ui::state::{ModalState, MusyncApp, Route, SidePanel};
+use crate::ui::state::{FocusZone, InputCursor, ModalState, MusyncApp, Route, SidePanel};
 use crate::ui::widgets::{cover_tile, icon_btn, pill_btn, seek_bar};
 
 pub fn render_root(app: &mut MusyncApp, cx: &mut Context<MusyncApp>) -> AnyElement {
@@ -51,6 +51,7 @@ pub fn render_root(app: &mut MusyncApp, cx: &mut Context<MusyncApp>) -> AnyEleme
                     }
                     if a.search_focused {
                         a.search_focused = false;
+                        a.search_input.clear_selection(&a.search_query);
                         cx.notify();
                     }
                 });
@@ -123,6 +124,84 @@ pub fn render_root(app: &mut MusyncApp, cx: &mut Context<MusyncApp>) -> AnyEleme
     root.into_any_element()
 }
 
+fn render_input_text(
+    text: &str,
+    placeholder: &str,
+    cursor: InputCursor,
+    focused: bool,
+    font_size: f32,
+    pal: Palette,
+) -> AnyElement {
+    let caret = || {
+        div()
+            .w(px(1.5))
+            .h(px(font_size + 3.0))
+            .flex_shrink_0()
+            .bg(pal.primary)
+    };
+    if text.is_empty() {
+        return div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .when(focused, |d| d.child(caret()))
+            .child(
+                div()
+                    .truncate()
+                    .text_size(px(font_size))
+                    .text_color(pal.muted)
+                    .child(placeholder.to_string()),
+            )
+            .into_any_element();
+    }
+
+    let sel = if focused {
+        cursor.selection(text)
+    } else {
+        None
+    };
+    let mut row = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_size(px(font_size))
+        .text_color(pal.fg);
+
+    if let Some((lo, hi)) = sel {
+        if lo > 0 {
+            row = row.child(text[..lo].to_string());
+        }
+        row = row.child(
+            div()
+                .flex_shrink_0()
+                .bg(Palette::alpha(pal.primary, 0.35))
+                .rounded(px(2.0))
+                .child(text[lo..hi].to_string()),
+        );
+        if hi < text.len() {
+            row = row.child(text[hi..].to_string());
+        }
+    } else {
+        let pos = cursor.clamped_cursor(text);
+        if pos > 0 {
+            row = row.child(text[..pos].to_string());
+        }
+        if focused {
+            row = row.child(caret());
+        }
+        if pos < text.len() {
+            row = row.child(text[pos..].to_string());
+        }
+    }
+
+    row.into_any_element()
+}
+
 fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> AnyElement {
     let entity = cx.entity().clone();
     let home_e = entity.clone();
@@ -132,15 +211,19 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
     let settings_e = entity.clone();
     let rescan_e = entity.clone();
 
-    let search_text = if app.search_query.is_empty() {
-        "Search local tracks, albums, artists…  (/)".to_string()
-    } else {
-        app.search_query.clone()
-    };
-    let search_color = if app.search_query.is_empty() {
-        pal.muted
-    } else {
-        pal.fg
+    let tb_focus = |idx: usize| app.focus_zone == FocusZone::Topbar && app.topbar_index == idx;
+    let wrap_tb = |focused: bool, el: AnyElement| -> AnyElement {
+        div()
+            .flex_shrink_0()
+            .rounded(px(9.0))
+            .border_1()
+            .border_color(if focused {
+                Palette::alpha(pal.primary, 1.0)
+            } else {
+                Palette::alpha(pal.primary, 0.0)
+            })
+            .child(el)
+            .into_any_element()
     };
 
     div()
@@ -164,6 +247,12 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
                 } else {
                     Palette::alpha(pal.bg_elevated, 1.0)
                 })
+                .border_1()
+                .border_color(if tb_focus(0) {
+                    Palette::alpha(pal.primary, 1.0)
+                } else {
+                    Palette::alpha(pal.primary, 0.0)
+                })
                 .flex()
                 .items_center()
                 .justify_center()
@@ -182,27 +271,35 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
                     },
                 )),
         )
-        .child(icon_btn(
-            "tb-back",
-            Icon::ChevronLeft,
-            false,
-            pal,
-            32.0,
-            18.0,
-            move |_, cx| {
-                back_e.update(cx, |a, cx| a.go_back(cx));
-            },
+        .child(wrap_tb(
+            tb_focus(1),
+            icon_btn(
+                "tb-back",
+                Icon::ChevronLeft,
+                false,
+                pal,
+                32.0,
+                18.0,
+                move |_, cx| {
+                    back_e.update(cx, |a, cx| a.go_back(cx));
+                },
+            )
+            .into_any_element(),
         ))
-        .child(icon_btn(
-            "tb-fwd",
-            Icon::ChevronRight,
-            false,
-            pal,
-            32.0,
-            18.0,
-            move |_, cx| {
-                fwd_e.update(cx, |a, cx| a.go_forward(cx));
-            },
+        .child(wrap_tb(
+            tb_focus(2),
+            icon_btn(
+                "tb-fwd",
+                Icon::ChevronRight,
+                false,
+                pal,
+                32.0,
+                18.0,
+                move |_, cx| {
+                    fwd_e.update(cx, |a, cx| a.go_forward(cx));
+                },
+            )
+            .into_any_element(),
         ))
         .child(
             div()
@@ -215,7 +312,7 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
                 .rounded(px(18.0))
                 .bg(pal.bg_elevated)
                 .border_1()
-                .border_color(if app.search_focused {
+                .border_color(if app.search_focused || tb_focus(3) {
                     Palette::alpha(pal.primary, 0.9)
                 } else {
                     Palette::alpha(pal.bg_elevated, 0.0)
@@ -227,19 +324,22 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     cx.stop_propagation();
                     search_e.update(cx, |a, cx| {
+                        a.focus_zone = FocusZone::Topbar;
+                        a.topbar_index = 3;
                         a.search_focused = true;
+                        a.search_input.focus_end(&a.search_query);
                         cx.notify();
                     });
                 })
                 .child(render_icon(Icon::Search, 15.0, pal.muted))
-                .child(
-                    div()
-                        .flex_1()
-                        .truncate()
-                        .text_size(px(FS_META))
-                        .text_color(search_color)
-                        .child(search_text),
-                )
+                .child(render_input_text(
+                    &app.search_query,
+                    "Search local tracks, albums, artists…  (/)",
+                    app.search_input,
+                    app.search_focused,
+                    FS_META,
+                    pal,
+                ))
                 .when(!app.search_query.is_empty(), |d| {
                     let clr_e = entity.clone();
                     d.child(icon_btn(
@@ -260,58 +360,65 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
                 }),
         )
         .child(div().flex_1())
-        .child(icon_btn(
-            "tb-settings",
-            Icon::Settings,
-            app.route == Route::Settings,
-            pal,
-            34.0,
-            17.0,
-            move |_, cx| {
-                settings_e.update(cx, |a, cx| a.navigate(Route::Settings, cx));
-            },
-        ))
-        .child(if app.scanning {
-            div()
-                .id("tb-rescan")
-                .w(px(34.0))
-                .h(px(34.0))
-                .flex_shrink_0()
-                .rounded(px(8.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(Palette::alpha(pal.primary, 0.14))
-                .cursor_pointer()
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    rescan_e.update(cx, |a, cx| a.rescan_all(true, cx));
-                })
-                .child(
-                    render_icon(Icon::Refresh, 16.0, pal.primary).with_animation(
-                        "tb-rescan-spin",
-                        Animation::new(Duration::from_millis(900)).repeat(),
-                        |svg, t| {
-                            svg.with_transformation(Transformation::rotate(Radians(
-                                t * std::f32::consts::TAU,
-                            )))
-                        },
-                    ),
-                )
-                .into_any_element()
-        } else {
+        .child(wrap_tb(
+            tb_focus(4),
             icon_btn(
-                "tb-rescan",
-                Icon::Refresh,
-                false,
+                "tb-settings",
+                Icon::Settings,
+                app.route == Route::Settings,
                 pal,
                 34.0,
-                16.0,
+                17.0,
                 move |_, cx| {
-                    rescan_e.update(cx, |a, cx| a.rescan_all(true, cx));
+                    settings_e.update(cx, |a, cx| a.navigate(Route::Settings, cx));
                 },
             )
-            .into_any_element()
-        })
+            .into_any_element(),
+        ))
+        .child(wrap_tb(
+            tb_focus(5),
+            if app.scanning {
+                div()
+                    .id("tb-rescan")
+                    .w(px(34.0))
+                    .h(px(34.0))
+                    .flex_shrink_0()
+                    .rounded(px(8.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(Palette::alpha(pal.primary, 0.14))
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        rescan_e.update(cx, |a, cx| a.rescan_all(true, cx));
+                    })
+                    .child(
+                        render_icon(Icon::Refresh, 16.0, pal.primary).with_animation(
+                            "tb-rescan-spin",
+                            Animation::new(Duration::from_millis(900)).repeat(),
+                            |svg, t| {
+                                svg.with_transformation(Transformation::rotate(Radians(
+                                    t * std::f32::consts::TAU,
+                                )))
+                            },
+                        ),
+                    )
+                    .into_any_element()
+            } else {
+                icon_btn(
+                    "tb-rescan",
+                    Icon::Refresh,
+                    false,
+                    pal,
+                    34.0,
+                    16.0,
+                    move |_, cx| {
+                        rescan_e.update(cx, |a, cx| a.rescan_all(true, cx));
+                    },
+                )
+                .into_any_element()
+            },
+        ))
         .into_any_element()
 }
 
@@ -723,6 +830,7 @@ fn render_side_panel(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
             let is_cur = app.queue_index == Some(i);
             let e_play = entity.clone();
             let e_rm = entity.clone();
+            let is_q_focused = app.focus_zone == FocusZone::Queue && i == app.queue_active_index;
             list = list.child(
                 div()
                     .id(format!("q-row-{i}"))
@@ -730,6 +838,12 @@ fn render_side_panel(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                     .px(px(10.0))
                     .py(px(7.0))
                     .rounded(px(8.0))
+                    .border_1()
+                    .border_color(if is_q_focused {
+                        Palette::alpha(pal.primary, 1.0)
+                    } else {
+                        Palette::alpha(pal.primary, 0.0)
+                    })
                     .bg(if is_cur {
                         Palette::alpha(pal.primary, 0.14)
                     } else {
@@ -1016,11 +1130,14 @@ fn render_modal(
                         .items_center()
                         .text_size(px(FS_BODY))
                         .text_color(if name.is_empty() { pal.muted } else { pal.fg })
-                        .child(if name.is_empty() {
-                            "Playlist name…".into()
-                        } else {
-                            name
-                        }),
+                        .child(render_input_text(
+                            &name,
+                            "Playlist name…",
+                            app.modal_input,
+                            true,
+                            FS_BODY,
+                            pal,
+                        )),
                 )
                 .child(
                     div()
@@ -1091,11 +1208,14 @@ fn render_modal(
                             } else {
                                 pal.fg
                             })
-                            .child(if new_name.is_empty() {
-                                "New playlist name…".into()
-                            } else {
-                                new_name
-                            }),
+                            .child(render_input_text(
+                                &new_name,
+                                "New playlist name…",
+                                app.modal_input,
+                                true,
+                                FS_META,
+                                pal,
+                            )),
                     )
                     .child(pill_btn("m-new-add", "Create", true, pal, move |_, cx| {
                         create_e.update(cx, |a, cx| {

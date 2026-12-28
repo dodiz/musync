@@ -10,7 +10,7 @@ use gpui::{
 use crate::models::{AppFont, AppTheme, EQ_FREQS, Playlist, ReplayGainMode, Track, format_time};
 use crate::theme::{FS_BODY, FS_EYEBROW, FS_HEADING, FS_META, FS_SECTION, FS_TITLE, Palette};
 use crate::ui::icons::{Icon, render_icon};
-use crate::ui::state::{LibraryTab, ModalState, MusyncApp, Route};
+use crate::ui::state::{FocusZone, LibraryTab, ModalState, MusyncApp, Route};
 use crate::ui::widgets::{cover_tile, empty_state, icon_btn, pill_btn, seek_bar, toggle_switch};
 
 pub fn render_page(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> AnyElement {
@@ -84,7 +84,9 @@ fn render_library(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>
                     Palette::alpha(pal.card, 1.0)
                 })
                 .border_1()
-                .border_color(if active {
+                .border_color(if active && app.focus_zone == FocusZone::Tabs {
+                    Palette::alpha(pal.fg, 1.0)
+                } else if active {
                     Palette::alpha(pal.primary, 1.0)
                 } else {
                     Palette::alpha(pal.border, 1.0)
@@ -102,14 +104,9 @@ fn render_library(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>
                 })
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     e.update(cx, |a, cx| {
-                        if a.library_tab != tab {
-                            a.library_tab = tab;
-                            a.search_query.clear();
-                            a.run_search();
-                            a.active_index = 0;
-                            a.selected_ids.clear();
-                            cx.notify();
-                        }
+                        a.focus_zone = FocusZone::Tabs;
+                        a.switch_library_tab(tab, cx);
+                        cx.notify();
                     });
                 })
                 .child(label),
@@ -117,7 +114,6 @@ fn render_library(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>
     }
 
     let has_query = !app.search_query.trim().is_empty();
-    let q_lower = app.search_query.trim().to_lowercase();
     let body = match app.library_tab {
         LibraryTab::Tracks => {
             let tracks = app.current_visible_tracks();
@@ -141,27 +137,15 @@ fn render_library(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>
             }
         }
         LibraryTab::Albums => {
-            let indices = if has_query {
-                app.search_album_hits.clone()
-            } else {
-                (0..app.library.albums.len()).collect()
-            };
+            let indices = app.visible_album_indices();
             render_album_grid(app, pal, indices, cx)
         }
         LibraryTab::Artists => {
-            let indices = if has_query {
-                app.search_artist_hits.clone()
-            } else {
-                (0..app.library.artists.len()).collect()
-            };
+            let indices = app.visible_artist_indices();
             render_artist_grid(app, pal, indices, cx)
         }
         LibraryTab::Playlists => {
-            let pls: Vec<Playlist> = app
-                .all_playlists()
-                .into_iter()
-                .filter(|p| !has_query || p.name.to_lowercase().contains(&q_lower))
-                .collect();
+            let pls = app.visible_playlists();
             render_playlist_grid(app, pal, pls, cx)
         }
         LibraryTab::Folders => render_folders(app, pal, cx),
@@ -535,10 +519,13 @@ fn render_album_grid(
         .into_any_element();
     }
     let mut grid = div().flex().flex_wrap().gap(px(16.0)).pb(px(24.0));
-    for idx in indices {
+    let content_focused = app.focus_zone == FocusZone::Content;
+    let active_idx = app.active_index;
+    for (vis_idx, idx) in indices.into_iter().enumerate() {
         let Some(alb) = app.library.albums.get(idx).cloned() else {
             continue;
         };
+        let is_focused = content_focused && vis_idx == active_idx;
         let cover = app.covers.get_thumb(
             alb.cover_track_id.as_deref(),
             alb.sibling_cover_path.as_deref(),
@@ -552,9 +539,13 @@ fn render_album_grid(
                 .w(px(176.0))
                 .p(px(12.0))
                 .rounded(px(12.0))
-                .bg(pal.card)
+                .bg(if is_focused { pal.card_hover } else { pal.card })
                 .border_1()
-                .border_color(Palette::alpha(pal.border, 0.7))
+                .border_color(if is_focused {
+                    Palette::alpha(pal.primary, 1.0)
+                } else {
+                    Palette::alpha(pal.border, 0.7)
+                })
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
@@ -620,10 +611,13 @@ fn render_artist_grid(
         .into_any_element();
     }
     let mut grid = div().flex().flex_wrap().gap(px(16.0)).pb(px(24.0));
-    for idx in indices {
+    let content_focused = app.focus_zone == FocusZone::Content;
+    let active_idx = app.active_index;
+    for (vis_idx, idx) in indices.into_iter().enumerate() {
         let Some(art) = app.library.artists.get(idx).cloned() else {
             continue;
         };
+        let is_focused = content_focused && vis_idx == active_idx;
         let cover = app.covers.get_thumb(
             art.cover_track_id.as_deref(),
             art.sibling_cover_path.as_deref(),
@@ -637,9 +631,13 @@ fn render_artist_grid(
                 .w(px(176.0))
                 .p(px(12.0))
                 .rounded(px(12.0))
-                .bg(pal.card)
+                .bg(if is_focused { pal.card_hover } else { pal.card })
                 .border_1()
-                .border_color(Palette::alpha(pal.border, 0.7))
+                .border_color(if is_focused {
+                    Palette::alpha(pal.primary, 1.0)
+                } else {
+                    Palette::alpha(pal.border, 0.7)
+                })
                 .flex()
                 .flex_col()
                 .items_center()
@@ -757,9 +755,14 @@ fn render_playlist_grid(
                 .into_any_element()
         };
 
+        let is_focused = app.focus_zone == FocusZone::Content && i == app.active_index;
         let e = entity.clone();
         let pid = pl.id.clone();
-        let bg = Palette::alpha(pal.fg, 0.08);
+        let bg = if is_focused {
+            Palette::alpha(pal.fg, 0.14)
+        } else {
+            Palette::alpha(pal.fg, 0.08)
+        };
         let hover_bg = Palette::alpha(pal.fg, 0.14);
         let count = pl.track_ids.len();
         let count_label = if count == 1 {
@@ -775,6 +778,12 @@ fn render_playlist_grid(
             .rounded(px(10.0))
             .overflow_hidden()
             .bg(bg)
+            .border_1()
+            .border_color(if is_focused {
+                Palette::alpha(pal.primary, 1.0)
+            } else {
+                Palette::alpha(pal.primary, 0.0)
+            })
             .flex()
             .items_center()
             .gap(px(14.0))
@@ -845,16 +854,7 @@ fn render_folders(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) ->
 
     let mut cards = div().flex().flex_col().gap(px(12.0)).pb(px(24.0));
     let q_lower = app.search_query.trim().to_lowercase();
-    let folders: Vec<_> = app
-        .library
-        .folders
-        .iter()
-        .filter(|f| {
-            q_lower.is_empty()
-                || f.name.to_lowercase().contains(&q_lower)
-                || f.path.to_lowercase().contains(&q_lower)
-        })
-        .collect();
+    let folders = app.visible_folders();
     if folders.is_empty() {
         cards = cards.child(empty_state(
             if q_lower.is_empty() {
@@ -870,7 +870,8 @@ fn render_folders(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) ->
             pal,
         ));
     } else {
-        for f in folders {
+        for (vis_idx, f) in folders.into_iter().enumerate() {
+            let is_focused = app.focus_zone == FocusZone::Content && vis_idx == app.active_index;
             let open_e = entity.clone();
             let scan_e = entity.clone();
             let rm_e = entity.clone();
@@ -882,9 +883,9 @@ fn render_folders(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) ->
                     .w_full()
                     .p(px(18.0))
                     .rounded(px(12.0))
-                    .bg(pal.card)
+                    .bg(if is_focused { pal.card_hover } else { pal.card })
                     .border_1()
-                    .border_color(pal.border)
+                    .border_color(if is_focused { pal.primary } else { pal.border })
                     .flex()
                     .items_center()
                     .justify_between()
@@ -900,11 +901,8 @@ fn render_folders(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) ->
                             .cursor_pointer()
                             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                 open_e.update(cx, |a, cx| {
-                                    a.library_tab = LibraryTab::Tracks;
-                                    a.search_query.clear();
-                                    a.run_search();
-                                    a.active_index = 0;
-                                    a.selected_ids.clear();
+                                    a.switch_library_tab(LibraryTab::Tracks, cx);
+                                    a.focus_zone = FocusZone::Content;
                                     cx.notify();
                                 });
                             })
