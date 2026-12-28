@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, unbounded};
 use gpui::{
-    ClipboardItem, Context, FocusHandle, KeyDownEvent, Render, Rgba, ScrollHandle, ScrollStrategy,
+    ClipboardItem, Context, FocusHandle, KeyDownEvent, Render, Rgba, ScrollHandle,
     UniformListScrollHandle, Window,
 };
 use parking_lot::Mutex;
@@ -1903,7 +1903,7 @@ impl MusyncApp {
         {
             match key {
                 "g" => {
-                    self.move_active(0, false, cx);
+                    self.move_active(0, false, window, cx);
                     return;
                 }
                 "f" => {
@@ -1941,11 +1941,11 @@ impl MusyncApp {
                     return;
                 }
                 "d" => {
-                    self.jump_active(10, cx);
+                    self.jump_active(10, window, cx);
                     return;
                 }
                 "u" => {
-                    self.jump_active(-10, cx);
+                    self.jump_active(-10, window, cx);
                     return;
                 }
                 _ => {}
@@ -1986,18 +1986,18 @@ impl MusyncApp {
                 }
                 "j" => {
                     let next = self.active_index.saturating_add(1);
-                    self.move_active(next, true, cx);
+                    self.move_active(next, true, window, cx);
                     return;
                 }
                 "k" => {
                     let next = self.active_index.saturating_sub(1);
-                    self.move_active(next, true, cx);
+                    self.move_active(next, true, window, cx);
                     return;
                 }
                 "g" => {
                     let len = self.current_visible_tracks().len();
                     if len > 0 {
-                        self.move_active(len - 1, false, cx);
+                        self.move_active(len - 1, false, window, cx);
                     }
                     return;
                 }
@@ -2244,11 +2244,11 @@ impl MusyncApp {
             "2" => self.navigate(Route::Settings, cx),
             "j" | "down" => {
                 let next = self.active_index.saturating_add(1);
-                self.move_active(next, false, cx);
+                self.move_active(next, false, window, cx);
             }
             "k" | "up" => {
                 let next = self.active_index.saturating_sub(1);
-                self.move_active(next, false, cx);
+                self.move_active(next, false, window, cx);
             }
             "enter" => {
                 self.activate_content_item(cx);
@@ -2296,7 +2296,13 @@ impl MusyncApp {
         }
     }
 
-    fn move_active(&mut self, target: usize, extend_selection: bool, cx: &mut Context<Self>) {
+    fn move_active(
+        &mut self,
+        target: usize,
+        extend_selection: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let vis = self.current_visible_tracks();
         if vis.is_empty() {
             return;
@@ -2319,15 +2325,28 @@ impl MusyncApp {
             }
         }
         self.active_index = clamped;
-        self.list_spring.reset();
-        self.list_scroll
-            .scroll_to_item(clamped, ScrollStrategy::Center);
+        let (base, row_h) = {
+            let state = self.list_scroll.0.borrow();
+            let h = state
+                .last_item_size
+                .map(|s| f32::from(s.item.height))
+                .unwrap_or(56.0)
+                .max(1.0);
+            (state.base_handle.clone(), h)
+        };
+        let max_y: f32 = f32::from(base.max_offset().y).max(0.0);
+        if max_y > 0.5 {
+            let view_h: f32 = f32::from(base.bounds().size.height).max(row_h);
+            let target_scroll = (clamped as f32 * row_h - (view_h - row_h) * 0.5).clamp(0.0, max_y);
+            self.list_spring
+                .scroll_to(&base, -target_scroll, cx.entity_id(), window);
+        }
         cx.notify();
     }
 
-    fn jump_active(&mut self, delta: isize, cx: &mut Context<Self>) {
+    fn jump_active(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
         let next = (self.active_index as isize + delta).max(0) as usize;
-        self.move_active(next, false, cx);
+        self.move_active(next, false, window, cx);
     }
 
     fn scroll_grid_item_into_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
