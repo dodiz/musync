@@ -64,14 +64,26 @@ pub fn render_root(app: &mut MusyncApp, cx: &mut Context<MusyncApp>) -> AnyEleme
                 .flex_1()
                 .min_h_0()
                 .w_full()
+                .px(px(10.0))
                 .flex()
-                .child(div().flex_1().h_full().min_w_0().overflow_hidden().child(
-                    div().size_full().child(content).with_animation(
-                        format!("page-anim-{}", app.route.href()),
-                        Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()),
-                        |d, t| d.opacity(t).pt(px((1.0 - t) * 10.0)),
-                    ),
-                ))
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .h_full()
+                        .min_w_0()
+                        .rounded(px(12.0))
+                        .bg(pal.bg_elevated)
+                        .overflow_hidden()
+                        .child(
+                            div().size_full().child(content).with_animation(
+                                format!("page-anim-{}", app.route.href()),
+                                Animation::new(Duration::from_millis(200))
+                                    .with_easing(ease_out_quint()),
+                                |d, t| d.opacity(t).pt(px((1.0 - t) * 10.0)),
+                            ),
+                        ),
+                )
                 .when_some(side_panel, |d, sp| d.child(sp)),
         )
         .child(player_bar);
@@ -135,24 +147,41 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
         .w_full()
         .h(px(TOPBAR_H))
         .flex_shrink_0()
-        .px(px(18.0))
-        .border_b_1()
-        .border_color(pal.border)
+        .px(px(14.0))
         .bg(pal.bg)
         .flex()
         .items_center()
         .gap(px(8.0))
-        .child(icon_btn(
-            "tb-home",
-            Icon::Home,
-            app.route == Route::Library,
-            pal,
-            34.0,
-            17.0,
-            move |_, cx| {
-                home_e.update(cx, |a, cx| a.navigate(Route::Library, cx));
-            },
-        ))
+        .child(
+            div()
+                .id("tb-home")
+                .w(px(38.0))
+                .h(px(38.0))
+                .flex_shrink_0()
+                .rounded(px(19.0))
+                .bg(if app.route == Route::Library {
+                    Palette::alpha(pal.primary, 0.16)
+                } else {
+                    Palette::alpha(pal.bg_elevated, 1.0)
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| s.bg(pal.card_hover))
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    home_e.update(cx, |a, cx| a.navigate(Route::Library, cx));
+                })
+                .child(render_icon(
+                    Icon::Home,
+                    18.0,
+                    if app.route == Route::Library {
+                        pal.primary
+                    } else {
+                        pal.fg
+                    },
+                )),
+        )
         .child(icon_btn(
             "tb-back",
             Icon::ChevronLeft,
@@ -184,12 +213,12 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
                 .h(px(36.0))
                 .px(px(12.0))
                 .rounded(px(18.0))
-                .bg(pal.card)
+                .bg(pal.bg_elevated)
                 .border_1()
                 .border_color(if app.search_focused {
                     Palette::alpha(pal.primary, 0.9)
                 } else {
-                    Palette::alpha(pal.border, 1.0)
+                    Palette::alpha(pal.bg_elevated, 0.0)
                 })
                 .flex()
                 .items_center()
@@ -614,9 +643,7 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
         .flex_shrink_0()
         .overflow_hidden()
         .px(px(16.0))
-        .border_t_1()
-        .border_color(pal.border)
-        .bg(pal.bg_elevated)
+        .bg(pal.bg)
         .flex()
         .items_center()
         .gap(px(14.0))
@@ -635,9 +662,8 @@ fn render_side_panel(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
         .w(px(panel_w))
         .h_full()
         .flex_shrink_0()
+        .rounded(px(12.0))
         .bg(pal.bg_elevated)
-        .border_l_1()
-        .border_color(pal.border)
         .flex()
         .flex_col()
         .p(px(14.0))

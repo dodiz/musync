@@ -34,11 +34,11 @@ impl Palette {
     pub fn for_theme(theme: AppTheme) -> Self {
         match theme {
             AppTheme::Dark => Self {
-                bg: rgb(0x09090b),
-                bg_elevated: rgb(0x111114),
-                card: rgb(0x16161a),
-                card_hover: rgb(0x1f1f25),
-                border: rgb(0x27272d),
+                bg: rgb(0x000000),
+                bg_elevated: rgb(0x121215),
+                card: rgb(0x1a1a1f),
+                card_hover: rgb(0x26262c),
+                border: rgb(0x2a2a32),
                 fg: rgb(0xf4f4f5),
                 muted: rgb(0xa1a1aa),
                 primary: rgb(0xfafafa),
