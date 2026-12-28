@@ -162,8 +162,6 @@ pub fn toggle_switch(
 pub fn seek_bar(
     id: impl Into<ElementId>,
     progress: f32,
-    peaks: Option<Arc<Vec<f32>>>,
-    show_waveform: bool,
     pal: Palette,
     height: f32,
     on_seek: impl Fn(f32, &mut gpui::Window, &mut gpui::App) + 'static,
@@ -202,68 +200,37 @@ pub fn seek_bar(
                     if w <= 1.0 || h <= 1.0 {
                         return;
                     }
-                    if show_waveform
-                        && let Some(ref peaks) = peaks
-                        && !peaks.is_empty()
-                    {
-                        let count = peaks.len();
-                        let step = w / count as f32;
-                        let bar_w = (step * 0.62).max(1.5);
-                        let mid_y = oy + h * 0.5;
-                        for (i, &p) in peaks.iter().enumerate() {
-                            let frac = i as f32 / count as f32;
-                            let amp = p.clamp(0.08, 1.0) * (h * 0.86);
-                            let x = ox + i as f32 * step;
-                            let color = if frac <= progress {
-                                Palette::alpha(pal.primary, 0.95)
-                            } else {
-                                Palette::alpha(pal.muted, 0.32)
-                            };
-                            window.paint_quad(quad(
-                                Bounds::new(
-                                    point(px(x), px(mid_y - amp * 0.5)),
-                                    size(px(bar_w), px(amp)),
-                                ),
-                                1.5,
-                                color,
-                                0.0,
-                                gpui::transparent_black(),
-                                gpui::BorderStyle::default(),
-                            ));
-                        }
-                    } else {
-                        let track_h = 4.0;
-                        let ty = oy + (h - track_h) * 0.5;
+                    let track_h = 4.0;
+                    let ty = oy + (h - track_h) * 0.5;
+                    window.paint_quad(quad(
+                        Bounds::new(point(px(ox), px(ty)), size(px(w), px(track_h))),
+                        2.0,
+                        Palette::alpha(pal.muted, 0.28),
+                        0.0,
+                        gpui::transparent_black(),
+                        gpui::BorderStyle::default(),
+                    ));
+                    let fw = (w * progress).max(0.0);
+                    if fw > 0.5 {
                         window.paint_quad(quad(
-                            Bounds::new(point(px(ox), px(ty)), size(px(w), px(track_h))),
+                            Bounds::new(point(px(ox), px(ty)), size(px(fw), px(track_h))),
                             2.0,
-                            Palette::alpha(pal.muted, 0.28),
-                            0.0,
-                            gpui::transparent_black(),
-                            gpui::BorderStyle::default(),
-                        ));
-                        let fw = (w * progress).max(0.0);
-                        if fw > 0.5 {
-                            window.paint_quad(quad(
-                                Bounds::new(point(px(ox), px(ty)), size(px(fw), px(track_h))),
-                                2.0,
-                                Palette::alpha(pal.primary, 0.96),
-                                0.0,
-                                gpui::transparent_black(),
-                                gpui::BorderStyle::default(),
-                            ));
-                        }
-                        let kx = ox + fw - 5.0;
-                        let ky = oy + (h - 10.0) * 0.5;
-                        window.paint_quad(quad(
-                            Bounds::new(point(px(kx), px(ky)), size(px(10.0), px(10.0))),
-                            5.0,
-                            Palette::alpha(pal.primary, 1.0),
+                            Palette::alpha(pal.primary, 0.96),
                             0.0,
                             gpui::transparent_black(),
                             gpui::BorderStyle::default(),
                         ));
                     }
+                    let kx = ox + fw - 5.0;
+                    let ky = oy + (h - 10.0) * 0.5;
+                    window.paint_quad(quad(
+                        Bounds::new(point(px(kx), px(ky)), size(px(10.0), px(10.0))),
+                        5.0,
+                        Palette::alpha(pal.primary, 1.0),
+                        0.0,
+                        gpui::transparent_black(),
+                        gpui::BorderStyle::default(),
+                    ));
                 },
             )
             .size_full(),

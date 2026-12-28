@@ -523,11 +523,6 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
     } else {
         0.0
     };
-    let peaks = track
-        .as_ref()
-        .and_then(|t| app.waveform_cache.get(&t.id))
-        .cloned()
-        .flatten();
     let dur = app.duration_sec;
 
     let open_fs = entity.clone();
@@ -773,8 +768,6 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                 .child(div().flex_1().min_w_0().child(seek_bar(
                     "pb-seek",
                     progress,
-                    peaks,
-                    app.settings.waveform_enabled,
                     pal,
                     22.0,
                     move |rel, _, cx| {
@@ -872,8 +865,6 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
             d.child(div().w(px(80.0)).flex_shrink_0().child(seek_bar(
                 "pb-vol",
                 app.settings.volume,
-                None,
-                false,
                 pal,
                 18.0,
                 move |rel, _, cx| {

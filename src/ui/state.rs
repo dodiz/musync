@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -10,7 +10,6 @@ use gpui::{
 use parking_lot::Mutex;
 
 use crate::audio::dsp::parse_autoeq_file;
-use crate::audio::waveform::extract_waveform;
 use crate::audio::{AudioEngine, AudioEvent};
 use crate::cover_cache::CoverCache;
 use crate::db::{Store, now_ms};
@@ -150,8 +149,6 @@ pub struct MusyncApp {
     pub mpris: MprisHandle,
     pub tray_rx: Receiver<TrayCommand>,
     pub mpris_rx: Receiver<MprisCommand>,
-    pub waveform_rx: Receiver<(String, Option<Vec<f32>>)>,
-    pub waveform_tx: crossbeam_channel::Sender<(String, Option<Vec<f32>>)>,
 
     pub settings: AppSettings,
     pub library: LibrarySnapshot,
@@ -184,8 +181,6 @@ pub struct MusyncApp {
     pub muted: bool,
     pub prev_volume: f32,
     pub lyrics: ParsedLyrics,
-    pub waveform_cache: HashMap<String, Option<Arc<Vec<f32>>>>,
-    pub waveform_inflight: HashSet<String>,
     pub dynamic_accent: Option<Rgba>,
     pub sleep_deadline: Option<Instant>,
     pub history_logged_for: Option<String>,
@@ -248,7 +243,6 @@ impl MusyncApp {
         let tray = TrayHandle::spawn(tray_tx);
         let (mpris_tx, mpris_rx) = unbounded();
         let mpris = MprisHandle::spawn(mpris_tx);
-        let (waveform_tx, waveform_rx) = unbounded();
 
         let focus_handle = cx.focus_handle();
         let all_fonts = cx.text_system().all_font_names();
@@ -305,8 +299,6 @@ impl MusyncApp {
             mpris,
             tray_rx,
             mpris_rx,
-            waveform_rx,
-            waveform_tx,
             prev_volume: settings.volume.max(0.2),
             settings,
             library,
@@ -334,8 +326,6 @@ impl MusyncApp {
             duration_sec: 0.0,
             muted: false,
             lyrics: ParsedLyrics::default(),
-            waveform_cache: HashMap::new(),
-            waveform_inflight: HashSet::new(),
             dynamic_accent: None,
             sleep_deadline: None,
             history_logged_for: None,
@@ -626,20 +616,6 @@ impl MusyncApp {
         self.dynamic_accent =
             self.covers
                 .get_accent(tid, track.sibling_cover_path.as_deref(), &self.store);
-
-        // Lazy background waveform extraction
-        if self.settings.waveform_enabled
-            && !self.waveform_cache.contains_key(&track.id)
-            && self.waveform_inflight.insert(track.id.clone())
-        {
-            let id = track.id.clone();
-            let path = track.file_path.clone();
-            let tx = self.waveform_tx.clone();
-            std::thread::spawn(move || {
-                let peaks = extract_waveform(&path, 96);
-                let _ = tx.send((id, peaks));
-            });
-        }
 
         self.current_track = Some(track);
         self.sync_desktop_meta(true);
@@ -1238,13 +1214,6 @@ impl MusyncApp {
                     dirty = true;
                 }
             }
-        }
-
-        // Poll waveform results
-        while let Ok((id, peaks)) = self.waveform_rx.try_recv() {
-            self.waveform_inflight.remove(&id);
-            self.waveform_cache.insert(id, peaks.map(Arc::new));
-            dirty = true;
         }
 
         // Poll tray commands

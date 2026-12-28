@@ -1256,7 +1256,6 @@ fn render_settings(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -
     let spd_e = entity.clone();
     let exp_e = entity.clone();
     let mono_e = entity.clone();
-    let wf_e = entity.clone();
     let eq_e = entity.clone();
     let autoeq_e = entity.clone();
     let cf_e = entity.clone();
@@ -1297,8 +1296,6 @@ fn render_settings(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -
             div().w(px(180.0)).child(seek_bar(
                 "st-preamp",
                 (app.settings.replay_gain_preamp_db + 12.0) / 24.0,
-                None,
-                false,
                 pal,
                 20.0,
                 move |rel, _, cx| {
@@ -1319,8 +1316,6 @@ fn render_settings(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -
             div().w(px(180.0)).child(seek_bar(
                 "st-speed",
                 (app.settings.speed - 0.25) / 2.75,
-                None,
-                false,
                 pal,
                 20.0,
                 move |rel, _, cx| {
@@ -1359,18 +1354,6 @@ fn render_settings(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -
                 mono_e.update(cx, |a, cx| {
                     a.settings.mono = !a.settings.mono;
                     a.audio.update_settings(&a.settings);
-                    a.save_settings();
-                    cx.notify();
-                });
-            }),
-        ))
-        .child(settings_row(
-            "Waveform Bar",
-            "Decode local audio peaks in seek bar",
-            pal,
-            toggle_switch("st-wf", app.settings.waveform_enabled, pal, move |_, cx| {
-                wf_e.update(cx, |a, cx| {
-                    a.settings.waveform_enabled = !a.settings.waveform_enabled;
                     a.save_settings();
                     cx.notify();
                 });
@@ -1434,8 +1417,6 @@ fn render_settings(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -
                 .child(div().flex_1().child(seek_bar(
                     format!("eq-bar-{i}"),
                     (gain + 12.0) / 24.0,
-                    None,
-                    false,
                     pal,
                     16.0,
                     move |rel, _, cx| {

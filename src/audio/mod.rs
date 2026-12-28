@@ -1,5 +1,4 @@
 pub mod dsp;
-pub mod waveform;
 
 use std::collections::VecDeque;
 use std::fs::File;

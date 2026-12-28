@@ -39,11 +39,6 @@ pub fn render_fullscreen(
     } else {
         0.0
     };
-    let peaks = track
-        .as_ref()
-        .and_then(|t| app.waveform_cache.get(&t.id))
-        .cloned()
-        .flatten();
     let cover_dim = (app.viewport_h * 0.38)
         .min(app.viewport_w * 0.56)
         .clamp(140.0, 320.0);
@@ -167,8 +162,6 @@ pub fn render_fullscreen(
                         .child(div().flex_1().min_w_0().child(seek_bar(
                             "fs-seek",
                             progress,
-                            peaks,
-                            app.settings.waveform_enabled,
                             pal,
                             30.0,
                             move |rel, _, cx| {
