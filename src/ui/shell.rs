@@ -1,7 +1,10 @@
+use std::time::Duration;
+
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, div, px,
+    Animation, AnimationExt, AnyElement, Context, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Radians, SpringAnimation, SpringConfig, StatefulInteractiveElement, Styled,
+    Transformation, div, ease_out_quint, px,
 };
 
 use crate::models::{RepeatMode, format_time};
@@ -72,12 +75,14 @@ pub fn render_root(app: &mut MusyncApp, cx: &mut Context<MusyncApp>) -> AnyEleme
                         .w_full()
                         .flex()
                         .child(
-                            div()
-                                .flex_1()
-                                .h_full()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .child(content),
+                            div().flex_1().h_full().min_w_0().overflow_hidden().child(
+                                div().size_full().child(content).with_animation(
+                                    format!("page-anim-{}", app.route.href()),
+                                    Animation::new(Duration::from_millis(200))
+                                        .with_easing(ease_out_quint()),
+                                    |d, t| d.opacity(t).pt(px((1.0 - t) * 10.0)),
+                                ),
+                            ),
                         )
                         .when_some(side_panel, |d, sp| d.child(sp)),
                 )
@@ -107,7 +112,12 @@ pub fn render_root(app: &mut MusyncApp, cx: &mut Context<MusyncApp>) -> AnyEleme
                 .border_color(pal.border)
                 .text_size(px(FS_META))
                 .text_color(pal.fg)
-                .child(toast.message),
+                .child(toast.message)
+                .with_animation(
+                    "toast-in",
+                    Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
+                    |d, t| d.opacity(t).bottom(px(PLAYER_H + 6.0 + t * 10.0)),
+                ),
         );
     }
 
@@ -132,8 +142,8 @@ fn render_sidebar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) ->
     ];
 
     let mut col = div()
-        .w(px(w))
         .h_full()
+        .overflow_hidden()
         .flex_shrink_0()
         .bg(pal.bg_elevated)
         .border_r_1()
@@ -352,7 +362,12 @@ fn render_sidebar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) ->
             .when(!collapsed, |d| d.child("Add Folder")),
     );
 
-    col.into_any_element()
+    col.with_spring(
+        "sidebar-spring",
+        SpringAnimation::new(SpringConfig::new(420.0, 38.0, 1.0)).to(w),
+        |d, width| d.w(px(width)),
+    )
+    .into_any_element()
 }
 
 fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> AnyElement {
@@ -443,17 +458,47 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
                 ),
         )
         .child(div().flex_1())
-        .child(icon_btn(
-            "tb-rescan",
-            Icon::Refresh,
-            app.scanning,
-            pal,
-            34.0,
-            16.0,
-            move |_, cx| {
-                rescan_e.update(cx, |a, cx| a.rescan_all(true, cx));
-            },
-        ))
+        .child(if app.scanning {
+            div()
+                .id("tb-rescan")
+                .w(px(34.0))
+                .h(px(34.0))
+                .flex_shrink_0()
+                .rounded(px(8.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(Palette::alpha(pal.primary, 0.14))
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    rescan_e.update(cx, |a, cx| a.rescan_all(true, cx));
+                })
+                .child(
+                    render_icon(Icon::Refresh, 16.0, pal.primary).with_animation(
+                        "tb-rescan-spin",
+                        Animation::new(Duration::from_millis(900)).repeat(),
+                        |svg, t| {
+                            svg.with_transformation(Transformation::rotate(Radians(
+                                t * std::f32::consts::TAU,
+                            )))
+                        },
+                    ),
+                )
+                .into_any_element()
+        } else {
+            icon_btn(
+                "tb-rescan",
+                Icon::Refresh,
+                false,
+                pal,
+                34.0,
+                16.0,
+                move |_, cx| {
+                    rescan_e.update(cx, |a, cx| a.rescan_all(true, cx));
+                },
+            )
+            .into_any_element()
+        })
         .into_any_element()
 }
 
@@ -1023,7 +1068,14 @@ fn render_side_panel(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
         panel = panel.child(list);
     }
 
-    panel.into_any_element()
+    panel
+        .overflow_hidden()
+        .with_animation(
+            "side-panel-in",
+            Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
+            move |d, t| d.w(px(panel_w * t)).opacity(t),
+        )
+        .into_any_element()
 }
 
 fn render_context_menu(
@@ -1140,7 +1192,13 @@ fn render_context_menu(
         ));
     }
 
-    box_el.into_any_element()
+    box_el
+        .with_animation(
+            "ctx-menu-in",
+            Animation::new(Duration::from_millis(140)).with_easing(ease_out_quint()),
+            move |d, t| d.opacity(t).mt(px((1.0 - t) * 6.0)),
+        )
+        .into_any_element()
 }
 
 fn render_modal(
@@ -1333,6 +1391,15 @@ fn render_modal(
                 cx.notify();
             });
         })
-        .child(card)
+        .child(card.with_animation(
+            "modal-card-in",
+            Animation::new(Duration::from_millis(190)).with_easing(ease_out_quint()),
+            |d, t| d.opacity(t).mt(px((1.0 - t) * 14.0)),
+        ))
+        .with_animation(
+            "modal-bg-in",
+            Animation::new(Duration::from_millis(150)).with_easing(ease_out_quint()),
+            |d, t| d.opacity(t),
+        )
         .into_any_element()
 }

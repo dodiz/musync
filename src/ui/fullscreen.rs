@@ -1,6 +1,8 @@
+use std::time::Duration;
+
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled, div,
-    px, rgb,
+    Animation, AnimationExt, AnyElement, Context, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Styled, div, ease_out_quint, px, rgb,
 };
 
 use crate::models::format_time;
@@ -88,7 +90,16 @@ pub fn render_fullscreen(
                 .items_center()
                 .justify_center()
                 .gap(px(22.0))
-                .child(cover_tile(cover, cover_dim, 18.0, pal))
+                .child(
+                    div()
+                        .child(cover_tile(cover, cover_dim, 18.0, pal))
+                        .with_animation(
+                            "fs-cover-in",
+                            Animation::new(Duration::from_millis(260))
+                                .with_easing(ease_out_quint()),
+                            |d, t| d.opacity(t).mt(px((1.0 - t) * 18.0)),
+                        ),
+                )
                 .child(
                     div()
                         .w_full()
@@ -228,6 +239,11 @@ pub fn render_fullscreen(
                             },
                         )),
                 ),
+        )
+        .with_animation(
+            "fs-overlay-in",
+            Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
+            |d, t| d.opacity(t),
         )
         .into_any_element()
 }

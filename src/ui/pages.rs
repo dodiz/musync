@@ -1,7 +1,9 @@
+use std::time::Duration;
+
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, div, px, uniform_list,
+    Animation, AnimationExt, AnyElement, Context, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, StatefulInteractiveElement, Styled, div, ease_out_quint, px, uniform_list,
 };
 
 use crate::models::{AppFont, AppTheme, EQ_FREQS, Playlist, ReplayGainMode, Track, format_time};
@@ -245,6 +247,11 @@ fn render_selection_bar(
                             cx.notify();
                         });
                     })),
+            )
+            .with_animation(
+                "sel-bar-in",
+                Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
+                |d, t| d.opacity(t).mt(px((1.0 - t) * -8.0)),
             )
             .into_any_element(),
     )
