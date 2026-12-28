@@ -169,24 +169,29 @@ jobs:
       - name: Build release binary
         run: cargo build --release
 
-      - name: Package portable Windows zip
+      - name: Install WiX v4
+        shell: pwsh
+        run: dotnet tool install --global wix --version 4.0.5
+
+      - name: Build Windows MSI installer
         shell: pwsh
         run: |
-          $ver = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([0-9]+\.[0-9]+)' | Select-Object -First 1).Matches.Groups[1].Value
+          $shortVer = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([0-9]+\.[0-9]+)' | Select-Object -First 1).Matches.Groups[1].Value
+          $msiVer = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)' | Select-Object -First 1).Matches.Groups[1].Value
           New-Item -ItemType Directory -Force -Path release | Out-Null
-          New-Item -ItemType Directory -Force -Path stage | Out-Null
-          Copy-Item target/release/musync.exe stage/musync.exe
-          Copy-Item assets/icon.png stage/icon.png
-          Copy-Item README.md stage/README.md
-          Compress-Archive -Path stage/* -DestinationPath "release/musync-$ver-windows-x86_64.zip" -Force
-          Remove-Item -Recurse -Force stage
+          wix build packaging/windows/musync.wxs `
+            -arch x64 `
+            -d Version=$msiVer `
+            -d BinPath=target\release\musync.exe `
+            -d IconPath=assets\icon.ico `
+            -o "release/musync-$shortVer-windows-x86_64.msi"
           Get-ChildItem release/
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:
           name: musync-windows
-          path: release/*.zip
+          path: release/*.msi
           if-no-files-found: error
 
   release:
@@ -198,6 +203,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
+
+      - name: Generate SHA256SUMS
+        run: |
+          cd dist
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+          cat SHA256SUMS
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2

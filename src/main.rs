@@ -9,6 +9,8 @@ mod playlist;
 mod theme;
 mod tray;
 mod ui;
+#[cfg(target_os = "windows")]
+mod updater;
 
 use gpui::AppContext;
 use ui::MusyncApp;

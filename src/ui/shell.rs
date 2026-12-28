@@ -220,6 +220,8 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
     let search_e = entity.clone();
     let settings_e = entity.clone();
     let rescan_e = entity.clone();
+    #[cfg(target_os = "windows")]
+    let update_e = entity.clone();
 
     let tb_focus = |idx: usize| app.focus_zone == FocusZone::Topbar && app.topbar_index == idx;
     let wrap_tb = |focused: bool, el: AnyElement| -> AnyElement {
@@ -366,13 +368,51 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
             ))
         });
 
-    let right_group = div()
+    #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
+    let mut right_group = div()
         .flex_1()
         .min_w_0()
         .flex()
         .items_center()
         .justify_end()
-        .gap(px(8.0))
+        .gap(px(8.0));
+
+    #[cfg(target_os = "windows")]
+    {
+        right_group = right_group.child(if app.update_checking {
+            div()
+                .id("tb-update")
+                .w(px(34.0))
+                .h(px(34.0))
+                .flex_shrink_0()
+                .rounded(px(8.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(Palette::alpha(pal.primary, 0.14))
+                .tooltip_show_delay(Duration::from_millis(240))
+                .tooltip(make_tooltip("Checking for updates…", None, pal))
+                .child(render_icon(Icon::Download, 16.0, pal.primary))
+                .into_any_element()
+        } else {
+            icon_btn_tip(
+                "tb-update",
+                Icon::Download,
+                false,
+                pal,
+                34.0,
+                16.0,
+                "Check for updates",
+                None,
+                move |_, cx| {
+                    update_e.update(cx, |a, cx| a.check_for_updates(cx));
+                },
+            )
+            .into_any_element()
+        });
+    }
+
+    let right_group = right_group
         .child(wrap_tb(
             tb_focus(4),
             icon_btn(
@@ -1570,6 +1610,107 @@ fn render_modal(
                     )),
             )
         }
+        #[cfg(target_os = "windows")]
+        ModalState::UpdateAvailable(info) => {
+            let install_e = entity.clone();
+            let cancel_e = entity;
+            let tag = info.tag.clone();
+            div()
+                .w(px(380.0))
+                .p(px(20.0))
+                .rounded(px(14.0))
+                .bg(pal.card)
+                .border_1()
+                .border_color(pal.border)
+                .flex()
+                .flex_col()
+                .gap(px(14.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .text_size(px(FS_HEADING))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .child(format!("Update {tag} available")),
+                )
+                .child(
+                    div()
+                        .text_size(px(FS_META))
+                        .text_color(pal.muted)
+                        .child(
+                            "Download and install this update now? Musync will close while the installer runs.",
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .child(pill_btn("m-upd-cancel", "Cancel", false, pal, move |_, cx| {
+                            cancel_e.update(cx, |a, cx| {
+                                a.modal = None;
+                                cx.notify();
+                            });
+                        }))
+                        .child(pill_btn(
+                            "m-upd-install",
+                            "Install",
+                            true,
+                            pal,
+                            move |_, cx| {
+                                install_e.update(cx, |a, cx| {
+                                    a.start_update_download(info.clone(), cx);
+                                });
+                            },
+                        )),
+                )
+        }
+        #[cfg(target_os = "windows")]
+        ModalState::UpdateDownloading {
+            tag,
+            received,
+            total,
+        } => {
+            let pct = total
+                .filter(|&t| t > 0)
+                .map(|t| (received as f32 / t as f32).clamp(0.0, 1.0));
+            let label = match pct {
+                Some(p) => format!("Downloading {tag}… {:.0}%", p * 100.0),
+                None => format!("Downloading {tag}… {:.1} MB", received as f64 / 1_048_576.0),
+            };
+            let bar_w = pct.unwrap_or(0.0);
+            div()
+                .w(px(380.0))
+                .p(px(20.0))
+                .rounded(px(14.0))
+                .bg(pal.card)
+                .border_1()
+                .border_color(pal.border)
+                .flex()
+                .flex_col()
+                .gap(px(14.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .text_size(px(FS_HEADING))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(6.0))
+                        .rounded(px(3.0))
+                        .bg(Palette::alpha(pal.muted, 0.25))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .h_full()
+                                .w(gpui::relative(bar_w))
+                                .rounded(px(3.0))
+                                .bg(pal.primary),
+                        ),
+                )
+        }
     };
 
     div()
@@ -1581,6 +1722,10 @@ fn render_modal(
         .justify_center()
         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
             close_e.update(cx, |a, cx| {
+                #[cfg(target_os = "windows")]
+                if matches!(a.modal, Some(ModalState::UpdateDownloading { .. })) {
+                    return;
+                }
                 a.modal = None;
                 cx.notify();
             });

@@ -11,6 +11,8 @@ pub enum Icon {
     Check,
     Search,
     Refresh,
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    Download,
     Ellipsis,
     X,
     Music,
@@ -40,6 +42,7 @@ impl Icon {
             Self::Check => include_bytes!("../../assets/icons/check.svg"),
             Self::Search => include_bytes!("../../assets/icons/search.svg"),
             Self::Refresh => include_bytes!("../../assets/icons/refresh-cw.svg"),
+            Self::Download => include_bytes!("../../assets/icons/download.svg"),
             Self::Ellipsis => include_bytes!("../../assets/icons/ellipsis.svg"),
             Self::X => include_bytes!("../../assets/icons/x.svg"),
             Self::Music => include_bytes!("../../assets/icons/music.svg"),

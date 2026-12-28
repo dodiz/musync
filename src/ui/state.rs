@@ -127,6 +127,14 @@ pub enum ModalState {
         tracks: Vec<Track>,
         new_name: String,
     },
+    #[cfg(target_os = "windows")]
+    UpdateAvailable(crate::updater::ReleaseInfo),
+    #[cfg(target_os = "windows")]
+    UpdateDownloading {
+        tag: String,
+        received: u64,
+        total: Option<u64>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -150,6 +158,12 @@ pub struct MusyncApp {
     pub mpris: MprisHandle,
     pub tray_rx: Receiver<TrayCommand>,
     pub mpris_rx: Receiver<MprisCommand>,
+    #[cfg(target_os = "windows")]
+    pub update_tx: crossbeam_channel::Sender<crate::updater::UpdateEvent>,
+    #[cfg(target_os = "windows")]
+    pub update_rx: Receiver<crate::updater::UpdateEvent>,
+    #[cfg(target_os = "windows")]
+    pub update_checking: bool,
 
     pub settings: AppSettings,
     pub library: LibrarySnapshot,
@@ -252,6 +266,8 @@ impl MusyncApp {
         let tray = TrayHandle::spawn(tray_tx);
         let (mpris_tx, mpris_rx) = unbounded();
         let mpris = MprisHandle::spawn(mpris_tx);
+        #[cfg(target_os = "windows")]
+        let (update_tx, update_rx) = unbounded();
 
         let focus_handle = cx.focus_handle();
         let all_fonts = cx.text_system().all_font_names();
@@ -309,6 +325,12 @@ impl MusyncApp {
             mpris,
             tray_rx,
             mpris_rx,
+            #[cfg(target_os = "windows")]
+            update_tx,
+            #[cfg(target_os = "windows")]
+            update_rx,
+            #[cfg(target_os = "windows")]
+            update_checking: false,
             prev_volume: settings.volume.max(0.2),
             settings,
             library,
@@ -810,6 +832,32 @@ impl MusyncApp {
             self.toast(format!("Scanning {}", folder.name));
             cx.notify();
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        if self.update_checking {
+            return;
+        }
+        self.update_checking = true;
+        self.toast("Checking for updates…");
+        crate::updater::spawn_check(self.update_tx.clone());
+        cx.notify();
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn start_update_download(
+        &mut self,
+        info: crate::updater::ReleaseInfo,
+        cx: &mut Context<Self>,
+    ) {
+        self.modal = Some(ModalState::UpdateDownloading {
+            tag: info.tag.clone(),
+            received: 0,
+            total: None,
+        });
+        crate::updater::spawn_download_and_verify(info, self.update_tx.clone());
+        cx.notify();
     }
 
     pub fn rescan_all(&mut self, incremental: bool, cx: &mut Context<Self>) {
@@ -1677,6 +1725,56 @@ impl MusyncApp {
             }
         }
 
+        // Poll Windows in-app updater events
+        #[cfg(target_os = "windows")]
+        while let Ok(ev) = self.update_rx.try_recv() {
+            match ev {
+                crate::updater::UpdateEvent::UpToDate => {
+                    self.update_checking = false;
+                    self.toast("You're on the latest version");
+                    dirty = true;
+                }
+                crate::updater::UpdateEvent::Available(info) => {
+                    self.update_checking = false;
+                    self.modal = Some(ModalState::UpdateAvailable(info));
+                    dirty = true;
+                }
+                crate::updater::UpdateEvent::Downloading { received, total } => {
+                    if let Some(ModalState::UpdateDownloading {
+                        received: r,
+                        total: t,
+                        ..
+                    }) = &mut self.modal
+                    {
+                        *r = received;
+                        *t = total;
+                        dirty = true;
+                    }
+                }
+                crate::updater::UpdateEvent::ReadyToInstall(path) => {
+                    self.modal = None;
+                    match crate::updater::launch_msi_installer(&path) {
+                        Ok(()) => cx.quit(),
+                        Err(msg) => {
+                            self.toast(msg);
+                            dirty = true;
+                        }
+                    }
+                }
+                crate::updater::UpdateEvent::Error(msg) => {
+                    self.update_checking = false;
+                    if matches!(
+                        self.modal,
+                        Some(ModalState::UpdateAvailable(_) | ModalState::UpdateDownloading { .. })
+                    ) {
+                        self.modal = None;
+                    }
+                    self.toast(msg);
+                    dirty = true;
+                }
+            }
+        }
+
         // Sleep timer
         if let Some(deadline) = self.sleep_deadline
             && now >= deadline
@@ -1791,6 +1889,22 @@ impl MusyncApp {
                         apply_text_input_key(&mut new_name, &mut self.modal_input, ev, cx);
                     }
                     self.modal = Some(ModalState::AddToPlaylist { tracks, new_name });
+                    cx.notify();
+                    return;
+                }
+                #[cfg(target_os = "windows")]
+                ModalState::UpdateAvailable(info) => {
+                    if key == "enter" {
+                        self.start_update_download(info, cx);
+                        return;
+                    }
+                    self.modal = Some(ModalState::UpdateAvailable(info));
+                    cx.notify();
+                    return;
+                }
+                #[cfg(target_os = "windows")]
+                other @ ModalState::UpdateDownloading { .. } => {
+                    self.modal = Some(other);
                     cx.notify();
                     return;
                 }
