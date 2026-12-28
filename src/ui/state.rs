@@ -120,6 +120,7 @@ pub struct MusyncApp {
     pub audio: AudioEngine,
     pub scanner: ScannerHandle,
     pub covers: CoverCache,
+    pub playlist_cover_cache: std::collections::HashMap<String, Vec<Arc<gpui::RenderImage>>>,
     pub tray: TrayHandle,
     pub mpris: MprisHandle,
     pub tray_rx: Receiver<TrayCommand>,
@@ -260,6 +261,7 @@ impl MusyncApp {
             audio,
             scanner,
             covers: CoverCache::new(),
+            playlist_cover_cache: std::collections::HashMap::new(),
             tray,
             mpris,
             tray_rx,
@@ -380,6 +382,45 @@ impl MusyncApp {
         }
     }
 
+    pub fn playlist_covers(&mut self, pl: &Playlist) -> Vec<Arc<gpui::RenderImage>> {
+        if let Some(cached) = self.playlist_cover_cache.get(&pl.id) {
+            return cached.clone();
+        }
+        let mut seen_albums = HashSet::new();
+        let mut thumbs = Vec::new();
+        for tid in &pl.track_ids {
+            if thumbs.len() >= 4 {
+                break;
+            }
+            let Some(&idx) = self.library.track_by_id.get(tid) else {
+                continue;
+            };
+            let t = &self.library.tracks[idx];
+            if !seen_albums.insert(t.album_id.clone()) {
+                continue;
+            }
+            let cover_tid = if t.has_embedded_cover {
+                Some(t.id.as_str())
+            } else {
+                None
+            };
+            if let Some(im) =
+                self.covers
+                    .get_thumb(cover_tid, t.sibling_cover_path.as_deref(), &self.store)
+            {
+                thumbs.push(im);
+            }
+        }
+        // Only use a 2x2 collage when there are 4 distinct album covers;
+        // otherwise keep a single cover instead of repeating the same image.
+        if thumbs.len() < 4 {
+            thumbs.truncate(1);
+        }
+        self.playlist_cover_cache
+            .insert(pl.id.clone(), thumbs.clone());
+        thumbs
+    }
+
     pub fn all_playlists(&self) -> Vec<Playlist> {
         let mut all = self.app_playlists.clone();
         all.extend(self.library.folder_playlists.clone());
@@ -498,6 +539,7 @@ impl MusyncApp {
         let paths: Vec<String> = folders.iter().map(|f| f.path.clone()).collect();
         self.library = LibrarySnapshot::build(folders, tracks, kept_pls);
         self.covers.clear();
+        self.playlist_cover_cache.clear();
         let _ = self.scanner.cmd_tx.send(ScannerCmd::WatchPaths(paths));
         self.toast("Folder removed");
         cx.notify();
@@ -785,6 +827,7 @@ impl MusyncApp {
         };
         let _ = self.store.lock().save_playlist(&pl);
         self.app_playlists.insert(0, pl);
+        self.playlist_cover_cache.clear();
         self.toast(format!("Created \"{trimmed}\""));
         cx.notify();
     }
@@ -823,6 +866,7 @@ impl MusyncApp {
                 updated_at: now,
             };
             self.library.folder_playlists.push(pl);
+            self.playlist_cover_cache.clear();
             self.toast(format!("Created {trimmed}.m3u8"));
             cx.notify();
         }
@@ -848,6 +892,7 @@ impl MusyncApp {
             pl.updated_at = now_ms();
             let clone = pl.clone();
             let _ = self.store.lock().save_playlist(&clone);
+            self.playlist_cover_cache.remove(playlist_id);
             self.toast(format!("Added {added} to {}", clone.name));
             cx.notify();
             return;
@@ -883,6 +928,7 @@ impl MusyncApp {
                 let content = serialize_m3u8(base_dir, fid, &resolved);
                 let _ = std::fs::write(fp, content);
             }
+            self.playlist_cover_cache.remove(playlist_id);
             self.toast(format!("Added {added} to {pl_name}"));
             cx.notify();
         }
@@ -899,6 +945,7 @@ impl MusyncApp {
             pl.updated_at = now_ms();
             let clone = pl.clone();
             let _ = self.store.lock().save_playlist(&clone);
+            self.playlist_cover_cache.remove(playlist_id);
             self.selected_ids.clear();
             self.toast("Removed from playlist");
             cx.notify();
@@ -937,6 +984,7 @@ impl MusyncApp {
     pub fn delete_playlist(&mut self, playlist_id: &str, cx: &mut Context<Self>) {
         if let Some(pos) = self.app_playlists.iter().position(|p| p.id == playlist_id) {
             self.app_playlists.remove(pos);
+            self.playlist_cover_cache.remove(playlist_id);
             let _ = self.store.lock().delete_playlist(playlist_id);
             self.toast("Playlist deleted");
             if matches!(&self.route, Route::Playlist(id) if id == playlist_id) {
@@ -953,6 +1001,7 @@ impl MusyncApp {
             .position(|p| p.id == playlist_id)
         {
             let pl = self.library.folder_playlists.remove(pos);
+            self.playlist_cover_cache.remove(playlist_id);
             if let Some(fp) = pl.file_path {
                 let _ = std::fs::remove_file(fp);
             }
@@ -1155,6 +1204,7 @@ impl MusyncApp {
                     self.library = LibrarySnapshot::build(folders, tracks, folder_playlists);
                     if changed {
                         self.covers.clear();
+                        self.playlist_cover_cache.clear();
                     }
                     if !self.search_query.is_empty() {
                         self.run_search();

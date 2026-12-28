@@ -2,8 +2,9 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Animation, AnimationExt, AnyElement, Context, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, StatefulInteractiveElement, Styled, div, ease_out_quint, px, uniform_list,
+    Animation, AnimationExt, AnyElement, Context, ImageSource, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, StatefulInteractiveElement, Styled, StyledImage, div,
+    ease_out_quint, img, px, uniform_list,
 };
 
 use crate::models::{AppFont, AppTheme, EQ_FREQS, Playlist, ReplayGainMode, Track, format_time};
@@ -56,12 +57,12 @@ fn render_library(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>
     let folder_count = app.library.folders.len();
 
     let mut tabs_row = div()
+        .flex_1()
+        .min_w_0()
         .flex()
         .flex_wrap()
         .items_center()
-        .gap(px(8.0))
-        .mt(px(14.0))
-        .mb(px(14.0));
+        .gap(px(8.0));
     for tab in LibraryTab::ALL {
         let active = app.library_tab == tab;
         let label = match tab {
@@ -134,7 +135,7 @@ fn render_library(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>
         }
         LibraryTab::Playlists => {
             let pls = app.all_playlists();
-            render_playlist_grid(pal, pls, cx)
+            render_playlist_grid(app, pal, pls, cx)
         }
         LibraryTab::Folders => render_folders(app, pal, cx),
     };
@@ -153,11 +154,13 @@ fn render_library(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>
         .flex_col()
         .child(
             div()
+                .w_full()
+                .mt(px(10.0))
+                .mb(px(14.0))
                 .flex()
-                .flex_wrap()
                 .items_center()
                 .justify_between()
-                .gap(px(8.0))
+                .gap(px(12.0))
                 .child(tabs_row)
                 .when(show_new_pl, |d| {
                     d.child(pill_btn(
@@ -625,64 +628,153 @@ fn render_artist_grid(
 }
 
 fn render_playlist_grid(
+    app: &mut MusyncApp,
     pal: Palette,
     pls: Vec<Playlist>,
     cx: &mut Context<MusyncApp>,
 ) -> AnyElement {
     let entity = cx.entity().clone();
     if pls.is_empty() {
-        return empty_state(
-            "No playlists yet",
-            "Create a playlist or add a folder containing .m3u8 files.",
-            pal,
-        )
-        .into_any_element();
+        return empty_state("No playlists yet", "Create a playlist to get started.", pal)
+            .into_any_element();
     }
-    let mut grid = div().flex().flex_wrap().gap(px(16.0)).pb(px(24.0));
-    for (i, pl) in pls.into_iter().enumerate() {
-        let e = entity.clone();
-        let pid = pl.id.clone();
-        grid = grid.child(
+    let two_cols = app.viewport_w >= 640.0;
+    let mut rows = div().flex().flex_col().gap(px(12.0)).pb(px(24.0));
+
+    let make_card = |app: &mut MusyncApp, i: usize, pl: Playlist| -> AnyElement {
+        let thumbs = app.playlist_covers(&pl);
+        let cover_box: AnyElement = if thumbs.len() >= 4 {
+            let cell = |im: std::sync::Arc<gpui::RenderImage>, tl: bool, bl: bool| {
+                img(ImageSource::Render(im))
+                    .w(px(32.0))
+                    .h(px(32.0))
+                    .when(tl, |d| d.rounded_tl(px(10.0)))
+                    .when(bl, |d| d.rounded_bl(px(10.0)))
+                    .object_fit(gpui::ObjectFit::Cover)
+            };
             div()
-                .id(format!("pl-card-{i}"))
-                .w(px(240.0))
-                .p(px(16.0))
-                .rounded(px(12.0))
-                .bg(pal.card)
-                .border_1()
-                .border_color(pal.border)
+                .w(px(64.0))
+                .h(px(64.0))
+                .flex_shrink_0()
+                .rounded_l(px(10.0))
+                .overflow_hidden()
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
-                .cursor_pointer()
-                .hover(move |s| s.bg(pal.card_hover))
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    e.update(cx, |a, cx| a.navigate(Route::Playlist(pid.clone()), cx));
-                })
                 .child(
                     div()
-                        .text_size(px(FS_HEADING))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .truncate()
-                        .child(pl.name),
+                        .flex()
+                        .child(cell(thumbs[0].clone(), true, false))
+                        .child(cell(thumbs[1].clone(), false, false)),
                 )
                 .child(
                     div()
-                        .text_size(px(FS_META))
-                        .text_color(pal.muted)
-                        .child(format!(
-                            "{} tracks · {}",
-                            pl.track_ids.len(),
-                            if pl.is_file_playlist { ".m3u8" } else { "App" }
-                        )),
-                ),
-        );
+                        .flex()
+                        .child(cell(thumbs[2].clone(), false, true))
+                        .child(cell(thumbs[3].clone(), false, false)),
+                )
+                .into_any_element()
+        } else if let Some(first) = thumbs.into_iter().next() {
+            img(ImageSource::Render(first))
+                .w(px(64.0))
+                .h(px(64.0))
+                .flex_shrink_0()
+                .rounded_l(px(10.0))
+                .object_fit(gpui::ObjectFit::Cover)
+                .into_any_element()
+        } else {
+            div()
+                .w(px(64.0))
+                .h(px(64.0))
+                .flex_shrink_0()
+                .rounded_l(px(10.0))
+                .bg(Palette::alpha(pal.fg, 0.06))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(render_icon(Icon::Music, 22.0, pal.muted))
+                .into_any_element()
+        };
+
+        let e = entity.clone();
+        let pid = pl.id.clone();
+        let bg = Palette::alpha(pal.fg, 0.08);
+        let hover_bg = Palette::alpha(pal.fg, 0.14);
+        let count = pl.track_ids.len();
+        let count_label = if count == 1 {
+            "1 track".to_string()
+        } else {
+            format!("{count} tracks")
+        };
+        div()
+            .id(format!("pl-card-{i}"))
+            .flex_1()
+            .min_w_0()
+            .h(px(64.0))
+            .rounded(px(10.0))
+            .overflow_hidden()
+            .bg(bg)
+            .flex()
+            .items_center()
+            .gap(px(14.0))
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover_bg))
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                e.update(cx, |a, cx| a.navigate(Route::Playlist(pid.clone()), cx));
+            })
+            .child(cover_box)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .pr(px(14.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_size(px(FS_BODY + 1.0))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(pal.fg)
+                            .truncate()
+                            .child(pl.name),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FS_EYEBROW))
+                            .text_color(pal.muted)
+                            .child(count_label),
+                    ),
+            )
+            .into_any_element()
+    };
+
+    if two_cols {
+        let mut iter = pls.into_iter().enumerate();
+        while let Some((i, left)) = iter.next() {
+            let right_opt = iter.next();
+            let mut row = div()
+                .w_full()
+                .flex()
+                .gap(px(12.0))
+                .child(make_card(app, i, left));
+            if let Some((j, right)) = right_opt {
+                row = row.child(make_card(app, j, right));
+            } else {
+                row = row.child(div().flex_1().min_w_0());
+            }
+            rows = rows.child(row);
+        }
+    } else {
+        for (i, pl) in pls.into_iter().enumerate() {
+            rows = rows.child(make_card(app, i, pl));
+        }
     }
+
     div()
         .id("pl-grid-scroll")
         .size_full()
         .overflow_y_scroll()
-        .child(grid)
+        .child(rows)
         .into_any_element()
 }
 
