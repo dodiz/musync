@@ -15,7 +15,7 @@ A fast, offline-first desktop music player written in **Rust** with **GPUI**, bu
 - **Pure-Rust audio & DSP** — Decodes FLAC, MP3, M4A/AAC, ALAC, WAV, OGG/Vorbis, MKV, and CAF via `symphonia`, outputting directly through `cpal` (PipeWire/ALSA) with instant click-free pause/resume. Includes ReplayGain (`Off` / `Track` / `Album` + preamp + peak limiting), 10-band parametric EQ (`biquad`), AutoEq `.txt`/`.csv` import, Bauer bs2b crossfeed, mono audio, exponential volume, playback speed (`0.25x–3.0x`), sleep timer, and lazy waveform seek bar.
 - **Desktop integration** — Native Wayland StatusNotifierItem system tray (`ksni`) and MPRIS2 media controls (`souvlaki` / `playerctl`).
 - **Instant offline search** — Fuzzy search across tracks, albums, and artists with `nucleo-matcher`.
-- **Responsive UI & theming** — Adapts cleanly to narrow/tiled Hyprland windows. Includes `Dark`, `Light`, `OLED`, `Ocean`, `Rose`, and `Forest` themes, dynamic accent extraction from cover art, and `Inter` / `Monospace` fonts.
+- **Responsive UI & theming** — Adapts cleanly to narrow/tiled Hyprland windows. Includes `GTK` (live-reloads `~/.config/gtk-4.0/gtk.css` / `gtk-3.0/gtk.css`), `Dark`, and `Light` themes, dynamic accent extraction from cover art, and `Inter` / `Monospace` fonts.
 
 ## Shortcuts
 

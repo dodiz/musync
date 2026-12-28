@@ -180,6 +180,9 @@ pub struct MusyncApp {
     pub viewport_h: f32,
     pub font_sans: gpui::SharedString,
     pub font_mono: gpui::SharedString,
+    pub gtk_palette: Option<Palette>,
+    pub gtk_mtime: Option<std::time::SystemTime>,
+    pub last_gtk_poll: Instant,
 }
 
 impl MusyncApp {
@@ -312,6 +315,9 @@ impl MusyncApp {
             viewport_h: 820.0,
             font_sans,
             font_mono,
+            gtk_palette: Palette::from_gtk(),
+            gtk_mtime: Palette::gtk_css_mtime(),
+            last_gtk_poll: Instant::now(),
         }
     }
 
@@ -323,7 +329,12 @@ impl MusyncApp {
     }
 
     pub fn palette(&self) -> Palette {
-        let base = Palette::for_theme(self.settings.theme);
+        let base = if self.settings.theme == AppTheme::Gtk {
+            self.gtk_palette
+                .unwrap_or_else(|| Palette::for_theme(AppTheme::Dark))
+        } else {
+            Palette::for_theme(self.settings.theme)
+        };
         if self.settings.dynamic_color {
             base.with_accent(self.dynamic_accent)
         } else {
@@ -1085,6 +1096,11 @@ impl MusyncApp {
 
     pub fn set_theme(&mut self, theme: AppTheme, cx: &mut Context<Self>) {
         self.settings.theme = theme;
+        if theme == AppTheme::Gtk {
+            self.gtk_palette = Palette::from_gtk();
+            self.gtk_mtime = Palette::gtk_css_mtime();
+            self.last_gtk_poll = Instant::now();
+        }
         self.save_settings();
         cx.notify();
     }
@@ -1274,6 +1290,19 @@ impl MusyncApp {
         if (pos - self.position_sec).abs() > 0.08 {
             self.position_sec = pos;
             dirty = true;
+        }
+
+        // Periodic GTK theme live reload (~1 s)
+        if self.settings.theme == AppTheme::Gtk
+            && now.duration_since(self.last_gtk_poll) >= Duration::from_secs(1)
+        {
+            self.last_gtk_poll = now;
+            let next_mtime = Palette::gtk_css_mtime();
+            if next_mtime != self.gtk_mtime {
+                self.gtk_mtime = next_mtime;
+                self.gtk_palette = Palette::from_gtk();
+                dirty = true;
+            }
         }
 
         // Periodic MPRIS heartbeat

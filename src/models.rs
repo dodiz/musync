@@ -206,32 +206,19 @@ impl AppFont {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AppTheme {
+    Gtk,
     #[default]
     Dark,
     White,
-    Oled,
-    Ocean,
-    Rose,
-    Forest,
 }
 
 impl AppTheme {
-    pub const ALL: [Self; 6] = [
-        Self::Dark,
-        Self::White,
-        Self::Oled,
-        Self::Ocean,
-        Self::Rose,
-        Self::Forest,
-    ];
+    pub const ALL: [Self; 3] = [Self::Gtk, Self::Dark, Self::White];
     pub fn label(self) -> &'static str {
         match self {
+            Self::Gtk => "GTK",
             Self::Dark => "Dark",
             Self::White => "Light",
-            Self::Oled => "OLED",
-            Self::Ocean => "Ocean",
-            Self::Rose => "Rose",
-            Self::Forest => "Forest",
         }
     }
 }
