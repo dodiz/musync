@@ -900,7 +900,15 @@ impl MusyncApp {
         let vis = self.current_visible_tracks();
         if !vis.is_empty() {
             let idx = self.active_index.min(vis.len() - 1);
-            self.play_queue_from(vis, idx, cx);
+            if self
+                .current_track
+                .as_ref()
+                .is_some_and(|cur| cur.id == vis[idx].id)
+            {
+                self.toggle_play(cx);
+            } else {
+                self.play_queue_from(vis, idx, cx);
+            }
         }
     }
 
@@ -1694,6 +1702,21 @@ impl MusyncApp {
         }
     }
 
+    pub fn play_or_toggle_queue_index(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx >= self.queue.len() {
+            return;
+        }
+        self.queue_active_index = idx;
+        if self.queue_index == Some(idx) && self.current_track.is_some() {
+            self.toggle_play(cx);
+        } else {
+            self.queue_index = Some(idx);
+            if let Some(track) = self.queue.get(idx).cloned() {
+                self.load_and_play(track, true, cx);
+            }
+        }
+    }
+
     pub fn handle_row_click(
         &mut self,
         idx: usize,
@@ -1732,8 +1755,16 @@ impl MusyncApp {
             self.selected_ids.clear();
             self.selection_anchor = Some(idx);
             self.active_index = idx;
-            let vis = self.current_visible_tracks();
-            self.play_queue_from(vis, idx, cx);
+            if self
+                .current_track
+                .as_ref()
+                .is_some_and(|cur| cur.id == track.id)
+            {
+                self.toggle_play(cx);
+            } else {
+                let vis = self.current_visible_tracks();
+                self.play_queue_from(vis, idx, cx);
+            }
         }
     }
 
@@ -2834,10 +2865,7 @@ impl MusyncApp {
                     }
                     "enter" if !self.queue.is_empty() => {
                         let idx = self.queue_active_index.min(self.queue.len() - 1);
-                        self.queue_index = Some(idx);
-                        if let Some(track) = self.queue.get(idx).cloned() {
-                            self.load_and_play(track, true, cx);
-                        }
+                        self.play_or_toggle_queue_index(idx, cx);
                         return;
                     }
                     _ => {}

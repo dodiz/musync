@@ -950,11 +950,7 @@ fn render_side_panel(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                         e_play.update(cx, |a, cx| {
                             a.focus_zone = FocusZone::Queue;
-                            a.queue_active_index = i;
-                            a.queue_index = Some(i);
-                            if let Some(track) = a.queue.get(i).cloned() {
-                                a.load_and_play(track, true, cx);
-                            }
+                            a.play_or_toggle_queue_index(i, cx);
                         });
                     })
                     .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
