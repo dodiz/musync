@@ -1,24 +1,72 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crossbeam_channel::{Receiver, Sender, unbounded};
 use gpui::{RenderImage, Rgba, rgb};
 use image::Frame;
 use parking_lot::Mutex;
 
 use crate::db::Store;
+use crate::library::make_thumbnail;
+use crate::models::parse_remote_cover_key;
+use crate::subsonic::SubsonicClient;
 
 pub struct CoverCache {
     thumbs: HashMap<String, Option<Arc<RenderImage>>>,
     full: HashMap<String, Option<Arc<RenderImage>>>,
     accents: HashMap<String, Option<Rgba>>,
+    pending_remote: HashSet<String>,
+    remote_tx: Sender<String>,
+    pub ready_rx: Receiver<String>,
 }
 
 impl CoverCache {
-    pub fn new() -> Self {
+    pub fn new(store: Arc<Mutex<Store>>) -> Self {
+        let (remote_tx, remote_rx) = unbounded::<String>();
+        let (ready_tx, ready_rx) = unbounded::<String>();
+
+        std::thread::spawn(move || {
+            while let Ok(cover_key) = remote_rx.recv() {
+                let Some((source_id, remote_cover_id)) = parse_remote_cover_key(&cover_key) else {
+                    continue;
+                };
+                if store.lock().get_cover(&cover_key, true).is_some() {
+                    let _ = ready_tx.send(cover_key);
+                    continue;
+                }
+                let source = store
+                    .lock()
+                    .get_sources()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|s| s.id == source_id);
+                let Some(source) = source else {
+                    continue;
+                };
+                let Ok(client) = SubsonicClient::from_source(&source) else {
+                    continue;
+                };
+                if let Ok((mime, bytes)) = client.fetch_cover_art(remote_cover_id, 512) {
+                    let thumb = make_thumbnail(&bytes);
+                    let _ = store.lock().put_cover(
+                        &cover_key,
+                        source_id,
+                        &mime,
+                        &bytes,
+                        thumb.as_deref(),
+                    );
+                    let _ = ready_tx.send(cover_key);
+                }
+            }
+        });
+
         Self {
             thumbs: HashMap::new(),
             full: HashMap::new(),
             accents: HashMap::new(),
+            pending_remote: HashSet::new(),
+            remote_tx,
+            ready_rx,
         }
     }
 
@@ -26,6 +74,31 @@ impl CoverCache {
         self.thumbs.clear();
         self.full.clear();
         self.accents.clear();
+        self.pending_remote.clear();
+    }
+
+    pub fn retry_missing(&mut self) {
+        self.thumbs.retain(|_, v| v.is_some());
+        self.full.retain(|_, v| v.is_some());
+        self.accents.retain(|_, v| v.is_some());
+        self.pending_remote.clear();
+    }
+
+    pub fn on_remote_ready(&mut self, cover_key: &str) {
+        let map_key = format!("t:{cover_key}");
+        self.thumbs.remove(&map_key);
+        self.full.remove(&map_key);
+        self.accents.remove(&map_key);
+        self.pending_remote.remove(cover_key);
+    }
+
+    fn maybe_request_remote(&mut self, track_id: Option<&str>) {
+        if let Some(id) = track_id
+            && parse_remote_cover_key(id).is_some()
+            && self.pending_remote.insert(id.to_string())
+        {
+            let _ = self.remote_tx.send(id.to_string());
+        }
     }
 
     pub fn get_thumb(
@@ -40,6 +113,9 @@ impl CoverCache {
         }
         let img = load_cover_bytes(track_id, sibling_path, true, store)
             .and_then(|bytes| decode_render_image(&bytes, Some(128)));
+        if img.is_none() {
+            self.maybe_request_remote(track_id);
+        }
         self.thumbs.insert(key, img.clone());
         img
     }
@@ -56,6 +132,9 @@ impl CoverCache {
         }
         let img = load_cover_bytes(track_id, sibling_path, false, store)
             .and_then(|bytes| decode_render_image(&bytes, Some(512)));
+        if img.is_none() {
+            self.maybe_request_remote(track_id);
+        }
         self.full.insert(key, img.clone());
         img
     }
@@ -72,6 +151,9 @@ impl CoverCache {
         }
         let accent = load_cover_bytes(track_id, sibling_path, true, store)
             .and_then(|bytes| extract_accent(&bytes));
+        if accent.is_none() {
+            self.maybe_request_remote(track_id);
+        }
         self.accents.insert(key, accent);
         accent
     }

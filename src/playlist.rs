@@ -68,7 +68,7 @@ pub fn parse_m3u8(text: &str, base_dir: &str) -> Vec<M3uEntry> {
     out
 }
 
-pub fn serialize_m3u8(base_dir: &str, playlist_folder_id: &str, tracks: &[Track]) -> String {
+pub fn serialize_m3u8(base_dir: &str, playlist_source_id: &str, tracks: &[Track]) -> String {
     let mut lines = Vec::with_capacity(1 + tracks.len() * 2);
     lines.push("#EXTM3U".to_string());
     for t in tracks {
@@ -79,7 +79,7 @@ pub fn serialize_m3u8(base_dir: &str, playlist_folder_id: &str, tracks: &[Track]
             format!("{} - {}", t.artist, t.title)
         };
         lines.push(format!("#EXTINF:{dur},{label}"));
-        if t.folder_id == playlist_folder_id && !t.relative_path.is_empty() {
+        if !t.is_remote() && t.source_id == playlist_source_id && !t.relative_path.is_empty() {
             lines.push(relative_path(base_dir, &t.relative_path));
         } else {
             lines.push(t.file_path.clone());

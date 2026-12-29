@@ -15,8 +15,13 @@ use crate::ui::fullscreen;
 use crate::ui::icons::{Icon, render_icon};
 use crate::ui::pages;
 use crate::ui::scroll::smooth_scroll_container;
-use crate::ui::state::{FocusZone, InputCursor, ModalState, MusyncApp, Route, SidePanel};
-use crate::ui::widgets::{cover_tile, icon_btn, icon_btn_tip, make_tooltip, pill_btn, seek_bar};
+use crate::ui::state::{
+    ContextMenuAction, FocusZone, InputCursor, ModalState, MusyncApp, PlaybackSource,
+    PlaylistMenuAction, PlaylistSubmenuState, Route, SidePanel,
+};
+use crate::ui::widgets::{
+    cover_tile, icon_btn, icon_btn_tip, make_tooltip, pill_btn, playing_wave, scrub_bar, seek_bar,
+};
 
 pub fn render_root(app: &mut MusyncApp, cx: &mut Context<MusyncApp>) -> AnyElement {
     let pal = app.palette();
@@ -50,12 +55,43 @@ pub fn render_root(app: &mut MusyncApp, cx: &mut Context<MusyncApp>) -> AnyEleme
                     if a.context_menu.take().is_some()
                         || a.playlist_menu.take().is_some()
                         || a.tab_menu.take().is_some()
+                        || a.add_source_menu.take().is_some()
                     {
                         cx.notify();
                     }
                     if a.search_focused {
                         a.search_focused = false;
                         a.search_input.clear_selection(&a.search_query);
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .on_mouse_up(MouseButton::Left, {
+            let e = entity.clone();
+            move |_, _, cx| {
+                e.update(cx, |a, cx| {
+                    a.commit_seek_scrub(cx);
+                });
+            }
+        })
+        .on_mouse_up_out(MouseButton::Left, {
+            let e = entity.clone();
+            move |_, _, cx| {
+                e.update(cx, |a, cx| {
+                    a.commit_seek_scrub(cx);
+                });
+            }
+        })
+        .on_mouse_down(MouseButton::Right, {
+            let e = entity.clone();
+            move |_, _, cx| {
+                e.update(cx, |a, cx| {
+                    if a.context_menu.take().is_some()
+                        || a.playlist_menu.take().is_some()
+                        || a.tab_menu.take().is_some()
+                        || a.add_source_menu.take().is_some()
+                    {
                         cx.notify();
                     }
                 });
@@ -94,13 +130,21 @@ pub fn render_root(app: &mut MusyncApp, cx: &mut Context<MusyncApp>) -> AnyEleme
         .child(player_bar);
 
     if let Some(menu) = app.context_menu.clone() {
-        root = root.child(render_context_menu(app, pal, menu, cx));
+        if !menu.direct_submenu {
+            root = root.child(render_context_menu(app, pal, menu.clone(), cx));
+        }
+        if let Some(sub) = menu.submenu.clone() {
+            root = root.child(render_playlist_submenu(app, pal, &menu, sub, cx));
+        }
     }
     if let Some(pmenu) = app.playlist_menu.clone() {
         root = root.child(render_playlist_menu(app, pal, pmenu, cx));
     }
     if let Some(tmenu) = app.tab_menu.clone() {
         root = root.child(render_tab_menu(app, pal, tmenu, cx));
+    }
+    if let Some(smenu) = app.add_source_menu.clone() {
+        root = root.child(render_add_source_menu(app, pal, smenu, cx));
     }
     if let Some(modal) = app.modal.clone() {
         root = root.child(render_modal(app, pal, modal, cx));
@@ -227,10 +271,16 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
     let wrap_tb = |focused: bool, el: AnyElement| -> AnyElement {
         div()
             .flex_shrink_0()
-            .rounded(px(9.0))
-            .border_1()
+            .p(px(2.0))
+            .rounded(px(10.0))
+            .border_2()
             .border_color(if focused {
                 Palette::alpha(pal.primary, 1.0)
+            } else {
+                Palette::alpha(pal.primary, 0.0)
+            })
+            .bg(if focused {
+                Palette::alpha(pal.primary, 0.16)
             } else {
                 Palette::alpha(pal.primary, 0.0)
             })
@@ -243,52 +293,64 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
         .min_w_0()
         .flex()
         .items_center()
-        .gap(px(8.0))
+        .gap(px(4.0))
         .child(
             div()
-                .id("tb-home")
-                .w(px(38.0))
-                .h(px(38.0))
                 .flex_shrink_0()
-                .rounded(px(19.0))
-                .bg(if app.route == Route::Library {
-                    Palette::alpha(pal.primary, 0.16)
-                } else {
-                    Palette::alpha(pal.bg_elevated, 1.0)
-                })
-                .border_1()
+                .p(px(2.0))
+                .rounded(px(22.0))
+                .border_2()
                 .border_color(if tb_focus(0) {
                     Palette::alpha(pal.primary, 1.0)
                 } else {
                     Palette::alpha(pal.primary, 0.0)
                 })
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(move |s| s.bg(pal.card_hover))
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    home_e.update(cx, |a, cx| a.navigate(Route::Library, cx));
-                })
-                .child(render_icon(
-                    Icon::Home,
-                    18.0,
-                    if app.route == Route::Library {
-                        pal.primary
-                    } else {
-                        pal.fg
-                    },
-                )),
+                .child(
+                    div()
+                        .id("tb-home")
+                        .w(px(36.0))
+                        .h(px(36.0))
+                        .flex_shrink_0()
+                        .rounded(px(18.0))
+                        .bg(if tb_focus(0) {
+                            Palette::alpha(pal.primary, 0.24)
+                        } else if app.route == Route::Library {
+                            Palette::alpha(pal.primary, 0.16)
+                        } else {
+                            Palette::alpha(pal.bg_elevated, 1.0)
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(pal.card_hover))
+                        .tooltip_show_delay(Duration::from_millis(240))
+                        .tooltip(make_tooltip("Home", Some("1"), pal))
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            home_e.update(cx, |a, cx| a.navigate(Route::Library, cx));
+                        })
+                        .child(render_icon(
+                            Icon::Home,
+                            18.0,
+                            if app.route == Route::Library || tb_focus(0) {
+                                pal.primary
+                            } else {
+                                pal.fg
+                            },
+                        )),
+                ),
         )
         .child(wrap_tb(
             tb_focus(1),
-            icon_btn(
+            icon_btn_tip(
                 "tb-back",
                 Icon::ChevronLeft,
-                false,
+                tb_focus(1),
                 pal,
                 32.0,
                 18.0,
+                "Back",
+                Some("Alt+←"),
                 move |_, cx| {
                     back_e.update(cx, |a, cx| a.go_back(cx));
                 },
@@ -297,13 +359,15 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
         ))
         .child(wrap_tb(
             tb_focus(2),
-            icon_btn(
+            icon_btn_tip(
                 "tb-fwd",
                 Icon::ChevronRight,
-                false,
+                tb_focus(2),
                 pal,
                 32.0,
                 18.0,
+                "Forward",
+                Some("Alt+→"),
                 move |_, cx| {
                     fwd_e.update(cx, |a, cx| a.go_forward(cx));
                 },
@@ -319,10 +383,14 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
         .h(px(36.0))
         .px(px(12.0))
         .rounded(px(18.0))
-        .bg(pal.bg_elevated)
-        .border_1()
+        .bg(if tb_focus(3) && !app.search_focused {
+            pal.card_hover
+        } else {
+            pal.bg_elevated
+        })
+        .border_2()
         .border_color(if app.search_focused || tb_focus(3) {
-            Palette::alpha(pal.primary, 0.9)
+            Palette::alpha(pal.primary, 1.0)
         } else {
             Palette::alpha(pal.bg_elevated, 0.0)
         })
@@ -343,7 +411,7 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
         .child(render_icon(Icon::Search, 15.0, pal.muted))
         .child(render_input_text(
             &app.search_query,
-            "Search local tracks, albums, artists…  (/)",
+            "Press / to search…",
             app.search_input,
             app.search_focused,
             FS_META,
@@ -375,7 +443,7 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
         .flex()
         .items_center()
         .justify_end()
-        .gap(px(8.0));
+        .gap(px(4.0));
 
     #[cfg(target_os = "windows")]
     {
@@ -415,13 +483,15 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
     let right_group = right_group
         .child(wrap_tb(
             tb_focus(4),
-            icon_btn(
+            icon_btn_tip(
                 "tb-settings",
                 Icon::Settings,
-                app.route == Route::Settings,
+                app.route == Route::Settings || tb_focus(4),
                 pal,
                 34.0,
                 17.0,
+                "Settings",
+                Some("2"),
                 move |_, cx| {
                     settings_e.update(cx, |a, cx| a.navigate(Route::Settings, cx));
                 },
@@ -442,6 +512,8 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
                     .justify_center()
                     .bg(Palette::alpha(pal.primary, 0.14))
                     .cursor_pointer()
+                    .tooltip_show_delay(Duration::from_millis(240))
+                    .tooltip(make_tooltip("Syncing Sources…", Some("F5"), pal))
                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                         rescan_e.update(cx, |a, cx| a.rescan_all(true, cx));
                     })
@@ -458,13 +530,15 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
                     )
                     .into_any_element()
             } else {
-                icon_btn(
+                icon_btn_tip(
                     "tb-rescan",
                     Icon::Refresh,
-                    false,
+                    tb_focus(5),
                     pal,
                     34.0,
                     16.0,
+                    "Sync Sources",
+                    Some("F5"),
                     move |_, cx| {
                         rescan_e.update(cx, |a, cx| a.rescan_all(true, cx));
                     },
@@ -492,20 +566,23 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
     let entity = cx.entity().clone();
     let track = app.current_track.clone();
     let cover = track.as_ref().and_then(|t| {
-        let tid = if t.has_embedded_cover {
-            Some(t.id.as_str())
-        } else {
-            None
-        };
-        app.covers
-            .get_thumb(tid, t.sibling_cover_path.as_deref(), &app.store)
+        let cover_key = t.cover_cache_key();
+        app.covers.get_thumb(
+            cover_key.as_deref(),
+            t.sibling_cover_path.as_deref(),
+            &app.store,
+        )
     });
+    let display_pos = app
+        .seek_scrub
+        .map(|(sec, _)| sec)
+        .unwrap_or(app.position_sec);
     let progress = if app.duration_sec > 0.0 {
-        (app.position_sec / app.duration_sec) as f32
+        (display_pos / app.duration_sec) as f32
     } else {
         0.0
     };
-    let dur = app.duration_sec;
+    let scrubbing = app.seek_scrub.is_some();
 
     let open_fs = entity.clone();
     let add_pl_e = entity.clone();
@@ -579,7 +656,13 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                         .child(
                             track
                                 .as_ref()
-                                .map(|t| t.display_artists())
+                                .map(|t| {
+                                    if app.buffering {
+                                        format!("{} · Buffering…", t.display_artists())
+                                    } else {
+                                        t.display_artists()
+                                    }
+                                })
                                 .unwrap_or_else(|| "Pick a track".into()),
                         ),
                 ),
@@ -594,14 +677,17 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                     30.0,
                     16.0,
                     "Add to playlist",
-                    Some("A"),
+                    Some("P"),
                     move |_, cx| {
+                        cx.stop_propagation();
                         add_pl_e.update(cx, |a, cx| {
-                            a.modal = Some(ModalState::AddToPlaylist {
-                                tracks: vec![t.clone()],
-                                new_name: String::new(),
-                            });
-                            cx.notify();
+                            a.open_playlist_picker_for_batch(
+                                240.0,
+                                a.viewport_h - PLAYER_H,
+                                t.clone(),
+                                vec![t.clone()],
+                                cx,
+                            );
                         });
                     },
                 ))
@@ -743,16 +829,17 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                         .text_right()
                         .text_size(px(11.0))
                         .text_color(pal.muted)
-                        .child(format_time(app.position_sec)),
+                        .child(format_time(display_pos)),
                 )
-                .child(div().flex_1().min_w_0().child(seek_bar(
+                .child(div().flex_1().min_w_0().child(scrub_bar(
                     "pb-seek",
                     progress,
                     pal,
                     22.0,
-                    move |rel, _, cx| {
+                    scrubbing,
+                    move |rel, dragging, _, cx| {
                         seek_e.update(cx, |a, cx| {
-                            a.seek_to(rel as f64 * dur, cx);
+                            a.update_seek_scrub(rel, dragging, cx);
                         });
                     },
                 )))
@@ -783,7 +870,7 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                 30.0,
                 16.0,
                 "Lyrics",
-                Some("L"),
+                Some("Shift+L"),
                 move |_, cx| {
                     lyr_e.update(cx, |a, cx| {
                         a.side_panel = if a.side_panel == SidePanel::Lyrics {
@@ -912,6 +999,7 @@ fn render_side_panel(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                     clear_e.update(cx, |a, cx| {
                         a.queue.clear();
                         a.queue_index = None;
+                        a.playback_source = None;
                         cx.notify();
                     });
                 }))
@@ -923,7 +1011,9 @@ fn render_side_panel(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
         for (i, t) in app.queue.iter().enumerate() {
             let is_cur = app.queue_index == Some(i);
             let e_play = entity.clone();
+            let e_ctx = entity.clone();
             let e_rm = entity.clone();
+            let ctx_track = t.clone();
             let is_q_focused = app.focus_zone == FocusZone::Queue && i == app.queue_active_index;
             list = list.child(
                 div()
@@ -950,12 +1040,28 @@ fn render_side_panel(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                     .hover(move |s| s.bg(pal.card_hover))
                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                         e_play.update(cx, |a, cx| {
-                            a.queue_active_index = i;
-                            a.queue_index = Some(i);
-                            if let Some(track) = a.queue.get(i).cloned() {
-                                a.load_and_play(track, true, cx);
-                            }
+                            a.focus_zone = FocusZone::Queue;
+                            a.play_or_toggle_queue_index(i, cx);
                         });
+                    })
+                    .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
+                        cx.stop_propagation();
+                        let x: f32 = ev.position.x.into();
+                        let y: f32 = ev.position.y.into();
+                        e_ctx.update(cx, |a, cx| {
+                            a.focus_zone = FocusZone::Queue;
+                            a.queue_active_index = i;
+                            a.open_queue_context_menu(x, y, i, ctx_track.clone(), cx);
+                        });
+                    })
+                    .when(is_cur, |d| {
+                        d.child(playing_wave(
+                            format!("q-wave-{i}"),
+                            app.playing,
+                            pal.primary,
+                            2.5,
+                            13.0,
+                        ))
                     })
                     .child(
                         div()
@@ -1089,6 +1195,48 @@ fn render_side_panel(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
         .into_any_element()
 }
 
+const CTX_MENU_W: f32 = 208.0;
+const CTX_SUBMENU_W: f32 = 216.0;
+
+fn menu_divider(pal: Palette) -> gpui::Div {
+    div()
+        .w_full()
+        .h(px(1.0))
+        .my(px(4.0))
+        .bg(Palette::alpha(pal.border, 0.7))
+}
+
+fn context_menu_pos(
+    app: &MusyncApp,
+    menu: &crate::ui::state::ContextMenuState,
+    count: usize,
+) -> (f32, f32) {
+    let est_h = count as f32 * 33.0 + 36.0;
+    let max_x = (app.viewport_w - CTX_MENU_W - 12.0).max(12.0);
+    let max_y = (app.viewport_h - est_h - 12.0).max(12.0);
+    (menu.x.clamp(12.0, max_x), menu.y.clamp(12.0, max_y))
+}
+
+fn context_menu_item_icon(action: &ContextMenuAction) -> Icon {
+    match action {
+        ContextMenuAction::PlayNext => Icon::SkipForwardFilled,
+        ContextMenuAction::AddToQueue => Icon::Queue,
+        ContextMenuAction::AddToPlaylist => Icon::Plus,
+        ContextMenuAction::GoToAlbum => Icon::Music,
+        ContextMenuAction::GoToArtist => Icon::Lyrics,
+        ContextMenuAction::RemoveFromPlaylist(_) | ContextMenuAction::RemoveFromQueue(_) => Icon::X,
+    }
+}
+
+fn context_menu_group(action: &ContextMenuAction) -> u8 {
+    match action {
+        ContextMenuAction::PlayNext | ContextMenuAction::AddToQueue => 0,
+        ContextMenuAction::AddToPlaylist => 1,
+        ContextMenuAction::GoToAlbum | ContextMenuAction::GoToArtist => 2,
+        ContextMenuAction::RemoveFromPlaylist(_) | ContextMenuAction::RemoveFromQueue(_) => 3,
+    }
+}
+
 fn render_context_menu(
     app: &MusyncApp,
     pal: Palette,
@@ -1096,118 +1244,378 @@ fn render_context_menu(
     cx: &mut Context<MusyncApp>,
 ) -> AnyElement {
     let entity = cx.entity().clone();
-    let count = menu.batch_tracks.len();
-    let suffix = if count > 1 {
-        format!(" ({count})")
-    } else {
-        String::new()
-    };
+    let items = menu.items();
+    let active_idx = menu.active_index.min(items.len().saturating_sub(1));
+    let sub_open = menu.submenu.is_some();
+    let (menu_x, menu_y) = context_menu_pos(app, &menu, items.len());
 
-    let max_x = (app.viewport_w - 228.0).max(12.0);
-    let max_y = (app.viewport_h - 240.0).max(12.0);
     let mut box_el = div()
         .absolute()
-        .left(px(menu.x.clamp(12.0, max_x)))
-        .top(px(menu.y.clamp(12.0, max_y)))
-        .w(px(216.0))
-        .p(px(6.0))
-        .rounded(px(10.0))
+        .left(px(menu_x))
+        .top(px(menu_y))
+        .w(px(CTX_MENU_W))
+        .p(px(5.0))
+        .rounded(px(12.0))
         .bg(pal.card)
         .border_1()
-        .border_color(pal.border)
+        .border_color(Palette::alpha(pal.border, 0.9))
+        .shadow_lg()
         .flex()
         .flex_col()
-        .gap(px(2.0))
+        .gap(px(1.0))
         .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .on_mouse_down(MouseButton::Right, |_, _, cx| {
             cx.stop_propagation();
         });
 
-    type MenuAction = Box<dyn Fn(&mut MusyncApp, &mut Context<MusyncApp>)>;
-    let item = |id: &str, label: String, danger: bool, f: MenuAction| {
-        let e = entity.clone();
-        div()
-            .id(id.to_string())
-            .w_full()
-            .px(px(10.0))
-            .py(px(8.0))
-            .rounded(px(7.0))
-            .text_size(px(FS_META))
-            .text_color(if danger { pal.danger } else { pal.fg })
-            .cursor_pointer()
-            .hover(move |s| s.bg(pal.card_hover))
-            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                e.update(cx, |a, cx| {
-                    a.context_menu = None;
-                    f(a, cx);
-                });
-            })
-            .child(label)
-    };
+    let mut prev_group: Option<u8> = None;
+    for (i, item) in items.into_iter().enumerate() {
+        let group = context_menu_group(&item.action);
+        if prev_group.is_some_and(|g| g != group) {
+            box_el = box_el.child(menu_divider(pal));
+        }
+        prev_group = Some(group);
 
-    // NOTE: Play now and Like track are intentionally omitted per user request.
-    let batch_next = menu.batch_tracks.clone();
-    box_el = box_el.child(item(
-        "ctx-next",
-        format!("Play next{suffix}"),
-        false,
-        Box::new(move |a, cx| a.enqueue_many(batch_next.clone(), true, cx)),
-    ));
+        let is_active = i == active_idx;
+        let is_submenu_trigger = matches!(item.action, ContextMenuAction::AddToPlaylist);
+        let is_focused_here = is_active && !sub_open;
+        let is_parent_open = sub_open && is_submenu_trigger;
+        let e_click = entity.clone();
+        let e_hover = entity.clone();
 
-    let batch_q = menu.batch_tracks.clone();
-    box_el = box_el.child(item(
-        "ctx-queue",
-        format!("Add to queue{suffix}"),
-        false,
-        Box::new(move |a, cx| a.enqueue_many(batch_q.clone(), false, cx)),
-    ));
+        let row_bg = if is_focused_here {
+            if item.danger {
+                Palette::alpha(pal.danger, 0.16)
+            } else {
+                Palette::alpha(pal.primary, 0.16)
+            }
+        } else if is_parent_open {
+            Palette::alpha(pal.fg, 0.07)
+        } else {
+            Palette::alpha(pal.card, 0.0)
+        };
+        let icon_color = if item.danger {
+            pal.danger
+        } else if is_focused_here {
+            pal.primary
+        } else {
+            pal.muted
+        };
+        let text_color = if item.danger { pal.danger } else { pal.fg };
+        let icon = context_menu_item_icon(&item.action);
 
-    let batch_pl = menu.batch_tracks.clone();
-    box_el = box_el.child(item(
-        "ctx-pl",
-        format!("Add to playlist…{suffix}"),
-        false,
-        Box::new(move |a, cx| {
-            a.modal = Some(ModalState::AddToPlaylist {
-                tracks: batch_pl.clone(),
-                new_name: String::new(),
-            });
-            cx.notify();
-        }),
-    ));
-
-    if count == 1 {
-        let alb_id = menu.track.album_id.clone();
-        box_el = box_el.child(item(
-            "ctx-album",
-            "Go to album".into(),
-            false,
-            Box::new(move |a, cx| a.navigate(Route::Album(alb_id.clone()), cx)),
-        ));
-        let art_id = format!("artist:{}", menu.track.artist.to_lowercase());
-        box_el = box_el.child(item(
-            "ctx-artist",
-            "Go to artist".into(),
-            false,
-            Box::new(move |a, cx| a.navigate(Route::Artist(art_id.clone()), cx)),
-        ));
-    }
-
-    if let Some(pid) = menu.playlist_id {
-        let ids: std::collections::HashSet<String> =
-            menu.batch_tracks.iter().map(|t| t.id.clone()).collect();
-        box_el = box_el.child(item(
-            "ctx-rm-pl",
-            format!("Remove from playlist{suffix}"),
-            true,
-            Box::new(move |a, cx| a.remove_tracks_from_playlist(&pid, &ids, cx)),
-        ));
+        box_el = box_el.child(
+            div()
+                .id(item.id)
+                .w_full()
+                .px(px(9.0))
+                .py(px(6.0))
+                .rounded(px(7.0))
+                .bg(row_bg)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .text_size(px(FS_META))
+                .font_weight(if is_focused_here {
+                    gpui::FontWeight::MEDIUM
+                } else {
+                    gpui::FontWeight::NORMAL
+                })
+                .text_color(text_color)
+                .cursor_pointer()
+                .on_hover(move |&hovered, _, cx| {
+                    if hovered {
+                        e_hover.update(cx, |a, cx| {
+                            if let Some(m) = &mut a.context_menu {
+                                let mut changed = false;
+                                if m.active_index != i {
+                                    m.active_index = i;
+                                    changed = true;
+                                }
+                                if is_submenu_trigger {
+                                    if m.submenu.is_none() {
+                                        m.submenu = Some(PlaylistSubmenuState { active_index: 0 });
+                                        a.submenu_scroll
+                                            .set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
+                                        a.submenu_spring.reset();
+                                        changed = true;
+                                    }
+                                } else if m.submenu.take().is_some() {
+                                    changed = true;
+                                }
+                                if changed {
+                                    cx.notify();
+                                }
+                            }
+                        });
+                    }
+                })
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    e_click.update(cx, |a, cx| {
+                        a.activate_context_menu_item(i, cx);
+                    });
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(9.0))
+                        .child(render_icon(icon, 14.0, icon_color))
+                        .child(div().truncate().child(item.label)),
+                )
+                .when(is_submenu_trigger, |d| {
+                    d.child(render_icon(
+                        Icon::ChevronRight,
+                        13.0,
+                        if is_focused_here {
+                            pal.primary
+                        } else {
+                            pal.muted
+                        },
+                    ))
+                }),
+        );
     }
 
     box_el
         .with_animation(
             "ctx-menu-in",
-            Animation::new(Duration::from_millis(140)).with_easing(ease_out_quint()),
-            move |d, t| d.opacity(t).mt(px((1.0 - t) * 6.0)),
+            Animation::new(Duration::from_millis(130)).with_easing(ease_out_quint()),
+            move |d, t| d.opacity(t).mt(px((1.0 - t) * 5.0)),
+        )
+        .into_any_element()
+}
+
+fn render_playlist_submenu(
+    app: &MusyncApp,
+    pal: Palette,
+    menu: &crate::ui::state::ContextMenuState,
+    sub: PlaylistSubmenuState,
+    cx: &mut Context<MusyncApp>,
+) -> AnyElement {
+    let entity = cx.entity().clone();
+    let main_items = menu.items();
+    let add_pl_row = main_items
+        .iter()
+        .position(|it| matches!(it.action, ContextMenuAction::AddToPlaylist))
+        .unwrap_or(2);
+    let (menu_x, menu_y) = context_menu_pos(app, menu, main_items.len());
+
+    let pls = app.all_playlists();
+    let total_rows = pls.len() + 1;
+    let active_idx = sub.active_index.min(total_rows.saturating_sub(1));
+
+    let max_menu_h = 300.0_f32;
+    let est_h = (total_rows as f32 * 31.0 + 22.0).min(max_menu_h);
+    let max_y = (app.viewport_h - est_h - 12.0).max(12.0);
+    let (sub_x, sub_y, opens_right) = if menu.direct_submenu {
+        let max_x = (app.viewport_w - CTX_SUBMENU_W - 12.0).max(12.0);
+        let x = (menu.x - CTX_SUBMENU_W + 24.0).clamp(12.0, max_x);
+        let y = (menu.y + 14.0).clamp(12.0, max_y);
+        (x, y, true)
+    } else {
+        let right_x = menu_x + CTX_MENU_W + 6.0;
+        let opens_right = right_x + CTX_SUBMENU_W <= app.viewport_w - 12.0;
+        let x = if opens_right {
+            right_x
+        } else {
+            (menu_x - CTX_SUBMENU_W - 6.0).max(12.0)
+        };
+        let ideal_y = menu_y + add_pl_row as f32 * 31.0 + 9.0;
+        (x, ideal_y.clamp(12.0, max_y), opens_right)
+    };
+
+    let mut list = div().w_full().flex().flex_col().gap(px(1.0));
+    let has_playlists = !pls.is_empty();
+    for (j, pl) in pls.iter().enumerate() {
+        let is_active = j == active_idx;
+        let all_present = !menu.batch_tracks.is_empty()
+            && menu
+                .batch_tracks
+                .iter()
+                .all(|t| pl.track_ids.contains(&t.id));
+        let e_click = entity.clone();
+        let e_hover = entity.clone();
+        list = list.child(
+            div()
+                .id(format!("ctx-sub-pl-{j}"))
+                .w_full()
+                .px(px(9.0))
+                .py(px(6.0))
+                .rounded(px(7.0))
+                .bg(if is_active {
+                    Palette::alpha(pal.primary, 0.16)
+                } else {
+                    Palette::alpha(pal.card, 0.0)
+                })
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .cursor_pointer()
+                .on_hover(move |&hovered, _, cx| {
+                    if hovered {
+                        e_hover.update(cx, |a, cx| {
+                            if let Some(m) = &mut a.context_menu
+                                && let Some(s) = &mut m.submenu
+                                && s.active_index != j
+                            {
+                                s.active_index = j;
+                                cx.notify();
+                            }
+                        });
+                    }
+                })
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    e_click.update(cx, |a, cx| {
+                        a.activate_playlist_submenu_item(j, cx);
+                    });
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(FS_META))
+                        .font_weight(if is_active {
+                            gpui::FontWeight::MEDIUM
+                        } else {
+                            gpui::FontWeight::NORMAL
+                        })
+                        .text_color(pal.fg)
+                        .child(pl.name.clone()),
+                )
+                .child(if all_present {
+                    div()
+                        .w(px(17.0))
+                        .h(px(17.0))
+                        .flex_shrink_0()
+                        .rounded(px(9.0))
+                        .bg(pal.primary)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(render_icon(Icon::Check, 10.0, pal.primary_fg))
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(11.0))
+                        .text_color(pal.muted)
+                        .child(format!("{}", pl.track_ids.len()))
+                        .into_any_element()
+                }),
+        );
+    }
+
+    let new_idx = pls.len();
+    let is_new_active = new_idx == active_idx;
+    let e_new_click = entity.clone();
+    let e_new_hover = entity.clone();
+    if has_playlists {
+        list = list.child(menu_divider(pal));
+    }
+    list = list.child(
+        div()
+            .id("ctx-sub-new-pl")
+            .w_full()
+            .px(px(9.0))
+            .py(px(6.0))
+            .rounded(px(7.0))
+            .bg(if is_new_active {
+                Palette::alpha(pal.primary, 0.16)
+            } else {
+                Palette::alpha(pal.card, 0.0)
+            })
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .text_size(px(FS_META))
+            .font_weight(if is_new_active {
+                gpui::FontWeight::MEDIUM
+            } else {
+                gpui::FontWeight::NORMAL
+            })
+            .text_color(pal.primary)
+            .cursor_pointer()
+            .on_hover(move |&hovered, _, cx| {
+                if hovered {
+                    e_new_hover.update(cx, |a, cx| {
+                        if let Some(m) = &mut a.context_menu
+                            && let Some(s) = &mut m.submenu
+                            && s.active_index != new_idx
+                        {
+                            s.active_index = new_idx;
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                cx.stop_propagation();
+                e_new_click.update(cx, |a, cx| {
+                    a.activate_playlist_submenu_item(new_idx, cx);
+                });
+            })
+            .child(render_icon(Icon::Plus, 14.0, pal.primary))
+            .child("New playlist…"),
+    );
+
+    let scroll_e = entity;
+    let body: AnyElement = if total_rows > 8 {
+        div()
+            .w_full()
+            .h(px(max_menu_h - 10.0))
+            .child(smooth_scroll_container(
+                "ctx-submenu-scroll",
+                app.submenu_scroll.clone(),
+                app.submenu_spring.overscroll_y(),
+                list,
+                move |ev, window, cx| {
+                    cx.stop_propagation();
+                    scroll_e.update(cx, |a, cx| {
+                        a.submenu_spring.on_wheel(&a.submenu_scroll, ev, window);
+                        cx.notify();
+                    });
+                },
+            ))
+            .into_any_element()
+    } else {
+        list.into_any_element()
+    };
+
+    let slide_dir = if opens_right { -5.0 } else { 5.0 };
+    div()
+        .absolute()
+        .left(px(sub_x))
+        .top(px(sub_y))
+        .w(px(CTX_SUBMENU_W))
+        .p(px(5.0))
+        .rounded(px(12.0))
+        .bg(pal.card)
+        .border_1()
+        .border_color(Palette::alpha(pal.border, 0.9))
+        .shadow_lg()
+        .flex()
+        .flex_col()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .on_mouse_down(MouseButton::Right, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .child(body)
+        .with_animation(
+            "ctx-submenu-in",
+            Animation::new(Duration::from_millis(120)).with_easing(ease_out_quint()),
+            move |d, t| d.opacity(t).ml(px((1.0 - t) * slide_dir)),
         )
         .into_any_element()
 }
@@ -1219,81 +1627,117 @@ fn render_playlist_menu(
     cx: &mut Context<MusyncApp>,
 ) -> AnyElement {
     let entity = cx.entity().clone();
-    let max_x = (app.viewport_w - 208.0).max(12.0);
+    let items = menu.items();
+    let pl_source = PlaybackSource::Playlist(menu.playlist_id.clone());
+    let is_playing_pl = app.is_source_playing(&pl_source);
+    let is_active_pl = app.is_source_active(&pl_source);
+    let active_idx = menu.active_index.min(items.len().saturating_sub(1));
+    let max_x = (app.viewport_w - 196.0).max(12.0);
     let max_y = (app.viewport_h - 140.0).max(12.0);
     let mut box_el = div()
         .absolute()
         .left(px(menu.x.clamp(12.0, max_x)))
         .top(px(menu.y.clamp(12.0, max_y)))
-        .w(px(196.0))
-        .p(px(6.0))
-        .rounded(px(10.0))
+        .w(px(184.0))
+        .p(px(5.0))
+        .rounded(px(12.0))
         .bg(pal.card)
         .border_1()
-        .border_color(pal.border)
+        .border_color(Palette::alpha(pal.border, 0.9))
+        .shadow_lg()
         .flex()
         .flex_col()
-        .gap(px(2.0))
+        .gap(px(1.0))
         .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .on_mouse_down(MouseButton::Right, |_, _, cx| {
             cx.stop_propagation();
         });
 
-    type MenuAction = Box<dyn Fn(&mut MusyncApp, &mut Context<MusyncApp>)>;
-    let item = |id: &str, label: &str, danger: bool, f: MenuAction| {
-        let e = entity.clone();
-        div()
-            .id(id.to_string())
-            .w_full()
-            .px(px(10.0))
-            .py(px(8.0))
-            .rounded(px(7.0))
-            .text_size(px(FS_META))
-            .text_color(if danger { pal.danger } else { pal.fg })
-            .cursor_pointer()
-            .hover(move |s| s.bg(pal.card_hover))
-            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                e.update(cx, |a, cx| {
-                    a.playlist_menu = None;
-                    f(a, cx);
-                });
-            })
-            .child(label.to_string())
-    };
-
-    let pid_play = menu.playlist_id.clone();
-    box_el = box_el.child(item(
-        "pctx-play",
-        "Play",
-        false,
-        Box::new(move |a, cx| {
-            let tracks = a.playlist_tracks(&pid_play);
-            if !tracks.is_empty() {
-                a.play_queue_from(tracks, 0, cx);
+    for (i, (id, label, danger, action)) in items.into_iter().enumerate() {
+        if danger {
+            box_el = box_el.child(menu_divider(pal));
+        }
+        let (label, icon) = match action {
+            PlaylistMenuAction::Play => {
+                if is_playing_pl {
+                    ("Pause", Icon::PauseFilled)
+                } else if is_active_pl {
+                    ("Resume", Icon::PlayFilled)
+                } else {
+                    ("Play", Icon::PlayFilled)
+                }
             }
-        }),
-    ));
-
-    let pid_ren = menu.playlist_id.clone();
-    box_el = box_el.child(item(
-        "pctx-rename",
-        "Rename…",
-        false,
-        Box::new(move |a, cx| a.open_rename_playlist(&pid_ren, cx)),
-    ));
-
-    let pid_del = menu.playlist_id;
-    box_el = box_el.child(item(
-        "pctx-delete",
-        "Delete",
-        true,
-        Box::new(move |a, cx| a.delete_playlist(&pid_del, cx)),
-    ));
+            PlaylistMenuAction::Rename => (label, Icon::Ellipsis),
+            PlaylistMenuAction::Delete => (label, Icon::X),
+        };
+        let is_active = i == active_idx;
+        let e_click = entity.clone();
+        let e_hover = entity.clone();
+        let row_bg = if is_active {
+            if danger {
+                Palette::alpha(pal.danger, 0.16)
+            } else {
+                Palette::alpha(pal.primary, 0.16)
+            }
+        } else {
+            Palette::alpha(pal.card, 0.0)
+        };
+        let icon_color = if danger {
+            pal.danger
+        } else if is_active {
+            pal.primary
+        } else {
+            pal.muted
+        };
+        box_el = box_el.child(
+            div()
+                .id(id)
+                .w_full()
+                .px(px(9.0))
+                .py(px(6.0))
+                .rounded(px(7.0))
+                .bg(row_bg)
+                .flex()
+                .items_center()
+                .gap(px(9.0))
+                .text_size(px(FS_META))
+                .font_weight(if is_active {
+                    gpui::FontWeight::MEDIUM
+                } else {
+                    gpui::FontWeight::NORMAL
+                })
+                .text_color(if danger { pal.danger } else { pal.fg })
+                .cursor_pointer()
+                .on_hover(move |&hovered, _, cx| {
+                    if hovered {
+                        e_hover.update(cx, |a, cx| {
+                            if let Some(m) = &mut a.playlist_menu
+                                && m.active_index != i
+                            {
+                                m.active_index = i;
+                                cx.notify();
+                            }
+                        });
+                    }
+                })
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    e_click.update(cx, |a, cx| {
+                        a.activate_playlist_menu_item(i, cx);
+                    });
+                })
+                .child(render_icon(icon, 14.0, icon_color))
+                .child(label),
+        );
+    }
 
     box_el
         .with_animation(
             "pl-ctx-menu-in",
-            Animation::new(Duration::from_millis(140)).with_easing(ease_out_quint()),
-            move |d, t| d.opacity(t).mt(px((1.0 - t) * 6.0)),
+            Animation::new(Duration::from_millis(130)).with_easing(ease_out_quint()),
+            move |d, t| d.opacity(t).mt(px((1.0 - t) * 5.0)),
         )
         .into_any_element()
 }
@@ -1305,53 +1749,186 @@ fn render_tab_menu(
     cx: &mut Context<MusyncApp>,
 ) -> AnyElement {
     let entity = cx.entity().clone();
-    let max_x = (app.viewport_w - 208.0).max(12.0);
+    let is_active = menu.active_index == 0;
+    let max_x = (app.viewport_w - 196.0).max(12.0);
     let max_y = (app.viewport_h - 80.0).max(12.0);
     div()
         .absolute()
         .left(px(menu.x.clamp(12.0, max_x)))
         .top(px(menu.y.clamp(12.0, max_y)))
-        .w(px(196.0))
-        .p(px(6.0))
-        .rounded(px(10.0))
+        .w(px(184.0))
+        .p(px(5.0))
+        .rounded(px(12.0))
         .bg(pal.card)
         .border_1()
-        .border_color(pal.border)
+        .border_color(Palette::alpha(pal.border, 0.9))
+        .shadow_lg()
         .flex()
         .flex_col()
-        .gap(px(2.0))
+        .gap(px(1.0))
         .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .on_mouse_down(MouseButton::Right, |_, _, cx| {
             cx.stop_propagation();
         })
         .child(
             div()
                 .id("tctx-new-pl")
                 .w_full()
-                .px(px(10.0))
-                .py(px(8.0))
+                .px(px(9.0))
+                .py(px(6.0))
                 .rounded(px(7.0))
+                .bg(if is_active {
+                    Palette::alpha(pal.primary, 0.16)
+                } else {
+                    Palette::alpha(pal.card, 0.0)
+                })
+                .flex()
+                .items_center()
+                .gap(px(9.0))
                 .text_size(px(FS_META))
+                .font_weight(if is_active {
+                    gpui::FontWeight::MEDIUM
+                } else {
+                    gpui::FontWeight::NORMAL
+                })
                 .text_color(pal.fg)
                 .cursor_pointer()
-                .hover(move |s| s.bg(pal.card_hover))
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
                     entity.update(cx, |a, cx| {
-                        a.tab_menu = None;
-                        a.modal_input.reset();
-                        a.modal = Some(ModalState::NewPlaylist {
-                            name: String::new(),
-                        });
-                        cx.notify();
+                        a.activate_tab_menu_item(0, cx);
                     });
                 })
+                .child(render_icon(
+                    Icon::Plus,
+                    14.0,
+                    if is_active { pal.primary } else { pal.muted },
+                ))
                 .child("New Playlist…"),
         )
         .with_animation(
             "tab-ctx-menu-in",
-            Animation::new(Duration::from_millis(140)).with_easing(ease_out_quint()),
-            move |d, t| d.opacity(t).mt(px((1.0 - t) * 6.0)),
+            Animation::new(Duration::from_millis(130)).with_easing(ease_out_quint()),
+            move |d, t| d.opacity(t).mt(px((1.0 - t) * 5.0)),
         )
         .into_any_element()
+}
+
+fn render_add_source_menu(
+    app: &MusyncApp,
+    pal: Palette,
+    menu: crate::ui::state::AddSourceMenuState,
+    cx: &mut Context<MusyncApp>,
+) -> AnyElement {
+    let entity = cx.entity().clone();
+    let max_x = (app.viewport_w - 256.0).max(12.0);
+    let max_y = (app.viewport_h - 132.0).max(12.0);
+    let items = [
+        (
+            "add-src-local",
+            Icon::Folder,
+            "Local Folder",
+            "Index files & .m3u8 playlists",
+        ),
+        (
+            "add-src-subsonic",
+            Icon::Server,
+            "OpenSubsonic / Subsonic",
+            "Navidrome, Gonic, Airsonic…",
+        ),
+    ];
+
+    let mut card = div()
+        .absolute()
+        .left(px(menu.x.clamp(12.0, max_x)))
+        .top(px(menu.y.clamp(12.0, max_y)))
+        .w(px(244.0))
+        .p(px(5.0))
+        .rounded(px(12.0))
+        .bg(pal.card)
+        .border_1()
+        .border_color(Palette::alpha(pal.border, 0.9))
+        .shadow_lg()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .on_mouse_down(MouseButton::Right, |_, _, cx| {
+            cx.stop_propagation();
+        });
+
+    for (idx, (id, icon, title, desc)) in items.into_iter().enumerate() {
+        let is_active = menu.active_index == idx;
+        let e = entity.clone();
+        card = card.child(
+            div()
+                .id(id)
+                .w_full()
+                .px(px(10.0))
+                .py(px(8.0))
+                .rounded(px(8.0))
+                .bg(if is_active {
+                    Palette::alpha(pal.primary, 0.16)
+                } else {
+                    Palette::alpha(pal.card, 0.0)
+                })
+                .hover(move |s| {
+                    s.bg(if is_active {
+                        Palette::alpha(pal.primary, 0.2)
+                    } else {
+                        Palette::alpha(pal.fg, 0.07)
+                    })
+                })
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    e.update(cx, |a, cx| {
+                        a.activate_add_source_menu_item(idx, cx);
+                    });
+                })
+                .child(render_icon(
+                    icon,
+                    16.0,
+                    if is_active { pal.primary } else { pal.muted },
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.0))
+                        .child(
+                            div()
+                                .text_size(px(FS_META))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(pal.fg)
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(FS_EYEBROW))
+                                .text_color(pal.muted)
+                                .truncate()
+                                .child(desc),
+                        ),
+                ),
+        );
+    }
+
+    card.with_animation(
+        "add-src-menu-in",
+        Animation::new(Duration::from_millis(130)).with_easing(ease_out_quint()),
+        move |d, t| d.opacity(t).mt(px((1.0 - t) * 5.0)),
+    )
+    .into_any_element()
 }
 
 fn render_modal(
@@ -1426,10 +2003,103 @@ fn render_modal(
                         })),
                 )
         }
-        ModalState::NewPlaylist { name } => {
+        ModalState::NewPlaylist {
+            name,
+            tracks,
+            target_source_id,
+        } => {
             let create_e = entity.clone();
-            let cancel_e = entity;
+            let cancel_e = entity.clone();
             let name_clone = name.clone();
+            let tracks_clone = tracks;
+            let target_clone = target_source_id.clone();
+            let sub_sources = app.subsonic_sources();
+
+            let mut target_row = div().flex().flex_wrap().items_center().gap(px(6.0));
+            if !sub_sources.is_empty() {
+                let target_pill =
+                    |id: String,
+                     icon: Icon,
+                     label: String,
+                     active: bool,
+                     on_press: Box<dyn Fn(&mut gpui::App) + 'static>| {
+                        let fg = if active { pal.primary_fg } else { pal.fg };
+                        let icon_col = if active { pal.primary_fg } else { pal.muted };
+                        div()
+                            .id(id)
+                            .px(px(12.0))
+                            .py(px(7.0))
+                            .rounded(px(8.0))
+                            .bg(if active { pal.primary } else { pal.card })
+                            .border_1()
+                            .border_color(if active { pal.primary } else { pal.border })
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .text_size(px(FS_META))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(fg)
+                            .cursor_pointer()
+                            .hover(move |s| {
+                                if active {
+                                    s.opacity(0.9)
+                                } else {
+                                    s.bg(pal.card_hover)
+                                }
+                            })
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                on_press(cx);
+                            })
+                            .child(render_icon(icon, 13.0, icon_col))
+                            .child(label)
+                    };
+
+                let local_e = entity.clone();
+                target_row = target_row.child(target_pill(
+                    "m-pl-target-local".into(),
+                    Icon::Folder,
+                    "This Device".into(),
+                    target_source_id.is_none(),
+                    Box::new(move |cx| {
+                        local_e.update(cx, |a, cx| {
+                            if let Some(ModalState::NewPlaylist {
+                                target_source_id: t,
+                                ..
+                            }) = &mut a.modal
+                            {
+                                *t = None;
+                                cx.notify();
+                            }
+                        });
+                    }),
+                ));
+                for src in sub_sources {
+                    let src_e = entity.clone();
+                    let sid = src.id.clone();
+                    let active = target_source_id.as_deref() == Some(src.id.as_str());
+                    target_row = target_row.child(target_pill(
+                        format!("m-pl-target-{}", src.id),
+                        Icon::Server,
+                        src.name,
+                        active,
+                        Box::new(move |cx| {
+                            src_e.update(cx, |a, cx| {
+                                if let Some(ModalState::NewPlaylist {
+                                    target_source_id: t,
+                                    ..
+                                }) = &mut a.modal
+                                {
+                                    *t = Some(sid.clone());
+                                    cx.notify();
+                                }
+                            });
+                        }),
+                    ));
+                }
+            }
+
+            let has_servers = !app.subsonic_sources().is_empty();
             div()
                 .w(px(380.0))
                 .p(px(20.0))
@@ -1469,6 +2139,21 @@ fn render_modal(
                             pal,
                         )),
                 )
+                .when(has_servers, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(px(FS_EYEBROW))
+                                    .text_color(pal.muted)
+                                    .child("Save to"),
+                            )
+                            .child(target_row),
+                    )
+                })
                 .child(
                     div()
                         .flex()
@@ -1482,7 +2167,12 @@ fn render_modal(
                         }))
                         .child(pill_btn("m-create", "Create", true, pal, move |_, cx| {
                             create_e.update(cx, |a, cx| {
-                                a.create_playlist(name_clone.clone(), Vec::new(), cx);
+                                a.create_playlist(
+                                    name_clone.clone(),
+                                    tracks_clone.clone(),
+                                    target_clone.clone(),
+                                    cx,
+                                );
                                 a.modal = None;
                             });
                         })),
@@ -1550,7 +2240,12 @@ fn render_modal(
                     .child(pill_btn("m-new-add", "Create", true, pal, move |_, cx| {
                         create_e.update(cx, |a, cx| {
                             if !create_name.trim().is_empty() {
-                                a.create_playlist(create_name.clone(), create_tracks.clone(), cx);
+                                a.create_playlist(
+                                    create_name.clone(),
+                                    create_tracks.clone(),
+                                    None,
+                                    cx,
+                                );
                                 a.modal = None;
                             }
                         });
@@ -1710,6 +2405,250 @@ fn render_modal(
                                 .bg(pal.primary),
                         ),
                 )
+        }
+        ModalState::SubsonicSource {
+            editing_id,
+            name,
+            url,
+            username,
+            password,
+            legacy_auth,
+            active_field,
+            testing,
+            status,
+        } => {
+            let is_edit = editing_id.is_some();
+            let masked_pw: String = "•".repeat(password.chars().count());
+            let pw_bullet_len = "•".len();
+            let pw_cursor = InputCursor {
+                cursor: password[..app.modal_input.clamped_cursor(&password)]
+                    .chars()
+                    .count()
+                    * pw_bullet_len,
+                anchor: app.modal_input.anchor.map(|a| {
+                    let clamped = InputCursor {
+                        cursor: a,
+                        anchor: None,
+                    }
+                    .clamped_cursor(&password);
+                    password[..clamped].chars().count() * pw_bullet_len
+                }),
+            };
+            let fields = [
+                (0usize, "Name (optional)", name.as_str(), "Navidrome"),
+                (
+                    1usize,
+                    "Server URL",
+                    url.as_str(),
+                    "https://music.example.com",
+                ),
+                (2usize, "Username", username.as_str(), "username"),
+                (3usize, "Password", masked_pw.as_str(), "password"),
+            ];
+
+            let mut form = div()
+                .w(px(430.0))
+                .p(px(22.0))
+                .rounded(px(14.0))
+                .bg(pal.card)
+                .border_1()
+                .border_color(pal.border)
+                .shadow_lg()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.0))
+                        .child(
+                            div()
+                                .text_size(px(FS_HEADING))
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(pal.fg)
+                                .child(if is_edit {
+                                    "Edit OpenSubsonic Source"
+                                } else {
+                                    "Connect OpenSubsonic / Subsonic"
+                                }),
+                        )
+                        .child(div().text_size(px(FS_EYEBROW)).text_color(pal.muted).child(
+                            "Navidrome, Gonic, Airsonic, Ampache, LMS · Tab to switch fields",
+                        )),
+                );
+
+            for (idx, label, display_val, placeholder) in fields {
+                let focused = active_field == idx;
+                let fe = entity.clone();
+                let cursor = if focused {
+                    if idx == 3 { pw_cursor } else { app.modal_input }
+                } else {
+                    InputCursor::default()
+                };
+                form = form.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.0))
+                        .child(
+                            div()
+                                .text_size(px(FS_EYEBROW))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(if focused { pal.fg } else { pal.muted })
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .id(format!("sub-field-{idx}"))
+                                .w_full()
+                                .h(px(38.0))
+                                .px(px(12.0))
+                                .rounded(px(8.0))
+                                .bg(pal.bg)
+                                .border_1()
+                                .border_color(if focused { pal.primary } else { pal.border })
+                                .flex()
+                                .items_center()
+                                .cursor_text()
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    fe.update(cx, |a, cx| a.focus_subsonic_field(idx, cx));
+                                })
+                                .child(render_input_text(
+                                    display_val,
+                                    placeholder,
+                                    cursor,
+                                    focused,
+                                    FS_BODY,
+                                    pal,
+                                )),
+                        ),
+                );
+            }
+
+            let legacy_e = entity.clone();
+            form = form.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .pt(px(2.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.0))
+                            .child(
+                                div()
+                                    .text_size(px(FS_META))
+                                    .text_color(pal.fg)
+                                    .child("Legacy password auth"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(FS_EYEBROW))
+                                    .text_color(pal.muted)
+                                    .child("Only if server rejects salted token auth"),
+                            ),
+                    )
+                    .child(crate::ui::widgets::toggle_switch(
+                        "sub-legacy-auth",
+                        legacy_auth,
+                        pal,
+                        move |_, cx| {
+                            legacy_e.update(cx, |a, cx| {
+                                if let Some(ModalState::SubsonicSource {
+                                    legacy_auth: la,
+                                    status: st,
+                                    ..
+                                }) = &mut a.modal
+                                {
+                                    *la = !*la;
+                                    *st = None;
+                                    cx.notify();
+                                }
+                            });
+                        },
+                    )),
+            );
+
+            if testing {
+                form = form.child(
+                    div()
+                        .px(px(10.0))
+                        .py(px(7.0))
+                        .rounded(px(8.0))
+                        .bg(Palette::alpha(pal.primary, 0.12))
+                        .text_size(px(FS_EYEBROW))
+                        .text_color(pal.fg)
+                        .child("Testing connection…"),
+                );
+            } else if let Some(st) = status {
+                let (bg, fg, text) = match st {
+                    Ok(msg) => (Palette::alpha(pal.primary, 0.14), pal.fg, msg),
+                    Err(msg) => (Palette::alpha(pal.danger, 0.16), pal.danger, msg),
+                };
+                form = form.child(
+                    div()
+                        .px(px(10.0))
+                        .py(px(7.0))
+                        .rounded(px(8.0))
+                        .bg(bg)
+                        .text_size(px(FS_EYEBROW))
+                        .text_color(fg)
+                        .child(text),
+                );
+            }
+
+            let test_e = entity.clone();
+            let cancel_e = entity.clone();
+            let save_e = entity;
+            form.child(
+                div()
+                    .pt(px(4.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(pill_btn(
+                        "sub-test",
+                        if testing { "Testing…" } else { "Test" },
+                        false,
+                        pal,
+                        move |_, cx| {
+                            test_e.update(cx, |a, cx| a.submit_subsonic_modal(false, cx));
+                        },
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.0))
+                            .child(pill_btn(
+                                "sub-cancel",
+                                "Cancel",
+                                false,
+                                pal,
+                                move |_, cx| {
+                                    cancel_e.update(cx, |a, cx| {
+                                        a.modal_input.reset();
+                                        a.modal = None;
+                                        cx.notify();
+                                    });
+                                },
+                            ))
+                            .child(pill_btn(
+                                "sub-save",
+                                if is_edit { "Save" } else { "Connect" },
+                                true,
+                                pal,
+                                move |_, cx| {
+                                    save_e.update(cx, |a, cx| a.submit_subsonic_modal(true, cx));
+                                },
+                            )),
+                    ),
+            )
         }
     };
 

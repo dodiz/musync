@@ -29,6 +29,14 @@ impl SpringScroll {
         self.overscroll_y
     }
 
+    pub fn effective_offset_y(&self, handle: &ScrollHandle) -> f32 {
+        if self.active {
+            self.target_y
+        } else {
+            f32::from(handle.offset().y)
+        }
+    }
+
     pub fn scroll_to(
         &mut self,
         handle: &ScrollHandle,

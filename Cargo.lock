@@ -3305,6 +3305,16 @@ dependencies = [
 
 [[package]]
 name = "md-5"
+version = "0.10.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d89e7ee0cfbedfc4da3340218492196241d89eefb6dab27de5df917a6d2e78cf"
+dependencies = [
+ "cfg-if",
+ "digest 0.10.7",
+]
+
+[[package]]
+name = "md-5"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98"
@@ -3409,7 +3419,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "musync"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "biquad",
@@ -3421,6 +3431,7 @@ dependencies = [
  "image",
  "ksni",
  "lofty",
+ "md-5 0.10.6",
  "notify",
  "nucleo-matcher",
  "parking_lot",
@@ -4114,7 +4125,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hex",
  "hkdf",
- "md-5",
+ "md-5 0.11.0",
  "num",
  "num-bigint-dig",
  "pbkdf2",

@@ -1,17 +1,19 @@
 # Musync
 
+![](preview.png)
+
 A fast, offline-first desktop music player written in **Rust** with **GPUI**, built for **Linux / Wayland first (Hyprland)**.
 
 - Native GPU-accelerated UI (`gpui` + `wgpu` / Vulkan) with automatic Wayland fractional scaling
-- 100% local & offline — no accounts, no cloud sync, no telemetry, no ads, no network requests
+- Offline-first & self-hosted friendly — plays local folders and optional OpenSubsonic / Subsonic servers (Navidrome, Gonic, Airsonic, etc.) with no telemetry or ads
 - Bundled Lucide SVG icons, SQLite cache, and pure-Rust audio decoding in a single native binary
 - Neat design, inspired by Monochrome
 
 ## Features
 
-- **Local folders with live sync** — Add multiple music folders via native XDG portal dialogs (`rfd`). Recursive watching (`notify`) + incremental diff scanning keep tracks, covers, `.lrc` lyrics, and `.m3u8` playlists in sync without re-reading unchanged files.
-- **Instant startup cache** — Metadata, settings, favorites, history, playlists, and `128px` cover thumbnails are persisted in SQLite (`~/.local/share/musync/musync.db`, WAL mode) so the library renders immediately on launch.
-- **Portable playlists** — Supports `.m3u` / `.m3u8` playlists stored inside your music folders (compatible with VLC, mpv, foobar2000, etc.) as well as app-only SQLite playlists with batch add/remove.
+- **Unified Sources (Local Folders + OpenSubsonic / Subsonic)** — Connect multiple local music folders (via native XDG portal dialogs `rfd`, live recursive `notify` watching, and incremental diff scanning) alongside OpenSubsonic / Subsonic servers such as **Navidrome**, Gonic, Airsonic, Ampache, and LMS. Remote tracks stream progressively in their original format with a configurable LRU disk cache (or `Off` for zero retention), lazy deduplicated cover art caching, and automatic Now Playing / scrobbling.
+- **Instant startup cache** — Metadata, settings, favorites, history, playlists (including cached server playlists for offline browsing), and `128px` cover thumbnails are persisted in SQLite (`~/.local/share/musync/musync.db`, WAL mode) so the library renders immediately on launch.
+- **Portable & synced playlists** — Supports local SQLite playlists, `.m3u` / `.m3u8` folder playlists (compatible with VLC, mpv, foobar2000), and two-way synced OpenSubsonic server playlists (add, remove, reorder, rename, create, and delete).
 - **Pure-Rust audio & DSP** — Decodes FLAC, MP3, M4A/AAC, ALAC, WAV, OGG/Vorbis, MKV, and CAF via `symphonia`, outputting directly through `cpal` (PipeWire/ALSA) with instant click-free pause/resume. Includes ReplayGain (`Off` / `Track` / `Album` + preamp + peak limiting), 10-band parametric EQ (`biquad`), AutoEq `.txt`/`.csv` import, Bauer bs2b crossfeed, mono audio, exponential volume, playback speed (`0.25x–3.0x`), sleep timer, and lazy waveform seek bar.
 - **Desktop integration** — Native Wayland StatusNotifierItem system tray (`ksni`) and MPRIS2 media controls (`souvlaki` / `playerctl`).
 - **Instant offline search** — Fuzzy search across tracks, albums, and artists with `nucleo-matcher`.
@@ -27,18 +29,19 @@ A fast, offline-first desktop music player written in **Rust** with **GPUI**, bu
 | `Shift+↑` / `Shift+↓` or `-`/`=`     | Volume ±5%                                              |
 | `M`                                  | Mute / Unmute                                           |
 | `S` / `R`                            | Toggle Shuffle / Cycle Repeat                           |
-| `L` / `Q`                            | Toggle Lyrics / Queue panel                             |
+| `Shift+L` / `Q`                      | Toggle Lyrics / Queue panel                             |
 | `F`                                  | Toggle fullscreen player                                |
-| `↑` / `↓` or `k` / `j`               | Move list                                               |
+| `↑` / `↓` or `k` / `j`               | Move list / navigate open context menu                  |
 | `gg` / `G`                           | Jump to top / bottom item                               |
 | `Ctrl+D` / `Ctrl+U`                  | Jump half-page down / up                                |
-| `Enter`                              | Play focused track                                      |
-| `o` (or `Shift+F10`)                 | Open track context menu                                 |
-| `a`                                  | Add focused/selected track(s) to playlist               |
-| `x` / `Shift+J` `Shift+K` / `Ctrl+A` | Toggle / range / select all tracks (`Esc` clears)       |
+| `Enter`                              | Play focused track / activate context menu item         |
+| `→` / `l` / `o` (or `Shift+F10`)     | Open focused track context menu (`←` / `h` / `Esc` closes) |
+| `p` (or `a`)                         | Toggle focused/selected track(s) in playlist            |
+| `x` / `Shift+↑↓` `Shift+JK` / `Ctrl+A` | Toggle / range / select all tracks (`Esc` clears)       |
 | `d` / `Delete`                       | Remove focused queue item                               |
 | `/` or `Shift+/` or `Ctrl+K`         | Focus search                                            |
-| `gf` `gl` `gs` / `1`–`2`             | Go to Folders tab / Library / Settings                  |
+| `gf` `gl` `gs` / `1`–`2` / `Ctrl+,`  | Go to Sources tab / Library / Settings                  |
+| `F5` / `Ctrl+R`                      | Sync all sources                                        |
 | `Alt+←` / `Alt+→`                    | Back / Forward                                          |
 | `Esc`                                | Close menu / fullscreen / clear selection / close panel |
 

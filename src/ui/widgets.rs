@@ -160,6 +160,57 @@ pub fn primary_icon_btn_tip(
         .child(render_icon(icon, icon_size, pal.primary_fg))
 }
 
+pub fn playing_wave(
+    id: impl Into<SharedString>,
+    playing: bool,
+    color: Rgba,
+    bar_w: f32,
+    max_h: f32,
+) -> AnyElement {
+    let base_id: SharedString = id.into();
+    let specs: [(u64, f32, f32, f32); 4] = [
+        (920, 0.28, 0.92, 0.0),
+        (1160, 0.40, 1.00, 1.4),
+        (840, 0.30, 0.88, 2.9),
+        (1060, 0.24, 0.78, 4.3),
+    ];
+    let resting: [f32; 4] = [0.28, 0.56, 0.38, 0.24];
+    let radius = bar_w * 0.5;
+
+    let mut row = div()
+        .h(px(max_h))
+        .flex()
+        .items_end()
+        .justify_center()
+        .gap(px(2.0));
+
+    for (idx, &(dur_ms, min_f, max_f, phase)) in specs.iter().enumerate() {
+        let min_px = (max_h * min_f).max(2.0);
+        let max_px = (max_h * max_f).max(min_px);
+        let bar = div()
+            .w(px(bar_w))
+            .rounded(px(radius))
+            .bg(color)
+            .flex_shrink_0();
+        if playing {
+            let anim_id = format!("{base_id}-{idx}");
+            row = row.child(bar.with_animation(
+                anim_id,
+                Animation::new(Duration::from_millis(dur_ms)).repeat(),
+                move |d, t| {
+                    let wave = 0.5 - 0.5 * (t * std::f32::consts::TAU + phase).cos();
+                    let h = min_px + (max_px - min_px) * wave;
+                    d.h(px(h))
+                },
+            ));
+        } else {
+            row = row.child(bar.h(px((max_h * resting[idx]).max(2.0))));
+        }
+    }
+
+    row.into_any_element()
+}
+
 pub fn cover_tile(
     image: Option<Arc<RenderImage>>,
     dim: f32,
@@ -309,17 +360,34 @@ pub fn toggle_switch(
         .child(div().w(px(18.0)).h(px(18.0)).rounded(px(9.0)).bg(knob_bg))
 }
 
-pub fn seek_bar(
-    id: impl Into<ElementId>,
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SliderDrag(ElementId);
+
+struct EmptyDragView;
+
+impl Render for EmptyDragView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
+}
+
+fn slider_bar(
+    id: ElementId,
     progress: f32,
     pal: Palette,
     height: f32,
-    on_seek: impl Fn(f32, &mut gpui::Window, &mut gpui::App) + 'static,
+    active_knob: bool,
+    on_change: impl Fn(f32, bool, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
     let progress = progress.clamp(0.0, 1.0);
     let bounds_cell = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
     let bounds_prepaint = bounds_cell.clone();
     let bounds_click = bounds_cell;
+    let on_change = std::rc::Rc::new(on_change);
+    let on_down = on_change.clone();
+    let on_drag = on_change;
+    let drag_id = id.clone();
+    let move_id = id.clone();
 
     div()
         .id(id)
@@ -334,7 +402,19 @@ pub fn seek_bar(
             let w: f32 = b.size.width.into();
             if w > 1.0 {
                 let rel = ((f32::from(ev.position.x) - f32::from(b.origin.x)) / w).clamp(0.0, 1.0);
-                on_seek(rel, window, cx);
+                on_down(rel, false, window, cx);
+            }
+        })
+        .on_drag(SliderDrag(drag_id), |_, _, _, cx| cx.new(|_| EmptyDragView))
+        .on_drag_move::<SliderDrag>(move |ev, window, cx| {
+            if ev.drag(cx).0 != move_id {
+                return;
+            }
+            let w: f32 = ev.bounds.size.width.into();
+            if w > 1.0 {
+                let rel = ((f32::from(ev.event.position.x) - f32::from(ev.bounds.origin.x)) / w)
+                    .clamp(0.0, 1.0);
+                on_drag(rel, true, window, cx);
             }
         })
         .child(
@@ -371,11 +451,13 @@ pub fn seek_bar(
                             gpui::BorderStyle::default(),
                         ));
                     }
-                    let kx = ox + fw - 5.0;
-                    let ky = oy + (h - 10.0) * 0.5;
+                    let knob_d = if active_knob { 13.0 } else { 10.0 };
+                    let knob_r = knob_d * 0.5;
+                    let kx = ox + fw - knob_r;
+                    let ky = oy + (h - knob_d) * 0.5;
                     window.paint_quad(quad(
-                        Bounds::new(point(px(kx), px(ky)), size(px(10.0), px(10.0))),
-                        5.0,
+                        Bounds::new(point(px(kx), px(ky)), size(px(knob_d), px(knob_d))),
+                        knob_r,
                         Palette::alpha(pal.primary, 1.0),
                         0.0,
                         gpui::transparent_black(),
@@ -385,6 +467,88 @@ pub fn seek_bar(
             )
             .size_full(),
         )
+}
+
+pub fn seek_bar(
+    id: impl Into<ElementId>,
+    progress: f32,
+    pal: Palette,
+    height: f32,
+    on_seek: impl Fn(f32, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    slider_bar(
+        id.into(),
+        progress,
+        pal,
+        height,
+        false,
+        move |rel, _, w, cx| {
+            on_seek(rel, w, cx);
+        },
+    )
+}
+
+pub fn scrub_bar(
+    id: impl Into<ElementId>,
+    progress: f32,
+    pal: Palette,
+    height: f32,
+    scrubbing: bool,
+    on_scrub: impl Fn(f32, bool, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    slider_bar(id.into(), progress, pal, height, scrubbing, on_scrub)
+}
+
+pub struct DragGhost {
+    title: SharedString,
+    subtitle: SharedString,
+    pal: Palette,
+}
+
+impl DragGhost {
+    pub fn new(
+        title: impl Into<SharedString>,
+        subtitle: impl Into<SharedString>,
+        pal: Palette,
+    ) -> Self {
+        Self {
+            title: title.into(),
+            subtitle: subtitle.into(),
+            pal,
+        }
+    }
+}
+
+impl Render for DragGhost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let pal = self.pal;
+        div()
+            .max_w(px(260.0))
+            .px(px(12.0))
+            .py(px(8.0))
+            .rounded(px(9.0))
+            .bg(Palette::alpha(pal.card, 0.96))
+            .border_1()
+            .border_color(pal.primary)
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(
+                div()
+                    .truncate()
+                    .text_size(px(FS_META))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(pal.fg)
+                    .child(self.title.clone()),
+            )
+            .child(
+                div()
+                    .truncate()
+                    .text_size(px(FS_EYEBROW))
+                    .text_color(pal.muted)
+                    .child(self.subtitle.clone()),
+            )
+    }
 }
 
 pub fn empty_state(
