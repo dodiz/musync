@@ -82,6 +82,14 @@ pub enum SidePanel {
     Lyrics,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlaybackSource {
+    Library,
+    Playlist(String),
+    Album(String),
+    Artist(String),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum FocusZone {
     Topbar,
@@ -287,6 +295,7 @@ pub struct MusyncApp {
     // Playback state
     pub queue: Vec<Track>,
     pub queue_index: Option<usize>,
+    pub playback_source: Option<PlaybackSource>,
     pub play_history: Vec<String>,
     pub current_track: Option<Track>,
     pub playing: bool,
@@ -445,6 +454,7 @@ impl MusyncApp {
             search_artist_hits: Vec::new(),
             queue: Vec::new(),
             queue_index: None,
+            playback_source: None,
             play_history: Vec::new(),
             current_track: None,
             playing: false,
@@ -909,7 +919,8 @@ impl MusyncApp {
             {
                 self.toggle_play(cx);
             } else {
-                self.play_queue_from(vis, idx, cx);
+                let src = self.current_route_playback_source();
+                self.play_queue_from(vis, idx, src, cx);
             }
         }
     }
@@ -1003,13 +1014,53 @@ impl MusyncApp {
         }
     }
 
-    pub fn play_queue_from(&mut self, tracks: Vec<Track>, index: usize, cx: &mut Context<Self>) {
+    pub fn current_route_playback_source(&self) -> Option<PlaybackSource> {
+        match &self.route {
+            Route::Library if self.library_tab == LibraryTab::Tracks => {
+                Some(PlaybackSource::Library)
+            }
+            Route::Playlist(id) => Some(PlaybackSource::Playlist(id.clone())),
+            Route::Album(id) => Some(PlaybackSource::Album(id.clone())),
+            Route::Artist(id) => Some(PlaybackSource::Artist(id.clone())),
+            _ => None,
+        }
+    }
+
+    pub fn is_source_active(&self, source: &PlaybackSource) -> bool {
+        self.current_track.is_some() && self.playback_source.as_ref() == Some(source)
+    }
+
+    pub fn is_source_playing(&self, source: &PlaybackSource) -> bool {
+        self.playing && self.is_source_active(source)
+    }
+
+    pub fn toggle_or_play_source(
+        &mut self,
+        source: PlaybackSource,
+        tracks: Vec<Track>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_source_active(&source) {
+            self.toggle_play(cx);
+        } else if !tracks.is_empty() {
+            self.play_queue_from(tracks, 0, Some(source), cx);
+        }
+    }
+
+    pub fn play_queue_from(
+        &mut self,
+        tracks: Vec<Track>,
+        index: usize,
+        source: Option<PlaybackSource>,
+        cx: &mut Context<Self>,
+    ) {
         if tracks.is_empty() {
             return;
         }
         let idx = index.min(tracks.len() - 1);
         self.queue = tracks;
         self.queue_index = Some(idx);
+        self.playback_source = source;
         self.play_history.clear();
         let t = self.queue[idx].clone();
         self.load_and_play(t, true, cx);
@@ -1052,7 +1103,8 @@ impl MusyncApp {
         if self.current_track.is_none() {
             let vis = self.current_visible_tracks();
             if !vis.is_empty() {
-                self.play_queue_from(vis, 0, cx);
+                let src = self.current_route_playback_source();
+                self.play_queue_from(vis, 0, src, cx);
             }
             return;
         }
@@ -1197,7 +1249,7 @@ impl MusyncApp {
         }
         let count = tracks.len();
         if self.queue.is_empty() {
-            self.play_queue_from(tracks, 0, cx);
+            self.play_queue_from(tracks, 0, None, cx);
             return;
         }
         if play_next {
@@ -1235,6 +1287,7 @@ impl MusyncApp {
             } else if idx == cur {
                 if self.queue.is_empty() {
                     self.queue_index = None;
+                    self.playback_source = None;
                     self.current_track = None;
                     self.playing = false;
                     self.audio.stop();
@@ -1702,6 +1755,11 @@ impl MusyncApp {
                 self.settings.playlist_order.retain(|id| id != playlist_id);
                 self.save_settings();
             }
+            if self.playback_source.as_ref()
+                == Some(&PlaybackSource::Playlist(playlist_id.to_string()))
+            {
+                self.playback_source = None;
+            }
             if matches!(&self.route, Route::Playlist(id) if id == playlist_id) {
                 self.library_tab = LibraryTab::Playlists;
                 self.navigate(Route::Library, cx);
@@ -1782,7 +1840,8 @@ impl MusyncApp {
                 self.toggle_play(cx);
             } else {
                 let vis = self.current_visible_tracks();
-                self.play_queue_from(vis, idx, cx);
+                let src = self.current_route_playback_source();
+                self.play_queue_from(vis, idx, src, cx);
             }
         }
     }
@@ -2033,8 +2092,9 @@ impl MusyncApp {
         match action {
             PlaylistMenuAction::Play => {
                 let tracks = self.playlist_tracks(&menu.playlist_id);
-                if !tracks.is_empty() {
-                    self.play_queue_from(tracks, 0, cx);
+                let src = PlaybackSource::Playlist(menu.playlist_id);
+                if self.is_source_active(&src) || !tracks.is_empty() {
+                    self.toggle_or_play_source(src, tracks, cx);
                 } else {
                     cx.notify();
                 }

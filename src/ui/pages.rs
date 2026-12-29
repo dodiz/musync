@@ -11,7 +11,7 @@ use crate::models::{AppFont, AppTheme, EQ_FREQS, Playlist, ReplayGainMode, Track
 use crate::theme::{FS_BODY, FS_EYEBROW, FS_HEADING, FS_META, FS_SECTION, FS_TITLE, Palette};
 use crate::ui::icons::{Icon, render_icon};
 use crate::ui::scroll::smooth_scroll_container;
-use crate::ui::state::{FocusZone, LibraryTab, ModalState, MusyncApp, Route};
+use crate::ui::state::{FocusZone, LibraryTab, ModalState, MusyncApp, PlaybackSource, Route};
 use crate::ui::widgets::{
     DragGhost, cover_tile, empty_state, icon_btn, pill_btn, primary_icon_btn_tip, seek_bar,
     toggle_switch,
@@ -907,6 +907,9 @@ fn render_playlist_grid(
         };
 
         let is_focused = app.focus_zone == FocusZone::Content && i == app.active_index;
+        let pl_source = PlaybackSource::Playlist(pl.id.clone());
+        let is_active_pl = app.is_source_active(&pl_source);
+        let is_playing_pl = app.is_source_playing(&pl_source);
         let can_reorder = app.search_query.trim().is_empty();
         let e = entity.clone();
         let e_ctx = entity.clone();
@@ -1010,7 +1013,7 @@ fn render_playlist_grid(
                     div()
                         .text_size(px(FS_BODY + 1.0))
                         .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(pal.fg)
+                        .text_color(if is_active_pl { pal.primary } else { pal.fg })
                         .truncate()
                         .child(pl.name),
                 )
@@ -1033,20 +1036,34 @@ fn render_playlist_grid(
                 .flex()
                 .items_center()
                 .justify_center()
-                .opacity(if is_focused { 1.0 } else { 0.0 })
+                .opacity(if is_focused || is_playing_pl {
+                    1.0
+                } else {
+                    0.0
+                })
                 .group_hover(group_name, |s| s.opacity(1.0))
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     cx.stop_propagation();
                     e_play.update(cx, |a, cx| {
                         let tracks = a.playlist_tracks(&pid_play);
-                        if !tracks.is_empty() {
-                            a.play_queue_from(tracks, 0, cx);
-                        }
+                        a.toggle_or_play_source(
+                            PlaybackSource::Playlist(pid_play.clone()),
+                            tracks,
+                            cx,
+                        );
                     });
                 })
-                .pl(px(2.0))
-                .child(render_icon(Icon::PlayFilled, 15.0, pal.primary_fg)),
+                .when(!is_playing_pl, |d| d.pl(px(2.0)))
+                .child(render_icon(
+                    if is_playing_pl {
+                        Icon::PauseFilled
+                    } else {
+                        Icon::PlayFilled
+                    },
+                    15.0,
+                    pal.primary_fg,
+                )),
         )
         .into_any_element()
     };
@@ -1246,6 +1263,14 @@ fn render_playlist_detail(
     let is_pinned = app.pinned.iter().any(|p| p.href == href);
     let pid_ren = pl.id.clone();
     let pid_del = pl.id.clone();
+    let pl_source = PlaybackSource::Playlist(pl.id.clone());
+    let play_label = if app.is_source_playing(&pl_source) {
+        "Pause"
+    } else if app.is_source_active(&pl_source) {
+        "Resume"
+    } else {
+        "Play All"
+    };
     let pl_name = pl.name.clone();
     let sel_bar = render_selection_bar(app, pal, cx);
 
@@ -1270,9 +1295,10 @@ fn render_playlist_detail(
                     div()
                         .flex()
                         .gap(px(8.0))
-                        .child(pill_btn("pl-play", "Play All", true, pal, move |_, cx| {
-                            play_e
-                                .update(cx, |a, cx| a.play_queue_from(tracks_play.clone(), 0, cx));
+                        .child(pill_btn("pl-play", play_label, true, pal, move |_, cx| {
+                            play_e.update(cx, |a, cx| {
+                                a.toggle_or_play_source(pl_source.clone(), tracks_play.clone(), cx);
+                            });
                         }))
                         .child(pill_btn("pl-rename", "Rename", false, pal, move |_, cx| {
                             ren_e.update(cx, |a, cx| a.open_rename_playlist(&pid_ren, cx));
@@ -1329,6 +1355,14 @@ fn render_album_detail(
     let tracks = app.current_visible_tracks();
     let entity = cx.entity().clone();
     let tracks_play = alb.tracks.clone();
+    let alb_source = PlaybackSource::Album(alb.id.clone());
+    let alb_play_label = if app.is_source_playing(&alb_source) {
+        "Pause"
+    } else if app.is_source_active(&alb_source) {
+        "Resume"
+    } else {
+        "Play Album"
+    };
     let sel_bar = render_selection_bar(app, pal, cx);
 
     div()
@@ -1361,12 +1395,16 @@ fn render_album_detail(
                         ))
                         .child(div().flex().child(pill_btn(
                             "alb-play",
-                            "Play Album",
+                            alb_play_label,
                             true,
                             pal,
                             move |_, cx| {
                                 entity.update(cx, |a, cx| {
-                                    a.play_queue_from(tracks_play.clone(), 0, cx)
+                                    a.toggle_or_play_source(
+                                        alb_source.clone(),
+                                        tracks_play.clone(),
+                                        cx,
+                                    );
                                 });
                             },
                         ))),
@@ -1395,6 +1433,14 @@ fn render_artist_detail(
     let tracks = app.current_visible_tracks();
     let entity = cx.entity().clone();
     let tracks_play = art.tracks.clone();
+    let art_source = PlaybackSource::Artist(art.id.clone());
+    let art_play_label = if app.is_source_playing(&art_source) {
+        "Pause"
+    } else if app.is_source_active(&art_source) {
+        "Resume"
+    } else {
+        "Play Artist"
+    };
     let sel_bar = render_selection_bar(app, pal, cx);
 
     div()
@@ -1416,11 +1462,13 @@ fn render_artist_detail(
                 ))
                 .child(pill_btn(
                     "art-play",
-                    "Play Artist",
+                    art_play_label,
                     true,
                     pal,
                     move |_, cx| {
-                        entity.update(cx, |a, cx| a.play_queue_from(tracks_play.clone(), 0, cx));
+                        entity.update(cx, |a, cx| {
+                            a.toggle_or_play_source(art_source.clone(), tracks_play.clone(), cx);
+                        });
                     },
                 )),
         )

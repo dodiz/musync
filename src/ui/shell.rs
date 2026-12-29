@@ -16,8 +16,8 @@ use crate::ui::icons::{Icon, render_icon};
 use crate::ui::pages;
 use crate::ui::scroll::smooth_scroll_container;
 use crate::ui::state::{
-    ContextMenuAction, FocusZone, InputCursor, ModalState, MusyncApp, PlaylistSubmenuState, Route,
-    SidePanel,
+    ContextMenuAction, FocusZone, InputCursor, ModalState, MusyncApp, PlaybackSource,
+    PlaylistMenuAction, PlaylistSubmenuState, Route, SidePanel,
 };
 use crate::ui::widgets::{
     cover_tile, icon_btn, icon_btn_tip, make_tooltip, pill_btn, scrub_bar, seek_bar,
@@ -932,6 +932,7 @@ fn render_side_panel(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                     clear_e.update(cx, |a, cx| {
                         a.queue.clear();
                         a.queue_index = None;
+                        a.playback_source = None;
                         cx.notify();
                     });
                 }))
@@ -1478,6 +1479,9 @@ fn render_playlist_menu(
 ) -> AnyElement {
     let entity = cx.entity().clone();
     let items = menu.items();
+    let pl_source = PlaybackSource::Playlist(menu.playlist_id.clone());
+    let is_playing_pl = app.is_source_playing(&pl_source);
+    let is_active_pl = app.is_source_active(&pl_source);
     let active_idx = menu.active_index.min(items.len().saturating_sub(1));
     let max_x = (app.viewport_w - 208.0).max(12.0);
     let max_y = (app.viewport_h - 140.0).max(12.0);
@@ -1501,7 +1505,18 @@ fn render_playlist_menu(
             cx.stop_propagation();
         });
 
-    for (i, (id, label, danger, _)) in items.into_iter().enumerate() {
+    for (i, (id, label, danger, action)) in items.into_iter().enumerate() {
+        let label = if matches!(action, PlaylistMenuAction::Play) {
+            if is_playing_pl {
+                "Pause"
+            } else if is_active_pl {
+                "Resume"
+            } else {
+                "Play"
+            }
+        } else {
+            label
+        };
         let is_active = i == active_idx;
         let e_click = entity.clone();
         let e_hover = entity.clone();
