@@ -309,17 +309,34 @@ pub fn toggle_switch(
         .child(div().w(px(18.0)).h(px(18.0)).rounded(px(9.0)).bg(knob_bg))
 }
 
-pub fn seek_bar(
-    id: impl Into<ElementId>,
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SliderDrag(ElementId);
+
+struct EmptyDragView;
+
+impl Render for EmptyDragView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
+}
+
+fn slider_bar(
+    id: ElementId,
     progress: f32,
     pal: Palette,
     height: f32,
-    on_seek: impl Fn(f32, &mut gpui::Window, &mut gpui::App) + 'static,
+    active_knob: bool,
+    on_change: impl Fn(f32, bool, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
     let progress = progress.clamp(0.0, 1.0);
     let bounds_cell = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
     let bounds_prepaint = bounds_cell.clone();
     let bounds_click = bounds_cell;
+    let on_change = std::rc::Rc::new(on_change);
+    let on_down = on_change.clone();
+    let on_drag = on_change;
+    let drag_id = id.clone();
+    let move_id = id.clone();
 
     div()
         .id(id)
@@ -334,7 +351,19 @@ pub fn seek_bar(
             let w: f32 = b.size.width.into();
             if w > 1.0 {
                 let rel = ((f32::from(ev.position.x) - f32::from(b.origin.x)) / w).clamp(0.0, 1.0);
-                on_seek(rel, window, cx);
+                on_down(rel, false, window, cx);
+            }
+        })
+        .on_drag(SliderDrag(drag_id), |_, _, _, cx| cx.new(|_| EmptyDragView))
+        .on_drag_move::<SliderDrag>(move |ev, window, cx| {
+            if ev.drag(cx).0 != move_id {
+                return;
+            }
+            let w: f32 = ev.bounds.size.width.into();
+            if w > 1.0 {
+                let rel = ((f32::from(ev.event.position.x) - f32::from(ev.bounds.origin.x)) / w)
+                    .clamp(0.0, 1.0);
+                on_drag(rel, true, window, cx);
             }
         })
         .child(
@@ -371,11 +400,13 @@ pub fn seek_bar(
                             gpui::BorderStyle::default(),
                         ));
                     }
-                    let kx = ox + fw - 5.0;
-                    let ky = oy + (h - 10.0) * 0.5;
+                    let knob_d = if active_knob { 13.0 } else { 10.0 };
+                    let knob_r = knob_d * 0.5;
+                    let kx = ox + fw - knob_r;
+                    let ky = oy + (h - knob_d) * 0.5;
                     window.paint_quad(quad(
-                        Bounds::new(point(px(kx), px(ky)), size(px(10.0), px(10.0))),
-                        5.0,
+                        Bounds::new(point(px(kx), px(ky)), size(px(knob_d), px(knob_d))),
+                        knob_r,
                         Palette::alpha(pal.primary, 1.0),
                         0.0,
                         gpui::transparent_black(),
@@ -385,6 +416,36 @@ pub fn seek_bar(
             )
             .size_full(),
         )
+}
+
+pub fn seek_bar(
+    id: impl Into<ElementId>,
+    progress: f32,
+    pal: Palette,
+    height: f32,
+    on_seek: impl Fn(f32, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    slider_bar(
+        id.into(),
+        progress,
+        pal,
+        height,
+        false,
+        move |rel, _, w, cx| {
+            on_seek(rel, w, cx);
+        },
+    )
+}
+
+pub fn scrub_bar(
+    id: impl Into<ElementId>,
+    progress: f32,
+    pal: Palette,
+    height: f32,
+    scrubbing: bool,
+    on_scrub: impl Fn(f32, bool, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    slider_bar(id.into(), progress, pal, height, scrubbing, on_scrub)
 }
 
 pub struct DragGhost {

@@ -19,7 +19,9 @@ use crate::ui::state::{
     ContextMenuAction, FocusZone, InputCursor, ModalState, MusyncApp, PlaylistSubmenuState, Route,
     SidePanel,
 };
-use crate::ui::widgets::{cover_tile, icon_btn, icon_btn_tip, make_tooltip, pill_btn, seek_bar};
+use crate::ui::widgets::{
+    cover_tile, icon_btn, icon_btn_tip, make_tooltip, pill_btn, scrub_bar, seek_bar,
+};
 
 pub fn render_root(app: &mut MusyncApp, cx: &mut Context<MusyncApp>) -> AnyElement {
     let pal = app.palette();
@@ -61,6 +63,22 @@ pub fn render_root(app: &mut MusyncApp, cx: &mut Context<MusyncApp>) -> AnyEleme
                         a.search_input.clear_selection(&a.search_query);
                         cx.notify();
                     }
+                });
+            }
+        })
+        .on_mouse_up(MouseButton::Left, {
+            let e = entity.clone();
+            move |_, _, cx| {
+                e.update(cx, |a, cx| {
+                    a.commit_seek_scrub(cx);
+                });
+            }
+        })
+        .on_mouse_up_out(MouseButton::Left, {
+            let e = entity.clone();
+            move |_, _, cx| {
+                e.update(cx, |a, cx| {
+                    a.commit_seek_scrub(cx);
                 });
             }
         })
@@ -497,12 +515,16 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
         app.covers
             .get_thumb(tid, t.sibling_cover_path.as_deref(), &app.store)
     });
+    let display_pos = app
+        .seek_scrub
+        .map(|(sec, _)| sec)
+        .unwrap_or(app.position_sec);
     let progress = if app.duration_sec > 0.0 {
-        (app.position_sec / app.duration_sec) as f32
+        (display_pos / app.duration_sec) as f32
     } else {
         0.0
     };
-    let dur = app.duration_sec;
+    let scrubbing = app.seek_scrub.is_some();
 
     let open_fs = entity.clone();
     let add_pl_e = entity.clone();
@@ -740,16 +762,17 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                         .text_right()
                         .text_size(px(11.0))
                         .text_color(pal.muted)
-                        .child(format_time(app.position_sec)),
+                        .child(format_time(display_pos)),
                 )
-                .child(div().flex_1().min_w_0().child(seek_bar(
+                .child(div().flex_1().min_w_0().child(scrub_bar(
                     "pb-seek",
                     progress,
                     pal,
                     22.0,
-                    move |rel, _, cx| {
+                    scrubbing,
+                    move |rel, dragging, _, cx| {
                         seek_e.update(cx, |a, cx| {
-                            a.seek_to(rel as f64 * dur, cx);
+                            a.update_seek_scrub(rel, dragging, cx);
                         });
                     },
                 )))

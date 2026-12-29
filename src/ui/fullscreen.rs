@@ -9,7 +9,7 @@ use crate::models::format_time;
 use crate::theme::{FS_DISPLAY, FS_HEADING, FS_META, Palette};
 use crate::ui::icons::{Icon, render_icon};
 use crate::ui::state::MusyncApp;
-use crate::ui::widgets::{cover_tile, icon_btn, seek_bar};
+use crate::ui::widgets::{cover_tile, icon_btn, scrub_bar};
 
 pub fn render_fullscreen(
     app: &mut MusyncApp,
@@ -34,11 +34,16 @@ pub fn render_fullscreen(
     let next_e = entity.clone();
     let seek_e = entity;
     let dur = app.duration_sec;
+    let display_pos = app
+        .seek_scrub
+        .map(|(sec, _)| sec)
+        .unwrap_or(app.position_sec);
     let progress = if dur > 0.0 {
-        (app.position_sec / dur) as f32
+        (display_pos / dur) as f32
     } else {
         0.0
     };
+    let scrubbing = app.seek_scrub.is_some();
     let cover_dim = (app.viewport_h * 0.38)
         .min(app.viewport_w * 0.56)
         .clamp(140.0, 320.0);
@@ -157,16 +162,17 @@ pub fn render_fullscreen(
                                 .text_right()
                                 .text_size(px(FS_META))
                                 .text_color(pal.muted)
-                                .child(format_time(app.position_sec)),
+                                .child(format_time(display_pos)),
                         )
-                        .child(div().flex_1().min_w_0().child(seek_bar(
+                        .child(div().flex_1().min_w_0().child(scrub_bar(
                             "fs-seek",
                             progress,
                             pal,
                             30.0,
-                            move |rel, _, cx| {
+                            scrubbing,
+                            move |rel, dragging, _, cx| {
                                 seek_e.update(cx, |a, cx| {
-                                    a.seek_to(rel as f64 * dur, cx);
+                                    a.update_seek_scrub(rel, dragging, cx);
                                 });
                             },
                         )))

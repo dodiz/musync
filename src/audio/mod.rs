@@ -196,6 +196,7 @@ impl AudioEngine {
             };
 
             loop {
+                let mut pending_seek: Option<f64> = None;
                 while let Ok(cmd) = cmd_rx.try_recv() {
                     match cmd {
                         AudioCmd::Load {
@@ -203,6 +204,7 @@ impl AudioEngine {
                             rg_scale: rg,
                             autoplay,
                         } => {
+                            pending_seek = None;
                             rg_scale = rg;
                             resample_frac = 0.0;
                             {
@@ -246,6 +248,7 @@ impl AudioEngine {
                             is_playing_dec.store(false, Ordering::Relaxed);
                         }
                         AudioCmd::Stop => {
+                            pending_seek = None;
                             decoder_state = None;
                             let mut st = shared_dec.lock();
                             st.playing = false;
@@ -257,17 +260,7 @@ impl AudioEngine {
                             pos_dec.store(0, Ordering::Relaxed);
                         }
                         AudioCmd::Seek(sec) => {
-                            let target = sec.max(0.0);
-                            if let Some(sess) = decoder_state.as_mut() {
-                                let clamped = target.min(sess.duration_sec.max(target));
-                                sess.seek(clamped);
-                                let mut st = shared_dec.lock();
-                                st.pcm.clear();
-                                st.eof = false;
-                                st.frames_played = 0;
-                                st.seek_base_frames = (clamped * st.sample_rate as f64) as u64;
-                                pos_dec.store((clamped * 1000.0) as u64, Ordering::Relaxed);
-                            }
+                            pending_seek = Some(sec.max(0.0));
                         }
                         AudioCmd::UpdateSettings(next) => {
                             cur_settings = next;
@@ -281,6 +274,19 @@ impl AudioEngine {
                             update_target_gain(&mut st, &cur_settings, rg_scale);
                         }
                     }
+                }
+
+                if let Some(target) = pending_seek
+                    && let Some(sess) = decoder_state.as_mut()
+                {
+                    let clamped = target.min(sess.duration_sec.max(target));
+                    sess.seek(clamped);
+                    let mut st = shared_dec.lock();
+                    st.pcm.clear();
+                    st.eof = false;
+                    st.frames_played = 0;
+                    st.seek_base_frames = (clamped * st.sample_rate as f64) as u64;
+                    pos_dec.store((clamped * 1000.0) as u64, Ordering::Relaxed);
                 }
 
                 // Refill ring buffer up to ~1.5 s of stereo audio
@@ -360,6 +366,8 @@ impl AudioEngine {
     }
 
     pub fn seek(&self, sec: f64) {
+        self.position_ms
+            .store((sec.max(0.0) * 1000.0) as u64, Ordering::Relaxed);
         let _ = self.cmd_tx.send(AudioCmd::Seek(sec));
     }
 

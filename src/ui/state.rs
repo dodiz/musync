@@ -292,6 +292,7 @@ pub struct MusyncApp {
     pub playing: bool,
     pub position_sec: f64,
     pub duration_sec: f64,
+    pub seek_scrub: Option<(f64, bool)>,
     pub muted: bool,
     pub prev_volume: f32,
     pub lyrics: ParsedLyrics,
@@ -449,6 +450,7 @@ impl MusyncApp {
             playing: false,
             position_sec: 0.0,
             duration_sec: 0.0,
+            seek_scrub: None,
             muted: false,
             lyrics: ParsedLyrics::default(),
             dynamic_accent: None,
@@ -1017,6 +1019,7 @@ impl MusyncApp {
         self.audio.load(&track, &self.settings, autoplay);
         self.duration_sec = track.duration;
         self.position_sec = 0.0;
+        self.seek_scrub = None;
         self.playing = autoplay;
 
         // Load lyrics (sibling .lrc preferred, fallback embedded tag)
@@ -1142,6 +1145,22 @@ impl MusyncApp {
         self.position_sec = target;
         self.sync_desktop_meta(false);
         cx.notify();
+    }
+
+    pub fn update_seek_scrub(&mut self, rel: f32, dragging: bool, cx: &mut Context<Self>) {
+        if self.current_track.is_none() || self.duration_sec <= 0.0 {
+            return;
+        }
+        let target = (rel.clamp(0.0, 1.0) as f64 * self.duration_sec).clamp(0.0, self.duration_sec);
+        let was_dragging = self.seek_scrub.is_some_and(|(_, d)| d);
+        self.seek_scrub = Some((target, dragging || was_dragging));
+        cx.notify();
+    }
+
+    pub fn commit_seek_scrub(&mut self, cx: &mut Context<Self>) {
+        if let Some((sec, _)) = self.seek_scrub.take() {
+            self.seek_to(sec, cx);
+        }
     }
 
     pub fn set_volume(&mut self, vol: f32, cx: &mut Context<Self>) {
@@ -3491,6 +3510,12 @@ fn apply_text_input_key(
 
 impl Render for MusyncApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+        if let Some((sec, true)) = self.seek_scrub
+            && !cx.has_active_drag()
+        {
+            self.seek_scrub = None;
+            self.seek_to(sec, cx);
+        }
         let vp = window.viewport_size();
         self.viewport_w = vp.width.into();
         self.viewport_h = vp.height.into();
