@@ -61,6 +61,19 @@ pub fn render_root(app: &mut MusyncApp, cx: &mut Context<MusyncApp>) -> AnyEleme
                 });
             }
         })
+        .on_mouse_down(MouseButton::Right, {
+            let e = entity.clone();
+            move |_, _, cx| {
+                e.update(cx, |a, cx| {
+                    if a.context_menu.take().is_some()
+                        || a.playlist_menu.take().is_some()
+                        || a.tab_menu.take().is_some()
+                    {
+                        cx.notify();
+                    }
+                });
+            }
+        })
         .flex()
         .flex_col()
         .child(topbar)
@@ -225,10 +238,16 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
     let wrap_tb = |focused: bool, el: AnyElement| -> AnyElement {
         div()
             .flex_shrink_0()
-            .rounded(px(9.0))
-            .border_1()
+            .p(px(2.0))
+            .rounded(px(10.0))
+            .border_2()
             .border_color(if focused {
                 Palette::alpha(pal.primary, 1.0)
+            } else {
+                Palette::alpha(pal.primary, 0.0)
+            })
+            .bg(if focused {
+                Palette::alpha(pal.primary, 0.16)
             } else {
                 Palette::alpha(pal.primary, 0.0)
             })
@@ -241,49 +260,57 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
         .min_w_0()
         .flex()
         .items_center()
-        .gap(px(8.0))
+        .gap(px(4.0))
         .child(
             div()
-                .id("tb-home")
-                .w(px(38.0))
-                .h(px(38.0))
                 .flex_shrink_0()
-                .rounded(px(19.0))
-                .bg(if app.route == Route::Library {
-                    Palette::alpha(pal.primary, 0.16)
-                } else {
-                    Palette::alpha(pal.bg_elevated, 1.0)
-                })
-                .border_1()
+                .p(px(2.0))
+                .rounded(px(22.0))
+                .border_2()
                 .border_color(if tb_focus(0) {
                     Palette::alpha(pal.primary, 1.0)
                 } else {
                     Palette::alpha(pal.primary, 0.0)
                 })
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(move |s| s.bg(pal.card_hover))
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    home_e.update(cx, |a, cx| a.navigate(Route::Library, cx));
-                })
-                .child(render_icon(
-                    Icon::Home,
-                    18.0,
-                    if app.route == Route::Library {
-                        pal.primary
-                    } else {
-                        pal.fg
-                    },
-                )),
+                .child(
+                    div()
+                        .id("tb-home")
+                        .w(px(36.0))
+                        .h(px(36.0))
+                        .flex_shrink_0()
+                        .rounded(px(18.0))
+                        .bg(if tb_focus(0) {
+                            Palette::alpha(pal.primary, 0.24)
+                        } else if app.route == Route::Library {
+                            Palette::alpha(pal.primary, 0.16)
+                        } else {
+                            Palette::alpha(pal.bg_elevated, 1.0)
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(pal.card_hover))
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            home_e.update(cx, |a, cx| a.navigate(Route::Library, cx));
+                        })
+                        .child(render_icon(
+                            Icon::Home,
+                            18.0,
+                            if app.route == Route::Library || tb_focus(0) {
+                                pal.primary
+                            } else {
+                                pal.fg
+                            },
+                        )),
+                ),
         )
         .child(wrap_tb(
             tb_focus(1),
             icon_btn(
                 "tb-back",
                 Icon::ChevronLeft,
-                false,
+                tb_focus(1),
                 pal,
                 32.0,
                 18.0,
@@ -298,7 +325,7 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
             icon_btn(
                 "tb-fwd",
                 Icon::ChevronRight,
-                false,
+                tb_focus(2),
                 pal,
                 32.0,
                 18.0,
@@ -317,10 +344,14 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
         .h(px(36.0))
         .px(px(12.0))
         .rounded(px(18.0))
-        .bg(pal.bg_elevated)
-        .border_1()
+        .bg(if tb_focus(3) && !app.search_focused {
+            pal.card_hover
+        } else {
+            pal.bg_elevated
+        })
+        .border_2()
         .border_color(if app.search_focused || tb_focus(3) {
-            Palette::alpha(pal.primary, 0.9)
+            Palette::alpha(pal.primary, 1.0)
         } else {
             Palette::alpha(pal.bg_elevated, 0.0)
         })
@@ -372,13 +403,13 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
         .flex()
         .items_center()
         .justify_end()
-        .gap(px(8.0))
+        .gap(px(4.0))
         .child(wrap_tb(
             tb_focus(4),
             icon_btn(
                 "tb-settings",
                 Icon::Settings,
-                app.route == Route::Settings,
+                app.route == Route::Settings || tb_focus(4),
                 pal,
                 34.0,
                 17.0,
@@ -421,7 +452,7 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
                 icon_btn(
                     "tb-rescan",
                     Icon::Refresh,
-                    false,
+                    tb_focus(5),
                     pal,
                     34.0,
                     16.0,
@@ -743,7 +774,7 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                 30.0,
                 16.0,
                 "Lyrics",
-                Some("L"),
+                Some("Shift+L"),
                 move |_, cx| {
                     lyr_e.update(cx, |a, cx| {
                         a.side_panel = if a.side_panel == SidePanel::Lyrics {
@@ -883,7 +914,9 @@ fn render_side_panel(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
         for (i, t) in app.queue.iter().enumerate() {
             let is_cur = app.queue_index == Some(i);
             let e_play = entity.clone();
+            let e_ctx = entity.clone();
             let e_rm = entity.clone();
+            let ctx_track = t.clone();
             let is_q_focused = app.focus_zone == FocusZone::Queue && i == app.queue_active_index;
             list = list.child(
                 div()
@@ -910,11 +943,22 @@ fn render_side_panel(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                     .hover(move |s| s.bg(pal.card_hover))
                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                         e_play.update(cx, |a, cx| {
+                            a.focus_zone = FocusZone::Queue;
                             a.queue_active_index = i;
                             a.queue_index = Some(i);
                             if let Some(track) = a.queue.get(i).cloned() {
                                 a.load_and_play(track, true, cx);
                             }
+                        });
+                    })
+                    .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
+                        cx.stop_propagation();
+                        let x: f32 = ev.position.x.into();
+                        let y: f32 = ev.position.y.into();
+                        e_ctx.update(cx, |a, cx| {
+                            a.focus_zone = FocusZone::Queue;
+                            a.queue_active_index = i;
+                            a.open_queue_context_menu(x, y, i, ctx_track.clone(), cx);
                         });
                     })
                     .child(
@@ -1056,15 +1100,12 @@ fn render_context_menu(
     cx: &mut Context<MusyncApp>,
 ) -> AnyElement {
     let entity = cx.entity().clone();
-    let count = menu.batch_tracks.len();
-    let suffix = if count > 1 {
-        format!(" ({count})")
-    } else {
-        String::new()
-    };
+    let items = menu.items();
+    let active_idx = menu.active_index.min(items.len().saturating_sub(1));
 
+    let est_h = items.len() as f32 * 38.0 + 16.0;
     let max_x = (app.viewport_w - 228.0).max(12.0);
-    let max_y = (app.viewport_h - 240.0).max(12.0);
+    let max_y = (app.viewport_h - est_h - 12.0).max(12.0);
     let mut box_el = div()
         .absolute()
         .left(px(menu.x.clamp(12.0, max_x)))
@@ -1074,93 +1115,63 @@ fn render_context_menu(
         .rounded(px(10.0))
         .bg(pal.card)
         .border_1()
-        .border_color(pal.border)
+        .border_color(Palette::alpha(pal.primary, 0.55))
         .flex()
         .flex_col()
         .gap(px(2.0))
         .on_mouse_down(MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
+        })
+        .on_mouse_down(MouseButton::Right, |_, _, cx| {
+            cx.stop_propagation();
         });
 
-    type MenuAction = Box<dyn Fn(&mut MusyncApp, &mut Context<MusyncApp>)>;
-    let item = |id: &str, label: String, danger: bool, f: MenuAction| {
-        let e = entity.clone();
-        div()
-            .id(id.to_string())
-            .w_full()
-            .px(px(10.0))
-            .py(px(8.0))
-            .rounded(px(7.0))
-            .text_size(px(FS_META))
-            .text_color(if danger { pal.danger } else { pal.fg })
-            .cursor_pointer()
-            .hover(move |s| s.bg(pal.card_hover))
-            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                e.update(cx, |a, cx| {
-                    a.context_menu = None;
-                    f(a, cx);
-                });
-            })
-            .child(label)
-    };
-
-    // NOTE: Play now and Like track are intentionally omitted per user request.
-    let batch_next = menu.batch_tracks.clone();
-    box_el = box_el.child(item(
-        "ctx-next",
-        format!("Play next{suffix}"),
-        false,
-        Box::new(move |a, cx| a.enqueue_many(batch_next.clone(), true, cx)),
-    ));
-
-    let batch_q = menu.batch_tracks.clone();
-    box_el = box_el.child(item(
-        "ctx-queue",
-        format!("Add to queue{suffix}"),
-        false,
-        Box::new(move |a, cx| a.enqueue_many(batch_q.clone(), false, cx)),
-    ));
-
-    let batch_pl = menu.batch_tracks.clone();
-    box_el = box_el.child(item(
-        "ctx-pl",
-        format!("Add to playlist…{suffix}"),
-        false,
-        Box::new(move |a, cx| {
-            a.modal = Some(ModalState::AddToPlaylist {
-                tracks: batch_pl.clone(),
-                new_name: String::new(),
-            });
-            cx.notify();
-        }),
-    ));
-
-    if count == 1 {
-        let alb_id = menu.track.album_id.clone();
-        box_el = box_el.child(item(
-            "ctx-album",
-            "Go to album".into(),
-            false,
-            Box::new(move |a, cx| a.navigate(Route::Album(alb_id.clone()), cx)),
-        ));
-        let art_id = format!("artist:{}", menu.track.artist.to_lowercase());
-        box_el = box_el.child(item(
-            "ctx-artist",
-            "Go to artist".into(),
-            false,
-            Box::new(move |a, cx| a.navigate(Route::Artist(art_id.clone()), cx)),
-        ));
-    }
-
-    if let Some(pid) = menu.playlist_id {
-        let ids: std::collections::HashSet<String> =
-            menu.batch_tracks.iter().map(|t| t.id.clone()).collect();
-        box_el = box_el.child(item(
-            "ctx-rm-pl",
-            format!("Remove from playlist{suffix}"),
-            true,
-            Box::new(move |a, cx| a.remove_tracks_from_playlist(&pid, &ids, cx)),
-        ));
+    for (i, item) in items.into_iter().enumerate() {
+        let is_active = i == active_idx;
+        let e_click = entity.clone();
+        let e_hover = entity.clone();
+        let focus_border = if item.danger { pal.danger } else { pal.primary };
+        box_el = box_el.child(
+            div()
+                .id(item.id)
+                .w_full()
+                .px(px(10.0))
+                .py(px(7.0))
+                .rounded(px(7.0))
+                .border_1()
+                .border_color(if is_active {
+                    Palette::alpha(focus_border, 0.75)
+                } else {
+                    Palette::alpha(pal.primary, 0.0)
+                })
+                .bg(if is_active {
+                    Palette::alpha(pal.card_hover, 1.0)
+                } else {
+                    Palette::alpha(pal.card, 0.0)
+                })
+                .text_size(px(FS_META))
+                .text_color(if item.danger { pal.danger } else { pal.fg })
+                .cursor_pointer()
+                .on_hover(move |&hovered, _, cx| {
+                    if hovered {
+                        e_hover.update(cx, |a, cx| {
+                            if let Some(m) = &mut a.context_menu
+                                && m.active_index != i
+                            {
+                                m.active_index = i;
+                                cx.notify();
+                            }
+                        });
+                    }
+                })
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    e_click.update(cx, |a, cx| {
+                        a.activate_context_menu_item(i, cx);
+                    });
+                })
+                .child(item.label),
+        );
     }
 
     box_el
@@ -1179,6 +1190,8 @@ fn render_playlist_menu(
     cx: &mut Context<MusyncApp>,
 ) -> AnyElement {
     let entity = cx.entity().clone();
+    let items = menu.items();
+    let active_idx = menu.active_index.min(items.len().saturating_sub(1));
     let max_x = (app.viewport_w - 208.0).max(12.0);
     let max_y = (app.viewport_h - 140.0).max(12.0);
     let mut box_el = div()
@@ -1190,64 +1203,64 @@ fn render_playlist_menu(
         .rounded(px(10.0))
         .bg(pal.card)
         .border_1()
-        .border_color(pal.border)
+        .border_color(Palette::alpha(pal.primary, 0.55))
         .flex()
         .flex_col()
         .gap(px(2.0))
         .on_mouse_down(MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
+        })
+        .on_mouse_down(MouseButton::Right, |_, _, cx| {
+            cx.stop_propagation();
         });
 
-    type MenuAction = Box<dyn Fn(&mut MusyncApp, &mut Context<MusyncApp>)>;
-    let item = |id: &str, label: &str, danger: bool, f: MenuAction| {
-        let e = entity.clone();
-        div()
-            .id(id.to_string())
-            .w_full()
-            .px(px(10.0))
-            .py(px(8.0))
-            .rounded(px(7.0))
-            .text_size(px(FS_META))
-            .text_color(if danger { pal.danger } else { pal.fg })
-            .cursor_pointer()
-            .hover(move |s| s.bg(pal.card_hover))
-            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                e.update(cx, |a, cx| {
-                    a.playlist_menu = None;
-                    f(a, cx);
-                });
-            })
-            .child(label.to_string())
-    };
-
-    let pid_play = menu.playlist_id.clone();
-    box_el = box_el.child(item(
-        "pctx-play",
-        "Play",
-        false,
-        Box::new(move |a, cx| {
-            let tracks = a.playlist_tracks(&pid_play);
-            if !tracks.is_empty() {
-                a.play_queue_from(tracks, 0, cx);
-            }
-        }),
-    ));
-
-    let pid_ren = menu.playlist_id.clone();
-    box_el = box_el.child(item(
-        "pctx-rename",
-        "Rename…",
-        false,
-        Box::new(move |a, cx| a.open_rename_playlist(&pid_ren, cx)),
-    ));
-
-    let pid_del = menu.playlist_id;
-    box_el = box_el.child(item(
-        "pctx-delete",
-        "Delete",
-        true,
-        Box::new(move |a, cx| a.delete_playlist(&pid_del, cx)),
-    ));
+    for (i, (id, label, danger, _)) in items.into_iter().enumerate() {
+        let is_active = i == active_idx;
+        let e_click = entity.clone();
+        let e_hover = entity.clone();
+        let focus_border = if danger { pal.danger } else { pal.primary };
+        box_el = box_el.child(
+            div()
+                .id(id)
+                .w_full()
+                .px(px(10.0))
+                .py(px(7.0))
+                .rounded(px(7.0))
+                .border_1()
+                .border_color(if is_active {
+                    Palette::alpha(focus_border, 0.75)
+                } else {
+                    Palette::alpha(pal.primary, 0.0)
+                })
+                .bg(if is_active {
+                    Palette::alpha(pal.card_hover, 1.0)
+                } else {
+                    Palette::alpha(pal.card, 0.0)
+                })
+                .text_size(px(FS_META))
+                .text_color(if danger { pal.danger } else { pal.fg })
+                .cursor_pointer()
+                .on_hover(move |&hovered, _, cx| {
+                    if hovered {
+                        e_hover.update(cx, |a, cx| {
+                            if let Some(m) = &mut a.playlist_menu
+                                && m.active_index != i
+                            {
+                                m.active_index = i;
+                                cx.notify();
+                            }
+                        });
+                    }
+                })
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    e_click.update(cx, |a, cx| {
+                        a.activate_playlist_menu_item(i, cx);
+                    });
+                })
+                .child(label),
+        );
+    }
 
     box_el
         .with_animation(
@@ -1265,6 +1278,7 @@ fn render_tab_menu(
     cx: &mut Context<MusyncApp>,
 ) -> AnyElement {
     let entity = cx.entity().clone();
+    let is_active = menu.active_index == 0;
     let max_x = (app.viewport_w - 208.0).max(12.0);
     let max_y = (app.viewport_h - 80.0).max(12.0);
     div()
@@ -1276,11 +1290,14 @@ fn render_tab_menu(
         .rounded(px(10.0))
         .bg(pal.card)
         .border_1()
-        .border_color(pal.border)
+        .border_color(Palette::alpha(pal.primary, 0.55))
         .flex()
         .flex_col()
         .gap(px(2.0))
         .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .on_mouse_down(MouseButton::Right, |_, _, cx| {
             cx.stop_propagation();
         })
         .child(
@@ -1288,20 +1305,26 @@ fn render_tab_menu(
                 .id("tctx-new-pl")
                 .w_full()
                 .px(px(10.0))
-                .py(px(8.0))
+                .py(px(7.0))
                 .rounded(px(7.0))
+                .border_1()
+                .border_color(if is_active {
+                    Palette::alpha(pal.primary, 0.75)
+                } else {
+                    Palette::alpha(pal.primary, 0.0)
+                })
+                .bg(if is_active {
+                    Palette::alpha(pal.card_hover, 1.0)
+                } else {
+                    Palette::alpha(pal.card, 0.0)
+                })
                 .text_size(px(FS_META))
                 .text_color(pal.fg)
                 .cursor_pointer()
-                .hover(move |s| s.bg(pal.card_hover))
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
                     entity.update(cx, |a, cx| {
-                        a.tab_menu = None;
-                        a.modal_input.reset();
-                        a.modal = Some(ModalState::NewPlaylist {
-                            name: String::new(),
-                        });
-                        cx.notify();
+                        a.activate_tab_menu_item(0, cx);
                     });
                 })
                 .child("New Playlist…"),

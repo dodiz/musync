@@ -63,9 +63,10 @@ fn render_library(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>
         .flex()
         .flex_wrap()
         .items_center()
-        .gap(px(8.0));
+        .gap(px(4.0));
     for tab in LibraryTab::ALL {
         let active = app.library_tab == tab;
+        let is_focused = active && app.focus_zone == FocusZone::Tabs;
         let label = match tab {
             LibraryTab::Tracks => format!("Tracks ({track_count})"),
             LibraryTab::Albums => format!("Albums ({album_count})"),
@@ -76,42 +77,51 @@ fn render_library(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>
         let e = entity.clone();
         tabs_row = tabs_row.child(
             div()
-                .id(format!("lib-tab-{}", tab.label()))
-                .px(px(14.0))
-                .py(px(7.0))
-                .rounded(px(8.0))
-                .bg(if active {
+                .p(px(2.0))
+                .rounded(px(10.0))
+                .border_2()
+                .border_color(if is_focused {
                     Palette::alpha(pal.primary, 1.0)
                 } else {
-                    Palette::alpha(pal.card, 1.0)
+                    Palette::alpha(pal.primary, 0.0)
                 })
-                .border_1()
-                .border_color(if active && app.focus_zone == FocusZone::Tabs {
-                    Palette::alpha(pal.fg, 1.0)
-                } else if active {
-                    Palette::alpha(pal.primary, 1.0)
-                } else {
-                    Palette::alpha(pal.border, 1.0)
-                })
-                .text_size(px(FS_META))
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(if active { pal.primary_fg } else { pal.muted })
-                .cursor_pointer()
-                .hover(move |s| {
-                    if active {
-                        s
-                    } else {
-                        s.bg(pal.card_hover).text_color(pal.fg)
-                    }
-                })
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    e.update(cx, |a, cx| {
-                        a.focus_zone = FocusZone::Tabs;
-                        a.switch_library_tab(tab, cx);
-                        cx.notify();
-                    });
-                })
-                .child(label),
+                .child(
+                    div()
+                        .id(format!("lib-tab-{}", tab.label()))
+                        .px(px(14.0))
+                        .py(px(7.0))
+                        .rounded(px(8.0))
+                        .bg(if active {
+                            Palette::alpha(pal.primary, 1.0)
+                        } else {
+                            Palette::alpha(pal.card, 1.0)
+                        })
+                        .border_1()
+                        .border_color(if active {
+                            Palette::alpha(pal.primary, 1.0)
+                        } else {
+                            Palette::alpha(pal.border, 1.0)
+                        })
+                        .text_size(px(FS_META))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(if active { pal.primary_fg } else { pal.muted })
+                        .cursor_pointer()
+                        .hover(move |s| {
+                            if active {
+                                s
+                            } else {
+                                s.bg(pal.card_hover).text_color(pal.fg)
+                            }
+                        })
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            e.update(cx, |a, cx| {
+                                a.focus_zone = FocusZone::Tabs;
+                                a.switch_library_tab(tab, cx);
+                                cx.notify();
+                            });
+                        })
+                        .child(label),
+                ),
         );
     }
 
@@ -304,6 +314,8 @@ fn render_selection_bar(
     )
 }
 
+pub const TRACK_ROW_H: f32 = 56.0;
+
 /// Virtualized track list with NO track numbers, matching user preference.
 fn render_virtual_track_list(
     app: &mut MusyncApp,
@@ -315,6 +327,7 @@ fn render_virtual_track_list(
     let entity = cx.entity().clone();
     let count = tracks.len();
     let current_id = app.current_track.as_ref().map(|t| t.id.clone());
+    let content_focused = app.focus_zone == FocusZone::Content;
     let active_idx = app.active_index;
     let selected = app.selected_ids.clone();
     let scroll_handle = app.list_scroll.clone();
@@ -330,7 +343,7 @@ fn render_virtual_track_list(
             .map(|i| {
                 let t = tracks[i].clone();
                 let is_playing = current_id.as_deref() == Some(t.id.as_str());
-                let is_active = i == active_idx;
+                let is_active = content_focused && i == active_idx;
                 let is_selected = selected.contains(&t.id);
                 let is_in_playlist = in_playlist.contains(&t.id);
                 let cover = entity.update(cx, |a, _| {
@@ -361,9 +374,15 @@ fn render_virtual_track_list(
                     .id(format!("trk-row-{i}"))
                     .group(row_group.clone())
                     .w_full()
-                    .h(px(56.0))
+                    .h(px(TRACK_ROW_H))
                     .px(px(12.0))
                     .rounded(px(8.0))
+                    .border_1()
+                    .border_color(if is_active {
+                        Palette::alpha(pal.primary, 1.0)
+                    } else {
+                        Palette::alpha(pal.primary, 0.0)
+                    })
                     .bg(bg)
                     .flex()
                     .items_center()
@@ -384,9 +403,12 @@ fn render_virtual_track_list(
                         });
                     })
                     .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
+                        cx.stop_propagation();
                         let x: f32 = ev.position.x.into();
                         let y: f32 = ev.position.y.into();
                         menu_e.update(cx, |a, cx| {
+                            a.focus_zone = FocusZone::Content;
+                            a.active_index = i;
                             a.open_context_menu(x, y, menu_t.clone(), cx);
                         });
                     })
@@ -493,6 +515,8 @@ fn render_virtual_track_list(
                                 let x: f32 = ev.position.x.into();
                                 let y: f32 = ev.position.y.into();
                                 dot_e.update(cx, |a, cx| {
+                                    a.focus_zone = FocusZone::Content;
+                                    a.active_index = i;
                                     a.open_context_menu(
                                         (x - 190.0).max(16.0),
                                         y,

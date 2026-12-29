@@ -92,12 +92,103 @@ pub enum FocusZone {
 }
 
 #[derive(Clone, Debug)]
+pub enum ContextMenuAction {
+    PlayNext,
+    AddToQueue,
+    AddToPlaylist,
+    GoToAlbum,
+    GoToArtist,
+    RemoveFromPlaylist(String),
+    RemoveFromQueue(usize),
+}
+
+#[derive(Clone, Debug)]
+pub struct ContextMenuItem {
+    pub id: &'static str,
+    pub label: String,
+    pub danger: bool,
+    pub action: ContextMenuAction,
+}
+
+#[derive(Clone, Debug)]
 pub struct ContextMenuState {
     pub x: f32,
     pub y: f32,
     pub track: Track,
     pub batch_tracks: Vec<Track>,
     pub playlist_id: Option<String>,
+    pub queue_index: Option<usize>,
+    pub active_index: usize,
+}
+
+impl ContextMenuState {
+    pub fn items(&self) -> Vec<ContextMenuItem> {
+        let count = self.batch_tracks.len();
+        let suffix = if count > 1 {
+            format!(" ({count})")
+        } else {
+            String::new()
+        };
+        // NOTE: Play now and Like track are intentionally omitted per user request.
+        let mut items = vec![
+            ContextMenuItem {
+                id: "ctx-next",
+                label: format!("Play next{suffix}"),
+                danger: false,
+                action: ContextMenuAction::PlayNext,
+            },
+            ContextMenuItem {
+                id: "ctx-queue",
+                label: format!("Add to queue{suffix}"),
+                danger: false,
+                action: ContextMenuAction::AddToQueue,
+            },
+            ContextMenuItem {
+                id: "ctx-pl",
+                label: format!("Add to playlist…{suffix}"),
+                danger: false,
+                action: ContextMenuAction::AddToPlaylist,
+            },
+        ];
+        if count == 1 {
+            items.push(ContextMenuItem {
+                id: "ctx-album",
+                label: "Go to album".into(),
+                danger: false,
+                action: ContextMenuAction::GoToAlbum,
+            });
+            items.push(ContextMenuItem {
+                id: "ctx-artist",
+                label: "Go to artist".into(),
+                danger: false,
+                action: ContextMenuAction::GoToArtist,
+            });
+        }
+        if let Some(pid) = &self.playlist_id {
+            items.push(ContextMenuItem {
+                id: "ctx-rm-pl",
+                label: format!("Remove from playlist{suffix}"),
+                danger: true,
+                action: ContextMenuAction::RemoveFromPlaylist(pid.clone()),
+            });
+        }
+        if let Some(q_idx) = self.queue_index {
+            items.push(ContextMenuItem {
+                id: "ctx-rm-queue",
+                label: "Remove from queue".into(),
+                danger: true,
+                action: ContextMenuAction::RemoveFromQueue(q_idx),
+            });
+        }
+        items
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum PlaylistMenuAction {
+    Play,
+    Rename,
+    Delete,
 }
 
 #[derive(Clone, Debug)]
@@ -105,12 +196,24 @@ pub struct PlaylistMenuState {
     pub x: f32,
     pub y: f32,
     pub playlist_id: String,
+    pub active_index: usize,
+}
+
+impl PlaylistMenuState {
+    pub fn items(&self) -> [(&'static str, &'static str, bool, PlaylistMenuAction); 3] {
+        [
+            ("pctx-play", "Play", false, PlaylistMenuAction::Play),
+            ("pctx-rename", "Rename…", false, PlaylistMenuAction::Rename),
+            ("pctx-delete", "Delete", true, PlaylistMenuAction::Delete),
+        ]
+    }
 }
 
 #[derive(Clone, Debug)]
 pub struct TabMenuState {
     pub x: f32,
     pub y: f32,
+    pub active_index: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -425,6 +528,11 @@ impl MusyncApp {
             self.tab_menu = None;
             self.page_scroll
                 .set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
+            self.list_scroll
+                .0
+                .borrow()
+                .base_handle
+                .set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
             self.page_spring.reset();
             self.list_spring.reset();
             cx.notify();
@@ -583,6 +691,11 @@ impl MusyncApp {
             self.selected_ids.clear();
             self.selection_anchor = None;
             self.page_scroll
+                .set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
+            self.list_scroll
+                .0
+                .borrow()
+                .base_handle
                 .set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
             self.page_spring.reset();
             self.list_spring.reset();
@@ -1383,16 +1496,29 @@ impl MusyncApp {
         playlist_id: String,
         cx: &mut Context<Self>,
     ) {
+        self.search_focused = false;
+        self.search_input.clear_selection(&self.search_query);
         self.context_menu = None;
         self.tab_menu = None;
-        self.playlist_menu = Some(PlaylistMenuState { x, y, playlist_id });
+        self.playlist_menu = Some(PlaylistMenuState {
+            x,
+            y,
+            playlist_id,
+            active_index: 0,
+        });
         cx.notify();
     }
 
     pub fn open_tab_menu(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
+        self.search_focused = false;
+        self.search_input.clear_selection(&self.search_query);
         self.context_menu = None;
         self.playlist_menu = None;
-        self.tab_menu = Some(TabMenuState { x, y });
+        self.tab_menu = Some(TabMenuState {
+            x,
+            y,
+            active_index: 0,
+        });
         cx.notify();
     }
 
@@ -1447,6 +1573,7 @@ impl MusyncApp {
         mods: gpui::Modifiers,
         cx: &mut Context<Self>,
     ) {
+        self.focus_zone = FocusZone::Content;
         if mods.control || mods.platform {
             if self.selected_ids.contains(&track.id) {
                 self.selected_ids.remove(&track.id);
@@ -1488,6 +1615,8 @@ impl MusyncApp {
             Route::Playlist(id) => Some(id.clone()),
             _ => None,
         };
+        self.search_focused = false;
+        self.search_input.clear_selection(&self.search_query);
         self.playlist_menu = None;
         self.tab_menu = None;
         self.context_menu = Some(ContextMenuState {
@@ -1496,8 +1625,309 @@ impl MusyncApp {
             track,
             batch_tracks: batch,
             playlist_id,
+            queue_index: None,
+            active_index: 0,
         });
         cx.notify();
+    }
+
+    pub fn open_queue_context_menu(
+        &mut self,
+        x: f32,
+        y: f32,
+        queue_index: usize,
+        track: Track,
+        cx: &mut Context<Self>,
+    ) {
+        self.search_focused = false;
+        self.search_input.clear_selection(&self.search_query);
+        self.playlist_menu = None;
+        self.tab_menu = None;
+        self.context_menu = Some(ContextMenuState {
+            x,
+            y,
+            batch_tracks: vec![track.clone()],
+            track,
+            playlist_id: None,
+            queue_index: Some(queue_index),
+            active_index: 0,
+        });
+        cx.notify();
+    }
+
+    fn focused_track_menu_pos(&self) -> (f32, f32) {
+        let base = self.list_scroll.0.borrow().base_handle.clone();
+        let row_h = super::pages::TRACK_ROW_H;
+        let bounds = base.bounds();
+        let bw: f32 = bounds.size.width.into();
+        let bh: f32 = bounds.size.height.into();
+        if bw <= 1.0 || bh <= 1.0 {
+            return (420.0, 220.0);
+        }
+        let ox: f32 = bounds.origin.x.into();
+        let oy: f32 = bounds.origin.y.into();
+        let scroll_y: f32 = base.offset().y.into();
+        let row_y = oy + self.active_index as f32 * row_h + scroll_y + row_h * 0.5;
+        let x = (ox + bw - 236.0).max(ox + 16.0);
+        let y = row_y.clamp(oy + 8.0, (oy + bh - 24.0).max(oy + 8.0));
+        (x, y)
+    }
+
+    fn focused_queue_menu_pos(&self) -> (f32, f32) {
+        let bounds = self.queue_scroll.bounds();
+        let bw: f32 = bounds.size.width.into();
+        let bh: f32 = bounds.size.height.into();
+        if bw <= 1.0 || bh <= 1.0 {
+            return ((self.viewport_w - 260.0).max(12.0), 160.0);
+        }
+        let ox: f32 = bounds.origin.x.into();
+        let oy: f32 = bounds.origin.y.into();
+        let scroll_y: f32 = self.queue_scroll.offset().y.into();
+        let row_h = 46.0;
+        let row_y = oy + self.queue_active_index as f32 * row_h + scroll_y + row_h * 0.5;
+        let x = (ox - 224.0).max(12.0);
+        let y = row_y.clamp(oy + 8.0, (oy + bh - 24.0).max(oy + 8.0));
+        (x, y)
+    }
+
+    fn is_track_list_view(&self) -> bool {
+        match &self.route {
+            Route::Library => self.library_tab == LibraryTab::Tracks,
+            Route::Playlist(_) | Route::Album(_) | Route::Artist(_) => true,
+            Route::Settings => false,
+        }
+    }
+
+    fn open_focused_song_context_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.focus_zone == FocusZone::Queue && self.side_panel == SidePanel::Queue {
+            if let Some(t) = self.queue.get(self.queue_active_index).cloned() {
+                let (x, y) = self.focused_queue_menu_pos();
+                self.open_queue_context_menu(x, y, self.queue_active_index, t, cx);
+                return true;
+            }
+            return false;
+        }
+        if self.is_track_list_view() {
+            let vis = self.current_visible_tracks();
+            if let Some(t) = vis.get(self.active_index).cloned() {
+                let (x, y) = self.focused_track_menu_pos();
+                self.open_context_menu(x, y, t, cx);
+                return true;
+            }
+        }
+        false
+    }
+
+    fn toggle_lyrics(&mut self, cx: &mut Context<Self>) {
+        self.side_panel = if self.side_panel == SidePanel::Lyrics {
+            SidePanel::None
+        } else {
+            SidePanel::Lyrics
+        };
+        cx.notify();
+    }
+
+    pub fn activate_context_menu_item(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(menu) = self.context_menu.take() else {
+            return;
+        };
+        let items = menu.items();
+        let Some(item) = items.get(index) else {
+            cx.notify();
+            return;
+        };
+        match &item.action {
+            ContextMenuAction::PlayNext => {
+                self.enqueue_many(menu.batch_tracks, true, cx);
+            }
+            ContextMenuAction::AddToQueue => {
+                self.enqueue_many(menu.batch_tracks, false, cx);
+            }
+            ContextMenuAction::AddToPlaylist => {
+                self.modal_input.reset();
+                self.modal = Some(ModalState::AddToPlaylist {
+                    tracks: menu.batch_tracks,
+                    new_name: String::new(),
+                });
+                cx.notify();
+            }
+            ContextMenuAction::GoToAlbum => {
+                self.navigate(Route::Album(menu.track.album_id), cx);
+            }
+            ContextMenuAction::GoToArtist => {
+                let art_id = format!("artist:{}", menu.track.artist.to_lowercase());
+                self.navigate(Route::Artist(art_id), cx);
+            }
+            ContextMenuAction::RemoveFromPlaylist(pid) => {
+                let ids: HashSet<String> = menu.batch_tracks.iter().map(|t| t.id.clone()).collect();
+                self.remove_tracks_from_playlist(pid, &ids, cx);
+            }
+            ContextMenuAction::RemoveFromQueue(q_idx) => {
+                self.remove_queue_at(*q_idx, cx);
+            }
+        }
+    }
+
+    pub fn activate_playlist_menu_item(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(menu) = self.playlist_menu.take() else {
+            return;
+        };
+        let items = menu.items();
+        let Some(&(_, _, _, action)) = items.get(index) else {
+            cx.notify();
+            return;
+        };
+        match action {
+            PlaylistMenuAction::Play => {
+                let tracks = self.playlist_tracks(&menu.playlist_id);
+                if !tracks.is_empty() {
+                    self.play_queue_from(tracks, 0, cx);
+                } else {
+                    cx.notify();
+                }
+            }
+            PlaylistMenuAction::Rename => {
+                self.open_rename_playlist(&menu.playlist_id, cx);
+            }
+            PlaylistMenuAction::Delete => {
+                self.delete_playlist(&menu.playlist_id, cx);
+            }
+        }
+    }
+
+    pub fn activate_tab_menu_item(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(_menu) = self.tab_menu.take() else {
+            return;
+        };
+        if index == 0 {
+            self.modal_input.reset();
+            self.modal = Some(ModalState::NewPlaylist {
+                name: String::new(),
+            });
+        }
+        cx.notify();
+    }
+
+    fn handle_context_menu_key(
+        &mut self,
+        key: &str,
+        mods: gpui::Modifiers,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if let Some(menu) = &mut self.context_menu {
+            let len = menu.items().len();
+            if len == 0 {
+                self.context_menu = None;
+                cx.notify();
+                return true;
+            }
+            match key {
+                "escape" | "left" | "h" => {
+                    self.context_menu = None;
+                    cx.notify();
+                }
+                "down" | "j" => {
+                    menu.active_index = (menu.active_index + 1) % len;
+                    cx.notify();
+                }
+                "up" | "k" => {
+                    menu.active_index = (menu.active_index + len - 1) % len;
+                    cx.notify();
+                }
+                "tab" => {
+                    if mods.shift {
+                        menu.active_index = (menu.active_index + len - 1) % len;
+                    } else {
+                        menu.active_index = (menu.active_index + 1) % len;
+                    }
+                    cx.notify();
+                }
+                "home" => {
+                    menu.active_index = 0;
+                    cx.notify();
+                }
+                "end" => {
+                    menu.active_index = len - 1;
+                    cx.notify();
+                }
+                "g" => {
+                    menu.active_index = if mods.shift { len - 1 } else { 0 };
+                    cx.notify();
+                }
+                "enter" | "space" => {
+                    let idx = menu.active_index;
+                    self.activate_context_menu_item(idx, cx);
+                }
+                _ => {}
+            }
+            return true;
+        }
+
+        if let Some(menu) = &mut self.playlist_menu {
+            let len = menu.items().len();
+            match key {
+                "escape" | "left" | "h" => {
+                    self.playlist_menu = None;
+                    cx.notify();
+                }
+                "down" | "j" => {
+                    menu.active_index = (menu.active_index + 1) % len;
+                    cx.notify();
+                }
+                "up" | "k" => {
+                    menu.active_index = (menu.active_index + len - 1) % len;
+                    cx.notify();
+                }
+                "tab" => {
+                    if mods.shift {
+                        menu.active_index = (menu.active_index + len - 1) % len;
+                    } else {
+                        menu.active_index = (menu.active_index + 1) % len;
+                    }
+                    cx.notify();
+                }
+                "home" => {
+                    menu.active_index = 0;
+                    cx.notify();
+                }
+                "end" => {
+                    menu.active_index = len - 1;
+                    cx.notify();
+                }
+                "g" => {
+                    menu.active_index = if mods.shift { len - 1 } else { 0 };
+                    cx.notify();
+                }
+                "enter" | "space" => {
+                    let idx = menu.active_index;
+                    self.activate_playlist_menu_item(idx, cx);
+                }
+                _ => {}
+            }
+            return true;
+        }
+
+        if let Some(menu) = &mut self.tab_menu {
+            let len = 1;
+            match key {
+                "escape" | "left" | "h" => {
+                    self.tab_menu = None;
+                    cx.notify();
+                }
+                "down" | "j" | "up" | "k" | "tab" | "home" | "end" | "g" => {
+                    menu.active_index = 0;
+                    cx.notify();
+                }
+                "enter" | "space" => {
+                    let idx = menu.active_index.min(len - 1);
+                    self.activate_tab_menu_item(idx, cx);
+                }
+                _ => {}
+            }
+            return true;
+        }
+
+        false
     }
 
     pub fn set_theme(&mut self, theme: AppTheme, cx: &mut Context<Self>) {
@@ -1797,6 +2227,11 @@ impl MusyncApp {
             }
         }
 
+        // 1b. Open context menu captures keyboard navigation & dismissal
+        if self.handle_context_menu_key(key, mods, cx) {
+            return;
+        }
+
         // 2. Search bar input captures typing when focused
         if self.search_focused {
             match key {
@@ -2009,10 +2444,13 @@ impl MusyncApp {
                     cx.notify();
                     return;
                 }
+                "l" => {
+                    self.toggle_lyrics(cx);
+                    return;
+                }
                 "f10" => {
-                    let vis = self.current_visible_tracks();
-                    if let Some(t) = vis.get(self.active_index).cloned() {
-                        self.open_context_menu(420.0, 220.0, t, cx);
+                    if !self.fullscreen {
+                        self.open_focused_song_context_menu(cx);
                     }
                     return;
                 }
@@ -2021,7 +2459,7 @@ impl MusyncApp {
         }
 
         // 7b. Focus-zone specific arrow & enter navigation
-        if !mods.control && !mods.alt && !mods.shift {
+        if !self.fullscreen && !mods.control && !mods.alt && !mods.shift {
             match self.focus_zone {
                 FocusZone::Topbar => match key {
                     "left" => {
@@ -2034,7 +2472,7 @@ impl MusyncApp {
                         cx.notify();
                         return;
                     }
-                    "down" => {
+                    "down" | "j" => {
                         self.focus_zone = if self.route == Route::Library {
                             FocusZone::Tabs
                         } else if self.route != Route::Settings {
@@ -2070,12 +2508,12 @@ impl MusyncApp {
                         self.switch_library_tab(LibraryTab::ALL[next], cx);
                         return;
                     }
-                    "up" => {
+                    "up" | "k" => {
                         self.focus_zone = FocusZone::Topbar;
                         cx.notify();
                         return;
                     }
-                    "down" | "enter" => {
+                    "down" | "j" | "enter" => {
                         self.focus_zone = FocusZone::Content;
                         self.active_index = 0;
                         cx.notify();
@@ -2097,10 +2535,15 @@ impl MusyncApp {
                         }
                         return;
                     }
-                    "left" => {
+                    "left" | "h" => {
                         self.focus_zone = FocusZone::Content;
                         cx.notify();
                         return;
+                    }
+                    "right" | "l" => {
+                        if self.open_focused_song_context_menu(cx) {
+                            return;
+                        }
                     }
                     "enter" if !self.queue.is_empty() => {
                         let idx = self.queue_active_index.min(self.queue.len() - 1);
@@ -2165,14 +2608,33 @@ impl MusyncApp {
                             }
                             _ => {}
                         }
-                    } else if (key == "up" || key == "k") && self.active_index == 0 {
-                        self.focus_zone = if self.route == Route::Library {
-                            FocusZone::Tabs
-                        } else {
-                            FocusZone::Topbar
-                        };
-                        cx.notify();
-                        return;
+                    } else if self.is_track_list_view() {
+                        match key {
+                            "right" | "l" => {
+                                if self.open_focused_song_context_menu(cx) {
+                                    return;
+                                }
+                            }
+                            "up" | "k" => {
+                                if self.active_index == 0 {
+                                    self.focus_zone = if self.route == Route::Library {
+                                        FocusZone::Tabs
+                                    } else {
+                                        FocusZone::Topbar
+                                    };
+                                    cx.notify();
+                                } else {
+                                    self.move_active(self.active_index - 1, false, window, cx);
+                                }
+                                return;
+                            }
+                            "down" | "j" => {
+                                let next = self.active_index.saturating_add(1);
+                                self.move_active(next, false, window, cx);
+                                return;
+                            }
+                            _ => {}
+                        }
                     }
                 }
                 _ => {}
@@ -2207,14 +2669,7 @@ impl MusyncApp {
                 });
                 cx.notify();
             }
-            "l" => {
-                self.side_panel = if self.side_panel == SidePanel::Lyrics {
-                    SidePanel::None
-                } else {
-                    SidePanel::Lyrics
-                };
-                cx.notify();
-            }
+            "l" => self.toggle_lyrics(cx),
             "q" => {
                 self.side_panel = if self.side_panel == SidePanel::Queue {
                     if self.focus_zone == FocusZone::Queue {
@@ -2283,9 +2738,8 @@ impl MusyncApp {
                 }
             }
             "o" => {
-                let vis = self.current_visible_tracks();
-                if let Some(t) = vis.get(self.active_index).cloned() {
-                    self.open_context_menu(420.0, 220.0, t, cx);
+                if !self.fullscreen {
+                    self.open_focused_song_context_menu(cx);
                 }
             }
             "d" | "delete" if self.side_panel == SidePanel::Queue && !self.queue.is_empty() => {
@@ -2325,21 +2779,26 @@ impl MusyncApp {
             }
         }
         self.active_index = clamped;
-        let (base, row_h) = {
-            let state = self.list_scroll.0.borrow();
-            let h = state
-                .last_item_size
-                .map(|s| f32::from(s.item.height))
-                .unwrap_or(56.0)
-                .max(1.0);
-            (state.base_handle.clone(), h)
-        };
+        let base = self.list_scroll.0.borrow().base_handle.clone();
         let max_y: f32 = f32::from(base.max_offset().y).max(0.0);
         if max_y > 0.5 {
+            let row_h = super::pages::TRACK_ROW_H;
             let view_h: f32 = f32::from(base.bounds().size.height).max(row_h);
-            let target_scroll = (clamped as f32 * row_h - (view_h - row_h) * 0.5).clamp(0.0, max_y);
-            self.list_spring
-                .scroll_to(&base, -target_scroll, cx.entity_id(), window);
+            let cur_scroll = (-self.list_spring.effective_offset_y(&base)).clamp(0.0, max_y);
+            let item_top = clamped as f32 * row_h;
+            let item_bottom = item_top + row_h;
+            let pad = (row_h * 0.5).min(view_h * 0.25);
+            let new_scroll = if item_top < cur_scroll + pad {
+                (item_top - pad).clamp(0.0, max_y)
+            } else if item_bottom > cur_scroll + view_h - pad {
+                (item_bottom - view_h + pad).clamp(0.0, max_y)
+            } else {
+                cur_scroll
+            };
+            if (new_scroll - cur_scroll).abs() > 0.5 {
+                self.list_spring
+                    .scroll_to(&base, -new_scroll, cx.entity_id(), window);
+            }
         }
         cx.notify();
     }

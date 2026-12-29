@@ -29,13 +29,13 @@ A fast, offline-first desktop music player written in **Rust** with **GPUI**, bu
 | `Shift+↑` / `Shift+↓` or `-`/`=`     | Volume ±5%                                              |
 | `M`                                  | Mute / Unmute                                           |
 | `S` / `R`                            | Toggle Shuffle / Cycle Repeat                           |
-| `L` / `Q`                            | Toggle Lyrics / Queue panel                             |
+| `Shift+L` / `Q`                      | Toggle Lyrics / Queue panel                             |
 | `F`                                  | Toggle fullscreen player                                |
-| `↑` / `↓` or `k` / `j`               | Move list                                               |
+| `↑` / `↓` or `k` / `j`               | Move list / navigate open context menu                  |
 | `gg` / `G`                           | Jump to top / bottom item                               |
 | `Ctrl+D` / `Ctrl+U`                  | Jump half-page down / up                                |
-| `Enter`                              | Play focused track                                      |
-| `o` (or `Shift+F10`)                 | Open track context menu                                 |
+| `Enter`                              | Play focused track / activate context menu item         |
+| `→` / `l` / `o` (or `Shift+F10`)     | Open focused track context menu (`←` / `h` / `Esc` closes) |
 | `a`                                  | Add focused/selected track(s) to playlist               |
 | `x` / `Shift+J` `Shift+K` / `Ctrl+A` | Toggle / range / select all tracks (`Esc` clears)       |
 | `d` / `Delete`                       | Remove focused queue item                               |
