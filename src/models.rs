@@ -246,6 +246,8 @@ pub struct AppSettings {
     pub crossfeed_enabled: bool,
     pub shuffle: bool,
     pub repeat: RepeatMode,
+    #[serde(default)]
+    pub playlist_order: Vec<String>,
 }
 
 impl Default for AppSettings {
@@ -268,6 +270,7 @@ impl Default for AppSettings {
             crossfeed_enabled: false,
             shuffle: false,
             repeat: RepeatMode::Off,
+            playlist_order: Vec::new(),
         }
     }
 }

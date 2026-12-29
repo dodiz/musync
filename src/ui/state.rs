@@ -618,7 +618,17 @@ impl MusyncApp {
     pub fn all_playlists(&self) -> Vec<Playlist> {
         let mut all = self.app_playlists.clone();
         all.extend(self.library.folder_playlists.clone());
-        all.sort_by_key(|a| a.name.to_lowercase());
+        let order = &self.settings.playlist_order;
+        all.sort_by(|a, b| {
+            let pos_a = order.iter().position(|id| id == &a.id);
+            let pos_b = order.iter().position(|id| id == &b.id);
+            match (pos_a, pos_b) {
+                (Some(ia), Some(ib)) => ia.cmp(&ib),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            }
+        });
         all
     }
 
@@ -1267,7 +1277,12 @@ impl MusyncApp {
             updated_at: now,
         };
         let _ = self.store.lock().save_playlist(&pl);
+        let new_id = pl.id.clone();
         self.app_playlists.insert(0, pl);
+        if !self.settings.playlist_order.is_empty() {
+            self.settings.playlist_order.push(new_id);
+            self.save_settings();
+        }
         self.playlist_cover_cache.clear();
         self.toast(format!("Created \"{trimmed}\""));
         cx.notify();
@@ -1533,20 +1548,110 @@ impl MusyncApp {
         cx.notify();
     }
 
+    pub fn reorder_playlist(&mut self, from_id: &str, to_id: &str, cx: &mut Context<Self>) {
+        if from_id == to_id {
+            return;
+        }
+        let mut ids: Vec<String> = self.all_playlists().into_iter().map(|p| p.id).collect();
+        let Some(from_pos) = ids.iter().position(|id| id == from_id) else {
+            return;
+        };
+        let Some(to_pos) = ids.iter().position(|id| id == to_id) else {
+            return;
+        };
+        let moved = ids.remove(from_pos);
+        ids.insert(to_pos, moved);
+        self.settings.playlist_order = ids;
+        self.save_settings();
+        self.active_index = to_pos;
+        cx.notify();
+    }
+
+    pub fn reorder_playlist_track(
+        &mut self,
+        playlist_id: &str,
+        from_track_id: &str,
+        to_track_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if from_track_id == to_track_id {
+            return;
+        }
+        if let Some(pl) = self.app_playlists.iter_mut().find(|p| p.id == playlist_id) {
+            let Some(from_pos) = pl.track_ids.iter().position(|id| id == from_track_id) else {
+                return;
+            };
+            let Some(to_pos) = pl.track_ids.iter().position(|id| id == to_track_id) else {
+                return;
+            };
+            let moved = pl.track_ids.remove(from_pos);
+            pl.track_ids.insert(to_pos, moved);
+            pl.updated_at = now_ms();
+            let clone = pl.clone();
+            let _ = self.store.lock().save_playlist(&clone);
+            self.playlist_cover_cache.remove(playlist_id);
+            if let Some(vis_pos) = self
+                .current_visible_tracks()
+                .iter()
+                .position(|t| t.id == from_track_id)
+            {
+                self.active_index = vis_pos;
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(pl) = self
+            .library
+            .folder_playlists
+            .iter_mut()
+            .find(|p| p.id == playlist_id)
+        {
+            let Some(from_pos) = pl.track_ids.iter().position(|id| id == from_track_id) else {
+                return;
+            };
+            let Some(to_pos) = pl.track_ids.iter().position(|id| id == to_track_id) else {
+                return;
+            };
+            let moved = pl.track_ids.remove(from_pos);
+            pl.track_ids.insert(to_pos, moved);
+            pl.updated_at = now_ms();
+            if let Some(fp) = &pl.file_path {
+                let resolved: Vec<Track> = pl
+                    .track_ids
+                    .iter()
+                    .filter_map(|id| {
+                        self.library
+                            .track_by_id
+                            .get(id)
+                            .map(|&i| self.library.tracks[i].clone())
+                    })
+                    .collect();
+                let base_dir = pl.dir_path.as_deref().unwrap_or("");
+                let fid = pl.folder_id.as_deref().unwrap_or("");
+                let content = serialize_m3u8(base_dir, fid, &resolved);
+                let _ = std::fs::write(fp, content);
+            }
+            self.playlist_cover_cache.remove(playlist_id);
+            if let Some(vis_pos) = self
+                .current_visible_tracks()
+                .iter()
+                .position(|t| t.id == from_track_id)
+            {
+                self.active_index = vis_pos;
+            }
+            cx.notify();
+        }
+    }
+
     pub fn delete_playlist(&mut self, playlist_id: &str, cx: &mut Context<Self>) {
+        let mut removed = false;
         if let Some(pos) = self.app_playlists.iter().position(|p| p.id == playlist_id) {
             self.app_playlists.remove(pos);
             self.playlist_cover_cache.remove(playlist_id);
             let _ = self.store.lock().delete_playlist(playlist_id);
             self.toast("Playlist deleted");
-            if matches!(&self.route, Route::Playlist(id) if id == playlist_id) {
-                self.library_tab = LibraryTab::Playlists;
-                self.navigate(Route::Library, cx);
-            }
-            cx.notify();
-            return;
-        }
-        if let Some(pos) = self
+            removed = true;
+        } else if let Some(pos) = self
             .library
             .folder_playlists
             .iter()
@@ -1558,6 +1663,18 @@ impl MusyncApp {
                 let _ = std::fs::remove_file(fp);
             }
             self.toast("Playlist file deleted");
+            removed = true;
+        }
+        if removed {
+            if self
+                .settings
+                .playlist_order
+                .iter()
+                .any(|id| id == playlist_id)
+            {
+                self.settings.playlist_order.retain(|id| id != playlist_id);
+                self.save_settings();
+            }
             if matches!(&self.route, Route::Playlist(id) if id == playlist_id) {
                 self.library_tab = LibraryTab::Playlists;
                 self.navigate(Route::Library, cx);

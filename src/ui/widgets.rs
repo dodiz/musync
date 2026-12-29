@@ -387,6 +387,58 @@ pub fn seek_bar(
         )
 }
 
+pub struct DragGhost {
+    title: SharedString,
+    subtitle: SharedString,
+    pal: Palette,
+}
+
+impl DragGhost {
+    pub fn new(
+        title: impl Into<SharedString>,
+        subtitle: impl Into<SharedString>,
+        pal: Palette,
+    ) -> Self {
+        Self {
+            title: title.into(),
+            subtitle: subtitle.into(),
+            pal,
+        }
+    }
+}
+
+impl Render for DragGhost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let pal = self.pal;
+        div()
+            .max_w(px(260.0))
+            .px(px(12.0))
+            .py(px(8.0))
+            .rounded(px(9.0))
+            .bg(Palette::alpha(pal.card, 0.96))
+            .border_1()
+            .border_color(pal.primary)
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(
+                div()
+                    .truncate()
+                    .text_size(px(FS_META))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(pal.fg)
+                    .child(self.title.clone()),
+            )
+            .child(
+                div()
+                    .truncate()
+                    .text_size(px(FS_EYEBROW))
+                    .text_color(pal.muted)
+                    .child(self.subtitle.clone()),
+            )
+    }
+}
+
 pub fn empty_state(
     title: impl Into<gpui::SharedString>,
     subtitle: impl Into<gpui::SharedString>,
