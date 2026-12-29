@@ -28,6 +28,8 @@ pub enum Icon {
     Lyrics,
     Queue,
     Maximize,
+    WindowMaximize,
+    WindowRestore,
     Volume,
     VolumeMuted,
 }
@@ -60,6 +62,8 @@ impl Icon {
             Self::Lyrics => include_bytes!("../../assets/icons/mic-vocal.svg"),
             Self::Queue => include_bytes!("../../assets/icons/list.svg"),
             Self::Maximize => include_bytes!("../../assets/icons/maximize-2.svg"),
+            Self::WindowMaximize => include_bytes!("../../assets/icons/square.svg"),
+            Self::WindowRestore => include_bytes!("../../assets/icons/copy.svg"),
             Self::Volume => include_bytes!("../../assets/icons/volume-2.svg"),
             Self::VolumeMuted => include_bytes!("../../assets/icons/volume-x.svg"),
         }

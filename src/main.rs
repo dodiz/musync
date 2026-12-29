@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod audio;
 mod cover_cache;
 mod db;
@@ -27,6 +29,7 @@ fn main() {
             ))),
             titlebar: Some(gpui::TitlebarOptions {
                 title: Some("Musync".into()),
+                appears_transparent: cfg!(target_os = "windows"),
                 ..Default::default()
             }),
             ..Default::default()

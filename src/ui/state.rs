@@ -4897,6 +4897,6 @@ impl Render for MusyncApp {
             .step(&self.modal_pl_scroll, entity_id, window);
         self.submenu_spring
             .step(&self.submenu_scroll, entity_id, window);
-        super::shell::render_root(self, cx)
+        super::shell::render_root(self, window, cx)
     }
 }

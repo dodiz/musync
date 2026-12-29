@@ -2,9 +2,9 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Animation, AnimationExt, AnyElement, Context, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Radians, StatefulInteractiveElement, Styled, Transformation, div,
-    ease_out_quint, px,
+    Animation, AnimationExt, AnyElement, Context, Decorations, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Radians, StatefulInteractiveElement, Styled, Transformation,
+    Window, WindowControlArea, div, ease_out_quint, px,
 };
 
 use crate::models::{RepeatMode, format_time};
@@ -23,12 +23,16 @@ use crate::ui::widgets::{
     cover_tile, icon_btn, icon_btn_tip, make_tooltip, pill_btn, playing_wave, scrub_bar, seek_bar,
 };
 
-pub fn render_root(app: &mut MusyncApp, cx: &mut Context<MusyncApp>) -> AnyElement {
+pub fn render_root(
+    app: &mut MusyncApp,
+    window: &Window,
+    cx: &mut Context<MusyncApp>,
+) -> AnyElement {
     let pal = app.palette();
     let entity = cx.entity().clone();
     let font = app.active_font();
 
-    let topbar = render_topbar(app, pal, cx);
+    let topbar = render_topbar(app, window, pal, cx);
     let content = pages::render_page(app, pal, cx);
     let side_panel = if app.side_panel != SidePanel::None {
         Some(render_side_panel(app, pal, cx))
@@ -256,7 +260,12 @@ fn render_input_text(
     row.into_any_element()
 }
 
-fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> AnyElement {
+fn render_topbar(
+    app: &MusyncApp,
+    window: &Window,
+    pal: Palette,
+    cx: &mut Context<MusyncApp>,
+) -> AnyElement {
     let entity = cx.entity().clone();
     let home_e = entity.clone();
     let back_e = entity.clone();
@@ -266,6 +275,28 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
     let rescan_e = entity.clone();
     #[cfg(target_os = "windows")]
     let update_e = entity.clone();
+
+    let show_window_controls = cfg!(target_os = "windows")
+        || matches!(window.window_decorations(), Decorations::Client { .. });
+
+    let drag_spacer = |id: &'static str| {
+        let spacer = div()
+            .id(id)
+            .flex_1()
+            .h_full()
+            .min_w(px(12.0))
+            .window_control_area(WindowControlArea::Drag);
+        #[cfg(not(target_os = "windows"))]
+        let spacer = spacer.on_mouse_down(MouseButton::Left, |ev, window, cx| {
+            cx.stop_propagation();
+            if ev.click_count == 2 {
+                window.zoom_window();
+            } else {
+                window.start_window_move();
+            }
+        });
+        spacer
+    };
 
     let tb_focus = |idx: usize| app.focus_zone == FocusZone::Topbar && app.topbar_index == idx;
     let wrap_tb = |focused: bool, el: AnyElement| -> AnyElement {
@@ -290,6 +321,7 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
 
     let left_group = div()
         .flex_1()
+        .h_full()
         .min_w_0()
         .flex()
         .items_center()
@@ -373,7 +405,10 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
                 },
             )
             .into_any_element(),
-        ));
+        ))
+        .when(show_window_controls, |d| {
+            d.child(drag_spacer("tb-drag-left"))
+        });
 
     let search_bar = div()
         .id("topbar-search")
@@ -439,11 +474,15 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
     #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
     let mut right_group = div()
         .flex_1()
+        .h_full()
         .min_w_0()
         .flex()
         .items_center()
         .justify_end()
-        .gap(px(4.0));
+        .gap(px(4.0))
+        .when(show_window_controls, |d| {
+            d.child(drag_spacer("tb-drag-right"))
+        });
 
     #[cfg(target_os = "windows")]
     {
@@ -546,6 +585,99 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
                 .into_any_element()
             },
         ));
+
+    let right_group = if show_window_controls {
+        let controls = window.window_controls();
+        let is_max = window.is_maximized();
+        let mut win_btns = div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+            .child(
+                div()
+                    .w(px(1.0))
+                    .h(px(18.0))
+                    .mx(px(4.0))
+                    .bg(Palette::alpha(pal.border, 0.7)),
+            );
+
+        if controls.minimize {
+            let btn = div()
+                .id("tb-win-min")
+                .w(px(34.0))
+                .h(px(32.0))
+                .flex_shrink_0()
+                .rounded(px(7.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| s.bg(pal.card_hover))
+                .window_control_area(WindowControlArea::Min)
+                .child(render_icon(Icon::Minus, 14.0, pal.muted));
+            #[cfg(not(target_os = "windows"))]
+            let btn = btn.on_mouse_down(MouseButton::Left, |_, window, cx| {
+                cx.stop_propagation();
+                window.minimize_window();
+            });
+            win_btns = win_btns.child(btn);
+        }
+
+        if controls.maximize {
+            let btn = div()
+                .id("tb-win-max")
+                .w(px(34.0))
+                .h(px(32.0))
+                .flex_shrink_0()
+                .rounded(px(7.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| s.bg(pal.card_hover))
+                .window_control_area(WindowControlArea::Max)
+                .child(render_icon(
+                    if is_max {
+                        Icon::WindowRestore
+                    } else {
+                        Icon::WindowMaximize
+                    },
+                    13.0,
+                    pal.muted,
+                ));
+            #[cfg(not(target_os = "windows"))]
+            let btn = btn.on_mouse_down(MouseButton::Left, |_, window, cx| {
+                cx.stop_propagation();
+                window.zoom_window();
+            });
+            win_btns = win_btns.child(btn);
+        }
+
+        let close_btn = div()
+            .id("tb-win-close")
+            .w(px(34.0))
+            .h(px(32.0))
+            .flex_shrink_0()
+            .rounded(px(7.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(move |s| s.bg(Palette::alpha(pal.danger, 0.22)))
+            .window_control_area(WindowControlArea::Close)
+            .child(render_icon(Icon::X, 14.0, pal.muted));
+        #[cfg(not(target_os = "windows"))]
+        let close_btn = close_btn.on_mouse_down(MouseButton::Left, |_, window, cx| {
+            cx.stop_propagation();
+            window.remove_window();
+        });
+        win_btns = win_btns.child(close_btn);
+
+        right_group.child(win_btns)
+    } else {
+        right_group
+    };
 
     div()
         .w_full()
