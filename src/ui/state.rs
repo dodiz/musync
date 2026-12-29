@@ -3971,6 +3971,14 @@ impl MusyncApp {
                     self.jump_active(-10, window, cx);
                     return;
                 }
+                "r" => {
+                    self.rescan_all(true, cx);
+                    return;
+                }
+                "," => {
+                    self.navigate(Route::Settings, cx);
+                    return;
+                }
                 _ => {}
             }
         }
@@ -4298,6 +4306,7 @@ impl MusyncApp {
             }
             "1" => self.navigate(Route::Library, cx),
             "2" => self.navigate(Route::Settings, cx),
+            "f5" => self.rescan_all(true, cx),
             "j" | "down" => {
                 let next = self.active_index.saturating_add(1);
                 self.move_active(next, false, window, cx);

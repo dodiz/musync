@@ -322,6 +322,8 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
                         .justify_center()
                         .cursor_pointer()
                         .hover(move |s| s.bg(pal.card_hover))
+                        .tooltip_show_delay(Duration::from_millis(240))
+                        .tooltip(make_tooltip("Home", Some("1"), pal))
                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                             home_e.update(cx, |a, cx| a.navigate(Route::Library, cx));
                         })
@@ -338,13 +340,15 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
         )
         .child(wrap_tb(
             tb_focus(1),
-            icon_btn(
+            icon_btn_tip(
                 "tb-back",
                 Icon::ChevronLeft,
                 tb_focus(1),
                 pal,
                 32.0,
                 18.0,
+                "Back",
+                Some("Alt+←"),
                 move |_, cx| {
                     back_e.update(cx, |a, cx| a.go_back(cx));
                 },
@@ -353,13 +357,15 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
         ))
         .child(wrap_tb(
             tb_focus(2),
-            icon_btn(
+            icon_btn_tip(
                 "tb-fwd",
                 Icon::ChevronRight,
                 tb_focus(2),
                 pal,
                 32.0,
                 18.0,
+                "Forward",
+                Some("Alt+→"),
                 move |_, cx| {
                     fwd_e.update(cx, |a, cx| a.go_forward(cx));
                 },
@@ -403,7 +409,7 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
         .child(render_icon(Icon::Search, 15.0, pal.muted))
         .child(render_input_text(
             &app.search_query,
-            "Search local tracks, albums, artists…  (/)",
+            "Press / to search…",
             app.search_input,
             app.search_focused,
             FS_META,
@@ -437,13 +443,15 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
         .gap(px(4.0))
         .child(wrap_tb(
             tb_focus(4),
-            icon_btn(
+            icon_btn_tip(
                 "tb-settings",
                 Icon::Settings,
                 app.route == Route::Settings || tb_focus(4),
                 pal,
                 34.0,
                 17.0,
+                "Settings",
+                Some("2"),
                 move |_, cx| {
                     settings_e.update(cx, |a, cx| a.navigate(Route::Settings, cx));
                 },
@@ -464,6 +472,8 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
                     .justify_center()
                     .bg(Palette::alpha(pal.primary, 0.14))
                     .cursor_pointer()
+                    .tooltip_show_delay(Duration::from_millis(240))
+                    .tooltip(make_tooltip("Syncing Sources…", Some("F5"), pal))
                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                         rescan_e.update(cx, |a, cx| a.rescan_all(true, cx));
                     })
@@ -480,13 +490,15 @@ fn render_topbar(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> 
                     )
                     .into_any_element()
             } else {
-                icon_btn(
+                icon_btn_tip(
                     "tb-rescan",
                     Icon::Refresh,
                     tb_focus(5),
                     pal,
                     34.0,
                     16.0,
+                    "Sync Sources",
+                    Some("F5"),
                     move |_, cx| {
                         rescan_e.update(cx, |a, cx| a.rescan_all(true, cx));
                     },
