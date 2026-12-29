@@ -7,11 +7,17 @@ use gpui::{
     ease_out_quint, img, px, uniform_list,
 };
 
-use crate::models::{AppFont, AppTheme, EQ_FREQS, Playlist, ReplayGainMode, Track, format_time};
-use crate::theme::{FS_BODY, FS_EYEBROW, FS_HEADING, FS_META, FS_SECTION, FS_TITLE, Palette};
+use crate::models::{
+    AppFont, AppTheme, EQ_FREQS, Playlist, ReplayGainMode, Track, format_bytes, format_time,
+};
+use crate::theme::{
+    FS_BODY, FS_EYEBROW, FS_HEADING, FS_META, FS_SECTION, FS_TITLE, PANEL_W, Palette,
+};
 use crate::ui::icons::{Icon, render_icon};
 use crate::ui::scroll::smooth_scroll_container;
-use crate::ui::state::{FocusZone, LibraryTab, ModalState, MusyncApp, PlaybackSource, Route};
+use crate::ui::state::{
+    FocusZone, LibraryTab, ModalState, MusyncApp, PlaybackSource, Route, SidePanel,
+};
 use crate::ui::widgets::{
     DragGhost, cover_tile, empty_state, icon_btn, make_tooltip, pill_btn, playing_wave,
     primary_icon_btn_tip, seek_bar, toggle_switch,
@@ -76,7 +82,7 @@ fn render_library(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>
     let album_count = app.library.albums.len();
     let artist_count = app.library.artists.len();
     let pl_count = app.all_playlists().len();
-    let folder_count = app.library.folders.len();
+    let source_count = app.library.sources.len();
 
     let mut tabs_row = div()
         .flex_1()
@@ -93,7 +99,7 @@ fn render_library(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>
             LibraryTab::Albums => format!("Albums ({album_count})"),
             LibraryTab::Artists => format!("Artists ({artist_count})"),
             LibraryTab::Playlists => format!("Playlists ({pl_count})"),
-            LibraryTab::Folders => format!("Folders ({folder_count})"),
+            LibraryTab::Sources => format!("Sources ({source_count})"),
         };
         let e = entity.clone();
         tabs_row = tabs_row.child(
@@ -160,7 +166,7 @@ fn render_library(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>
                     if has_query {
                         "Try another search query."
                     } else {
-                        "Add a local music folder from the Folders tab to start indexing."
+                        "Add a local folder or OpenSubsonic server in the Sources tab to start indexing."
                     },
                     pal,
                 )
@@ -181,14 +187,14 @@ fn render_library(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>
             let pls = app.visible_playlists();
             render_playlist_grid(app, pal, pls, cx)
         }
-        LibraryTab::Folders => render_folders(app, pal, cx),
+        LibraryTab::Sources => render_sources(app, pal, cx),
     };
 
     let sel_bar = render_selection_bar(app, pal, cx);
     let new_pl_e = entity.clone();
-    let add_folder_e = entity;
+    let add_source_e = entity;
     let show_new_pl = app.library_tab == LibraryTab::Playlists;
-    let show_add_folder = app.library_tab == LibraryTab::Folders;
+    let show_add_source = app.library_tab == LibraryTab::Sources;
 
     div()
         .size_full()
@@ -221,23 +227,39 @@ fn render_library(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>
                                 a.modal = Some(ModalState::NewPlaylist {
                                     name: String::new(),
                                     tracks: Vec::new(),
+                                    target_source_id: None,
                                 });
                                 cx.notify();
                             });
                         },
                     ))
                 })
-                .when(show_add_folder, |d| {
+                .when(show_add_source, |d| {
                     d.child(primary_icon_btn_tip(
-                        "lib-add-folder",
+                        "lib-add-source",
                         Icon::Plus,
                         pal,
                         34.0,
                         17.0,
-                        "Add Folder",
+                        "Add Source",
                         None,
                         move |_, cx| {
-                            add_folder_e.update(cx, |a, cx| a.add_folder_dialog(cx));
+                            cx.stop_propagation();
+                            add_source_e.update(cx, |a, cx| {
+                                if a.add_source_menu.is_some() {
+                                    a.add_source_menu = None;
+                                    cx.notify();
+                                    return;
+                                }
+                                let side_w = if a.side_panel != SidePanel::None {
+                                    PANEL_W + 8.0
+                                } else {
+                                    0.0
+                                };
+                                let x = (a.viewport_w - side_w - 266.0).max(16.0);
+                                let y = 114.0;
+                                a.open_add_source_menu(x, y, cx);
+                            });
                         },
                     ))
                 }),
@@ -381,13 +403,12 @@ fn render_virtual_track_list(
                 let pl_names = track_playlists.get(&t.id);
                 let is_in_playlist = pl_names.is_some_and(|v| !v.is_empty());
                 let cover = entity.update(cx, |a, _| {
-                    let tid = if t.has_embedded_cover {
-                        Some(t.id.as_str())
-                    } else {
-                        None
-                    };
-                    a.covers
-                        .get_thumb(tid, t.sibling_cover_path.as_deref(), &a.store)
+                    let cover_key = t.cover_cache_key();
+                    a.covers.get_thumb(
+                        cover_key.as_deref(),
+                        t.sibling_cover_path.as_deref(),
+                        &a.store,
+                    )
                 });
                 let row_e = entity.clone();
                 let row_t = t.clone();
@@ -703,7 +724,7 @@ fn render_album_grid(
             if has_query {
                 "Try another search query."
             } else {
-                "Add a local folder to index albums."
+                "Add a local folder or OpenSubsonic server in Sources to index albums."
             },
             pal,
         )
@@ -803,7 +824,7 @@ fn render_artist_grid(
             if has_query {
                 "Try another search query."
             } else {
-                "Add a local folder to index artists."
+                "Add a local folder or OpenSubsonic server in Sources to index artists."
             },
             pal,
         )
@@ -993,10 +1014,15 @@ fn render_playlist_grid(
         };
         let hover_bg = Palette::alpha(pal.fg, 0.14);
         let count = pl.track_ids.len();
-        let count_label = if count == 1 {
+        let count_only = if count == 1 {
             "1 track".to_string()
         } else {
             format!("{count} tracks")
+        };
+        let count_label = if pl.source_id().is_some() {
+            format!("{count_only} · {}", pl.source_label())
+        } else {
+            count_only
         };
         let card = div()
             .id(format!("pl-card-{i}"))
@@ -1183,35 +1209,55 @@ fn render_playlist_grid(
         .into_any_element()
 }
 
-fn render_folders(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> AnyElement {
+fn render_sources(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> AnyElement {
     let entity = cx.entity().clone();
 
     let mut cards = div().flex().flex_col().gap(px(12.0)).pb(px(24.0));
     let q_lower = app.search_query.trim().to_lowercase();
-    let folders = app.visible_folders();
-    if folders.is_empty() {
+    let sources = app.visible_sources();
+    if sources.is_empty() {
         cards = cards.child(empty_state(
             if q_lower.is_empty() {
-                "No local folders yet"
+                "No sources yet"
             } else {
-                "No matching folders"
+                "No matching sources"
             },
             if q_lower.is_empty() {
-                "Click \"Add Folder\" to connect a music directory. Changes sync live."
+                "Click \"+\" to add a local music folder or connect an OpenSubsonic / Navidrome server."
             } else {
                 "Try another search query."
             },
             pal,
         ));
     } else {
-        for (vis_idx, f) in folders.into_iter().enumerate() {
+        for (vis_idx, src) in sources.into_iter().enumerate() {
             let is_focused = app.focus_zone == FocusZone::Content && vis_idx == app.active_index;
             let open_e = entity.clone();
             let scan_e = entity.clone();
+            let edit_e = entity.clone();
             let rm_e = entity.clone();
-            let fid_scan = f.id.clone();
-            let fid_rm = f.id.clone();
-            // NOTE: NO Open button on folder cards per user request; clicking header opens /library.
+            let sid_scan = src.id.clone();
+            let sid_edit = src.id.clone();
+            let sid_rm = src.id.clone();
+            let is_subsonic = src.is_subsonic();
+            let icon = if is_subsonic {
+                Icon::Server
+            } else {
+                Icon::Folder
+            };
+            let track_word = if src.track_count == 1 {
+                "track"
+            } else {
+                "tracks"
+            };
+            let subtitle = format!("{} · {} {track_word}", src.subtitle(), src.track_count);
+            let sync_label = if is_subsonic { "Sync" } else { "Rescan" };
+            let sync_toast = if is_subsonic {
+                format!("Syncing {}…", src.name)
+            } else {
+                format!("Rescanning {}…", src.name)
+            };
+
             cards = cards.child(
                 div()
                     .w_full()
@@ -1226,12 +1272,12 @@ fn render_folders(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) ->
                     .gap(px(16.0))
                     .child(
                         div()
-                            .id(format!("folder-hdr-{}", f.id))
+                            .id(format!("source-hdr-{}", src.id))
                             .flex_1()
                             .min_w_0()
                             .flex()
-                            .flex_col()
-                            .gap(px(4.0))
+                            .items_center()
+                            .gap(px(14.0))
                             .cursor_pointer()
                             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                 open_e.update(cx, |a, cx| {
@@ -1242,17 +1288,57 @@ fn render_folders(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) ->
                             })
                             .child(
                                 div()
-                                    .text_size(px(FS_HEADING))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(pal.fg)
-                                    .child(f.name.clone()),
+                                    .w(px(38.0))
+                                    .h(px(38.0))
+                                    .flex_shrink_0()
+                                    .rounded(px(10.0))
+                                    .bg(Palette::alpha(pal.primary, 0.12))
+                                    .border_1()
+                                    .border_color(Palette::alpha(pal.primary, 0.25))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(render_icon(icon, 18.0, pal.primary)),
                             )
                             .child(
                                 div()
-                                    .truncate()
-                                    .text_size(px(FS_EYEBROW))
-                                    .text_color(pal.muted)
-                                    .child(format!("{} · {} tracks", f.path, f.track_count)),
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(4.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .text_size(px(FS_HEADING))
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .text_color(pal.fg)
+                                                    .child(src.name.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .px(px(7.0))
+                                                    .py(px(2.0))
+                                                    .rounded(px(999.0))
+                                                    .bg(Palette::alpha(pal.fg, 0.08))
+                                                    .text_size(px(FS_EYEBROW))
+                                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                                    .text_color(pal.muted)
+                                                    .child(src.kind_label()),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(FS_EYEBROW))
+                                            .text_color(pal.muted)
+                                            .child(subtitle),
+                                    ),
                             ),
                     )
                     .child(
@@ -1261,30 +1347,44 @@ fn render_folders(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) ->
                             .items_center()
                             .gap(px(8.0))
                             .child(pill_btn(
-                                format!("folder-rescan-{}", f.id),
-                                "Rescan",
+                                format!("source-sync-{}", src.id),
+                                sync_label,
                                 false,
                                 pal,
                                 move |_, cx| {
+                                    let toast_msg = sync_toast.clone();
                                     scan_e.update(cx, |a, cx| {
                                         let _ = a.scanner.cmd_tx.send(
-                                            crate::library::ScannerCmd::ScanFolder {
-                                                folder_id: fid_scan.clone(),
+                                            crate::library::ScannerCmd::ScanSource {
+                                                source_id: sid_scan.clone(),
                                                 incremental: false,
                                             },
                                         );
-                                        a.toast("Rescanning folder…");
+                                        a.toast(toast_msg);
                                         cx.notify();
                                     });
                                 },
                             ))
+                            .when(is_subsonic, |d| {
+                                d.child(pill_btn(
+                                    format!("source-edit-{}", src.id),
+                                    "Edit",
+                                    false,
+                                    pal,
+                                    move |_, cx| {
+                                        edit_e.update(cx, |a, cx| {
+                                            a.open_edit_subsonic_modal(&sid_edit, cx);
+                                        });
+                                    },
+                                ))
+                            })
                             .child(pill_btn(
-                                format!("folder-rm-{}", f.id),
+                                format!("source-rm-{}", src.id),
                                 "Remove",
                                 false,
                                 pal,
                                 move |_, cx| {
-                                    rm_e.update(cx, |a, cx| a.remove_folder(&fid_rm, cx));
+                                    rm_e.update(cx, |a, cx| a.remove_source(&sid_rm, cx));
                                 },
                             )),
                     ),
@@ -1294,7 +1394,7 @@ fn render_folders(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) ->
 
     let scroll_e = entity;
     smooth_scroll_container(
-        "folders-scroll",
+        "sources-scroll",
         app.page_scroll.clone(),
         app.page_spring.overscroll_y(),
         cards,
@@ -1957,6 +2057,46 @@ fn render_settings(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -
         ))
         .child(eq_bands);
 
+    let clear_cache_e = entity.clone();
+    let mut cache_btns = div().flex().flex_wrap().items_center().gap(px(6.0));
+    for (lbl, mb) in [
+        ("Off", 0u64),
+        ("256 MB", 256),
+        ("512 MB", 512),
+        ("1 GB", 1024),
+        ("2 GB", 2048),
+    ] {
+        let e = entity.clone();
+        cache_btns = cache_btns.child(pill_btn(
+            format!("st-cache-{mb}"),
+            lbl,
+            app.settings.stream_cache_max_mb == mb,
+            pal,
+            move |_, cx| {
+                e.update(cx, |a, cx| a.set_stream_cache_max_mb(mb, cx));
+            },
+        ));
+    }
+    cache_btns = cache_btns.child(pill_btn(
+        "st-cache-clear",
+        "Clear",
+        false,
+        pal,
+        move |_, cx| {
+            clear_cache_e.update(cx, |a, cx| a.clear_stream_cache_action(cx));
+        },
+    ));
+
+    let streaming_body = div().flex().flex_col().child(settings_row(
+        "Stream Cache",
+        format!(
+            "{} cached on disk for instant seeking & replay",
+            format_bytes(app.stream_cache_bytes)
+        ),
+        pal,
+        cache_btns,
+    ));
+
     let pad_x = if app.viewport_w < 700.0 { 16.0 } else { 28.0 };
     let scroll_e = cx.entity().clone();
     let content = div()
@@ -1981,6 +2121,7 @@ fn render_settings(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -
                 ))
                 .child(settings_card("Appearance", pal, appearance))
                 .child(settings_card("Audio & Playback", pal, audio_body))
+                .child(settings_card("Streaming & Cache", pal, streaming_body))
                 .child(settings_card("Equalizer & DSP", pal, dsp_body)),
         );
 

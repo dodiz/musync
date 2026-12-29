@@ -6,6 +6,7 @@ mod lyrics;
 mod models;
 mod mpris;
 mod playlist;
+mod subsonic;
 mod theme;
 mod tray;
 mod ui;

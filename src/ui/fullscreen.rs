@@ -19,13 +19,12 @@ pub fn render_fullscreen(
     let entity = cx.entity().clone();
     let track = app.current_track.clone();
     let cover = track.as_ref().and_then(|t| {
-        let tid = if t.has_embedded_cover {
-            Some(t.id.as_str())
-        } else {
-            None
-        };
-        app.covers
-            .get_full(tid, t.sibling_cover_path.as_deref(), &app.store)
+        let cover_key = t.cover_cache_key();
+        app.covers.get_full(
+            cover_key.as_deref(),
+            t.sibling_cover_path.as_deref(),
+            &app.store,
+        )
     });
 
     let close_e = entity.clone();

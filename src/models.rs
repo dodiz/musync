@@ -1,12 +1,71 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SourceKind {
+    LocalFolder {
+        path: String,
+    },
+    Subsonic {
+        url: String,
+        username: String,
+        password: String,
+        #[serde(default)]
+        legacy_auth: bool,
+    },
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Folder {
+pub struct Source {
     pub id: String,
     pub name: String,
-    pub path: String,
+    pub kind: SourceKind,
     pub added_at: i64,
     pub track_count: usize,
+    #[serde(default)]
+    pub last_synced_at: Option<i64>,
+}
+
+impl Source {
+    pub fn is_local(&self) -> bool {
+        matches!(self.kind, SourceKind::LocalFolder { .. })
+    }
+
+    pub fn is_subsonic(&self) -> bool {
+        matches!(self.kind, SourceKind::Subsonic { .. })
+    }
+
+    pub fn local_path(&self) -> Option<&str> {
+        match &self.kind {
+            SourceKind::LocalFolder { path } => Some(path.as_str()),
+            SourceKind::Subsonic { .. } => None,
+        }
+    }
+
+    pub fn kind_label(&self) -> &'static str {
+        match &self.kind {
+            SourceKind::LocalFolder { .. } => "Local",
+            SourceKind::Subsonic { .. } => "OpenSubsonic",
+        }
+    }
+
+    pub fn subtitle(&self) -> String {
+        match &self.kind {
+            SourceKind::LocalFolder { path } => path.clone(),
+            SourceKind::Subsonic { url, username, .. } => {
+                let host = url
+                    .trim()
+                    .trim_start_matches("https://")
+                    .trim_start_matches("http://")
+                    .trim_end_matches('/');
+                if username.is_empty() {
+                    host.to_string()
+                } else {
+                    format!("{username}@{host}")
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -66,8 +125,10 @@ impl ReplayGainValues {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Track {
     pub id: String,
-    pub folder_id: String,
-    pub folder_name: String,
+    #[serde(alias = "folder_id")]
+    pub source_id: String,
+    #[serde(alias = "folder_name")]
+    pub source_name: String,
     pub relative_path: String,
     pub file_path: String,
     pub dir_path: String,
@@ -88,6 +149,12 @@ pub struct Track {
     pub lrc_path: Option<String>,
     pub has_embedded_cover: bool,
     pub sibling_cover_path: Option<String>,
+    #[serde(default)]
+    pub remote_id: Option<String>,
+    #[serde(default)]
+    pub remote_cover_id: Option<String>,
+    #[serde(default)]
+    pub content_ext: Option<String>,
 }
 
 impl Track {
@@ -102,6 +169,30 @@ impl Track {
             self.artists.join(", ")
         }
     }
+
+    pub fn is_remote(&self) -> bool {
+        self.remote_id.is_some()
+    }
+
+    pub fn cover_cache_key(&self) -> Option<String> {
+        if self.has_embedded_cover {
+            Some(self.id.clone())
+        } else {
+            self.remote_cover_id
+                .as_deref()
+                .filter(|c| !c.is_empty())
+                .map(|cid| remote_cover_key(&self.source_id, cid))
+        }
+    }
+}
+
+pub fn remote_cover_key(source_id: &str, cover_id: &str) -> String {
+    format!("subsonic-cover:{source_id}:{cover_id}")
+}
+
+pub fn parse_remote_cover_key(key: &str) -> Option<(&str, &str)> {
+    let rest = key.strip_prefix("subsonic-cover:")?;
+    rest.split_once(':')
 }
 
 #[derive(Clone, Debug)]
@@ -126,20 +217,55 @@ pub struct Artist {
     pub tracks: Vec<Track>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlaylistOrigin {
+    App,
+    LocalFile {
+        source_id: String,
+        source_name: String,
+        file_path: String,
+        relative_path: String,
+        dir_path: String,
+    },
+    Subsonic {
+        source_id: String,
+        source_name: String,
+        remote_id: String,
+    },
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Playlist {
     pub id: String,
     pub name: String,
     pub description: String,
     pub track_ids: Vec<String>,
-    pub is_file_playlist: bool,
-    pub folder_id: Option<String>,
-    pub folder_name: Option<String>,
-    pub file_path: Option<String>,
-    pub relative_path: Option<String>,
-    pub dir_path: Option<String>,
+    pub origin: PlaylistOrigin,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+impl Playlist {
+    pub fn source_id(&self) -> Option<&str> {
+        match &self.origin {
+            PlaylistOrigin::App => None,
+            PlaylistOrigin::LocalFile { source_id, .. }
+            | PlaylistOrigin::Subsonic { source_id, .. } => Some(source_id.as_str()),
+        }
+    }
+
+    pub fn source_label(&self) -> &str {
+        match &self.origin {
+            PlaylistOrigin::App => "Local",
+            PlaylistOrigin::LocalFile { source_name, .. }
+            | PlaylistOrigin::Subsonic { source_name, .. } => source_name.as_str(),
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn is_subsonic(&self) -> bool {
+        matches!(self.origin, PlaylistOrigin::Subsonic { .. })
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -227,6 +353,12 @@ pub const EQ_FREQS: [f32; 10] = [
     31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
 ];
 
+pub const DEFAULT_STREAM_CACHE_MB: u64 = 512;
+
+fn default_stream_cache_mb() -> u64 {
+    DEFAULT_STREAM_CACHE_MB
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AppSettings {
     pub theme: AppTheme,
@@ -248,6 +380,8 @@ pub struct AppSettings {
     pub repeat: RepeatMode,
     #[serde(default)]
     pub playlist_order: Vec<String>,
+    #[serde(default = "default_stream_cache_mb")]
+    pub stream_cache_max_mb: u64,
 }
 
 impl Default for AppSettings {
@@ -271,6 +405,7 @@ impl Default for AppSettings {
             shuffle: false,
             repeat: RepeatMode::Off,
             playlist_order: Vec::new(),
+            stream_cache_max_mb: DEFAULT_STREAM_CACHE_MB,
         }
     }
 }
@@ -287,7 +422,6 @@ pub fn format_time(seconds: f64) -> String {
     }
 }
 
-#[allow(dead_code)]
 pub fn format_bytes(bytes: u64) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = KB * 1024.0;

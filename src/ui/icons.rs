@@ -4,6 +4,8 @@ use gpui::{Rgba, Styled, Svg, px, svg};
 pub enum Icon {
     Home,
     Settings,
+    Folder,
+    Server,
     Plus,
     Minus,
     ChevronLeft,
@@ -33,6 +35,8 @@ impl Icon {
         match self {
             Self::Home => include_bytes!("../../assets/icons/home.svg"),
             Self::Settings => include_bytes!("../../assets/icons/settings.svg"),
+            Self::Folder => include_bytes!("../../assets/icons/folder.svg"),
+            Self::Server => include_bytes!("../../assets/icons/server.svg"),
             Self::Plus => include_bytes!("../../assets/icons/plus.svg"),
             Self::Minus => include_bytes!("../../assets/icons/minus.svg"),
             Self::ChevronLeft => include_bytes!("../../assets/icons/chevron-left.svg"),

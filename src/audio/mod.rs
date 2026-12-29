@@ -1,4 +1,5 @@
 pub mod dsp;
+pub mod stream;
 
 use std::collections::VecDeque;
 use std::fs::File;
@@ -13,16 +14,30 @@ use parking_lot::Mutex;
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, SeekMode, SeekTo, TrackType};
-use symphonia::core::io::MediaSourceStream;
+use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::Time;
 
 use crate::audio::dsp::DspState;
+use crate::audio::stream::{StreamCancelHandle, open_remote_media_source};
 use crate::models::{AppSettings, Track};
+
+#[derive(Clone, Debug)]
+pub enum AudioSource {
+    LocalFile {
+        path: String,
+    },
+    RemoteStream {
+        cache_key: String,
+        url: String,
+        ext: Option<String>,
+        cache_max_bytes: u64,
+    },
+}
 
 pub enum AudioCmd {
     Load {
-        path: String,
+        source: AudioSource,
         rg_scale: f32,
         autoplay: bool,
     },
@@ -37,6 +52,7 @@ pub enum AudioCmd {
 pub enum AudioEvent {
     Ended,
     Duration(f64),
+    Buffering(bool),
     Error(String),
 }
 
@@ -61,6 +77,7 @@ pub struct AudioEngine {
     position_ms: Arc<AtomicU64>,
     duration_ms: Arc<AtomicU64>,
     volume_bits: Arc<AtomicU32>,
+    active_stream_cancel: Arc<Mutex<Option<StreamCancelHandle>>>,
     _stream_guard: Arc<Mutex<Option<cpal::Stream>>>,
 }
 
@@ -95,6 +112,8 @@ impl AudioEngine {
         let volume_bits = Arc::new(AtomicU32::new(
             effective_volume(settings.volume, settings.exponential_volume).to_bits(),
         ));
+        let active_stream_cancel: Arc<Mutex<Option<StreamCancelHandle>>> =
+            Arc::new(Mutex::new(None));
         let stream_guard: Arc<Mutex<Option<cpal::Stream>>> = Arc::new(Mutex::new(None));
 
         if let Some(dev) = device
@@ -183,6 +202,7 @@ impl AudioEngine {
         let is_playing_dec = Arc::clone(&is_playing);
         let pos_dec = Arc::clone(&position_ms);
         let dur_dec = Arc::clone(&duration_ms);
+        let cancel_dec = Arc::clone(&active_stream_cancel);
         let initial_settings = settings.clone();
 
         std::thread::spawn(move || {
@@ -200,13 +220,14 @@ impl AudioEngine {
                 while let Ok(cmd) = cmd_rx.try_recv() {
                     match cmd {
                         AudioCmd::Load {
-                            path,
+                            source,
                             rg_scale: rg,
                             autoplay,
                         } => {
                             pending_seek = None;
                             rg_scale = rg;
                             resample_frac = 0.0;
+                            drop(decoder_state.take());
                             {
                                 let mut st = shared_dec.lock();
                                 st.pcm.clear();
@@ -219,7 +240,16 @@ impl AudioEngine {
                             is_playing_dec.store(autoplay, Ordering::Relaxed);
                             pos_dec.store(0, Ordering::Relaxed);
 
-                            match DecodeSession::open(&path) {
+                            let is_remote = matches!(source, AudioSource::RemoteStream { .. });
+                            if is_remote {
+                                let _ = event_tx.send(AudioEvent::Buffering(true));
+                            }
+                            let open_res = DecodeSession::open(&source, &cancel_dec);
+                            if is_remote {
+                                let _ = event_tx.send(AudioEvent::Buffering(false));
+                            }
+
+                            match open_res {
                                 Ok(sess) => {
                                     let dur_sec = sess.duration_sec;
                                     dur_dec.store((dur_sec * 1000.0) as u64, Ordering::Relaxed);
@@ -228,11 +258,14 @@ impl AudioEngine {
                                 }
                                 Err(err) => {
                                     decoder_state = None;
-                                    let mut st = shared_dec.lock();
-                                    st.playing = false;
-                                    st.eof = false;
-                                    is_playing_dec.store(false, Ordering::Relaxed);
-                                    let _ = event_tx.send(AudioEvent::Error(err.to_string()));
+                                    let msg = err.to_string();
+                                    if !msg.contains("cancelled") {
+                                        let mut st = shared_dec.lock();
+                                        st.playing = false;
+                                        st.eof = false;
+                                        is_playing_dec.store(false, Ordering::Relaxed);
+                                        let _ = event_tx.send(AudioEvent::Error(msg));
+                                    }
                                 }
                             }
                         }
@@ -340,18 +373,22 @@ impl AudioEngine {
             position_ms,
             duration_ms,
             volume_bits,
+            active_stream_cancel,
             _stream_guard: stream_guard,
         }
     }
 
-    pub fn load(&self, track: &Track, settings: &AppSettings, autoplay: bool) {
+    pub fn load(&self, source: AudioSource, track: &Track, settings: &AppSettings, autoplay: bool) {
+        if let Some(h) = self.active_stream_cancel.lock().take() {
+            h.cancel();
+        }
         let rg = track
             .replay_gain
             .as_ref()
             .map(|r| r.scale(settings.replay_gain_mode, settings.replay_gain_preamp_db))
             .unwrap_or(1.0);
         let _ = self.cmd_tx.send(AudioCmd::Load {
-            path: track.file_path.clone(),
+            source,
             rg_scale: rg,
             autoplay,
         });
@@ -372,6 +409,9 @@ impl AudioEngine {
     }
 
     pub fn stop(&self) {
+        if let Some(h) = self.active_stream_cancel.lock().take() {
+            h.cancel();
+        }
         let _ = self.cmd_tx.send(AudioCmd::Stop);
     }
 
@@ -422,14 +462,40 @@ struct DecodeSession {
 }
 
 impl DecodeSession {
-    fn open(path: &str) -> anyhow::Result<Self> {
-        let p = Path::new(path);
-        let file = File::open(p)?;
-        let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    fn open(
+        source: &AudioSource,
+        cancel_slot: &Arc<Mutex<Option<StreamCancelHandle>>>,
+    ) -> anyhow::Result<Self> {
         let mut hint = Hint::new();
-        if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
-            hint.with_extension(ext);
-        }
+        let media_source: Box<dyn MediaSource> = match source {
+            AudioSource::LocalFile { path } => {
+                *cancel_slot.lock() = None;
+                let p = Path::new(path);
+                let file = File::open(p)?;
+                if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
+                    hint.with_extension(ext);
+                }
+                Box::new(file)
+            }
+            AudioSource::RemoteStream {
+                cache_key,
+                url,
+                ext,
+                cache_max_bytes,
+            } => {
+                if let Some(ext) = ext.as_deref() {
+                    hint.with_extension(ext);
+                }
+                open_remote_media_source(
+                    cache_key,
+                    url,
+                    ext.as_deref(),
+                    *cache_max_bytes,
+                    cancel_slot,
+                )?
+            }
+        };
+        let mss = MediaSourceStream::new(media_source, Default::default());
         let format = symphonia::default::get_probe().probe(
             &hint,
             mss,

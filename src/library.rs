@@ -14,8 +14,11 @@ use nucleo_matcher::{Config, Matcher};
 use parking_lot::Mutex;
 
 use crate::db::{Store, now_ms};
-use crate::models::{Album, Artist, Folder, Playlist, ReplayGainValues, Track};
+use crate::models::{
+    Album, Artist, Playlist, PlaylistOrigin, ReplayGainValues, Source, SourceKind, Track,
+};
 use crate::playlist::{is_playlist_filename, parse_m3u8};
+use crate::subsonic::{SubsonicClient, default_source_name_from_url};
 
 const AUDIO_EXTS: &[&str] = &[
     "flac", "mp3", "m4a", "wav", "ogg", "aac", "opus", "webm", "alac",
@@ -50,29 +53,34 @@ fn is_lrc_file(path: &Path) -> bool {
 pub enum ScanEvent {
     Started,
     Progress,
+    Error {
+        source_name: String,
+        message: String,
+    },
     Finished {
-        folders: Vec<Folder>,
+        sources: Vec<Source>,
         tracks: Vec<Track>,
-        folder_playlists: Vec<Playlist>,
+        source_playlists: Vec<Playlist>,
+        covers_invalidated: bool,
     },
 }
 
 pub struct LibrarySnapshot {
-    pub folders: Vec<Folder>,
+    pub sources: Vec<Source>,
     pub tracks: Vec<Track>,
     pub track_by_id: HashMap<String, usize>,
     pub albums: Vec<Album>,
     pub album_by_id: HashMap<String, usize>,
     pub artists: Vec<Artist>,
     pub artist_by_id: HashMap<String, usize>,
-    pub folder_playlists: Vec<Playlist>,
+    pub source_playlists: Vec<Playlist>,
 }
 
 impl LibrarySnapshot {
     pub fn build(
-        folders: Vec<Folder>,
+        sources: Vec<Source>,
         mut tracks: Vec<Track>,
-        mut folder_playlists: Vec<Playlist>,
+        mut source_playlists: Vec<Playlist>,
     ) -> Self {
         tracks.sort_by(|a, b| {
             a.artist
@@ -98,6 +106,7 @@ impl LibrarySnapshot {
 
         for (idx, t) in tracks.iter().enumerate() {
             track_by_id.insert(t.id.clone(), idx);
+            let cover_key = t.cover_cache_key();
 
             let album = album_map
                 .entry(t.album_id.clone())
@@ -111,8 +120,10 @@ impl LibrarySnapshot {
                     tracks: Vec::new(),
                     duration: 0.0,
                 });
-            if album.cover_track_id.is_none() && t.has_embedded_cover {
-                album.cover_track_id = Some(t.id.clone());
+            if album.cover_track_id.is_none()
+                && let Some(ck) = &cover_key
+            {
+                album.cover_track_id = Some(ck.clone());
             }
             if album.sibling_cover_path.is_none() {
                 album.sibling_cover_path = t.sibling_cover_path.clone();
@@ -149,8 +160,10 @@ impl LibrarySnapshot {
                         albums: Vec::new(),
                         tracks: Vec::new(),
                     });
-                if artist.cover_track_id.is_none() && t.has_embedded_cover {
-                    artist.cover_track_id = Some(t.id.clone());
+                if artist.cover_track_id.is_none()
+                    && let Some(ck) = &cover_key
+                {
+                    artist.cover_track_id = Some(ck.clone());
                 }
                 if artist.sibling_cover_path.is_none() {
                     artist.sibling_cover_path = t.sibling_cover_path.clone();
@@ -191,17 +204,17 @@ impl LibrarySnapshot {
             .map(|(i, a)| (a.id.clone(), i))
             .collect();
 
-        folder_playlists.sort_by_key(|a| a.name.to_lowercase());
+        source_playlists.sort_by_key(|a| a.name.to_lowercase());
 
         Self {
-            folders,
+            sources,
             tracks,
             track_by_id,
             albums,
             album_by_id,
             artists,
             artist_by_id,
-            folder_playlists,
+            source_playlists,
         }
     }
 
@@ -264,9 +277,7 @@ impl LibrarySnapshot {
 
 pub fn split_artists(raw: &str) -> Vec<String> {
     let mut out = Vec::new();
-    let lower = raw.to_lowercase();
     let normalized = raw.replace([';', '/', ','], "\0");
-    let _ = lower;
     for part in normalized.split('\0') {
         for sub in split_feat(part) {
             let trimmed = sub.trim();
@@ -400,7 +411,7 @@ fn parse_rg_db(v: Option<&str>) -> Option<f32> {
         .filter(|n| n.is_finite())
 }
 
-fn make_thumbnail(bytes: &[u8]) -> Option<Vec<u8>> {
+pub fn make_thumbnail(bytes: &[u8]) -> Option<Vec<u8>> {
     let img = image::load_from_memory(bytes).ok()?;
     let thumb = img.thumbnail(128, 128);
     let mut buf = std::io::Cursor::new(Vec::new());
@@ -410,23 +421,28 @@ fn make_thumbnail(bytes: &[u8]) -> Option<Vec<u8>> {
 
 fn read_track_tags(
     entry: &ScannedEntry,
-    folder: &Folder,
+    source: &Source,
     sibling_cover_path: Option<String>,
     sibling_lrc_path: Option<String>,
     store: &Store,
 ) -> Track {
-    let id = format!("local:{}:{}", folder.id, entry.rel);
+    let id = format!("local:{}:{}", source.id, entry.rel);
     let stem = entry
         .path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("Unknown Track")
         .to_string();
+    let content_ext = entry
+        .path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
 
     let mut track = Track {
         id: id.clone(),
-        folder_id: folder.id.clone(),
-        folder_name: folder.name.clone(),
+        source_id: source.id.clone(),
+        source_name: source.name.clone(),
         relative_path: entry.rel.clone(),
         file_path: entry.path.to_string_lossy().to_string(),
         dir_path: entry.dir.clone(),
@@ -447,6 +463,9 @@ fn read_track_tags(
         lrc_path: sibling_lrc_path,
         has_embedded_cover: false,
         sibling_cover_path,
+        remote_id: None,
+        remote_cover_id: None,
+        content_ext,
     };
 
     if let Ok(tagged) =
@@ -522,7 +541,7 @@ fn read_track_tags(
                     .map(|m| m.as_str().to_string())
                     .unwrap_or_else(|| "image/jpeg".to_string());
                 let thumb = make_thumbnail(pic.data());
-                let _ = store.put_cover(&id, &folder.id, &mime, pic.data(), thumb.as_deref());
+                let _ = store.put_cover(&id, &source.id, &mime, pic.data(), thumb.as_deref());
                 track.has_embedded_cover = true;
             }
         }
@@ -540,19 +559,20 @@ fn read_track_tags(
     track
 }
 
-pub fn scan_folder_sync(
-    folder: &Folder,
+pub fn scan_local_source_sync(
+    source: &Source,
+    root_path: &str,
     store: &Store,
     incremental: bool,
 ) -> (Vec<Track>, Vec<Playlist>) {
-    let entries = walk_folder(Path::new(&folder.path));
+    let entries = walk_folder(Path::new(root_path));
     let mut by_dir: HashMap<String, Vec<&ScannedEntry>> = HashMap::new();
     for e in &entries {
         by_dir.entry(e.dir.clone()).or_default().push(e);
     }
 
     let prev_tracks = if incremental {
-        store.get_tracks_for_folder(&folder.id).unwrap_or_default()
+        store.get_tracks_for_source(&source.id).unwrap_or_default()
     } else {
         Vec::new()
     };
@@ -594,7 +614,7 @@ pub fn scan_folder_sync(
         }
 
         kept_rels.insert(e.rel.clone());
-        let t = read_track_tags(e, folder, sib_cover, sib_lrc, store);
+        let t = read_track_tags(e, source, sib_cover, sib_lrc, store);
         out_tracks.push(t);
         dirty = true;
     }
@@ -610,7 +630,7 @@ pub fn scan_folder_sync(
     }
 
     if dirty || prev_tracks.len() != out_tracks.len() {
-        let _ = store.replace_tracks_for_folder(&folder.id, &out_tracks);
+        let _ = store.replace_tracks_for_source(&source.id, &out_tracks);
     }
 
     // Discover .m3u / .m3u8 playlists
@@ -651,16 +671,17 @@ pub fn scan_folder_sync(
             .unwrap_or("Playlist")
             .to_string();
         playlists.push(Playlist {
-            id: format!("m3u:{}:{}", folder.id, e.rel),
+            id: format!("m3u:{}:{}", source.id, e.rel),
             name,
-            description: format!("Saved in {}/{}", folder.name, e.rel),
+            description: format!("Saved in {}/{}", source.name, e.rel),
             track_ids,
-            is_file_playlist: true,
-            folder_id: Some(folder.id.clone()),
-            folder_name: Some(folder.name.clone()),
-            file_path: Some(e.path.to_string_lossy().to_string()),
-            relative_path: Some(e.rel.clone()),
-            dir_path: Some(e.dir.clone()),
+            origin: PlaylistOrigin::LocalFile {
+                source_id: source.id.clone(),
+                source_name: source.name.clone(),
+                file_path: e.path.to_string_lossy().to_string(),
+                relative_path: e.rel.clone(),
+                dir_path: e.dir.clone(),
+            },
             created_at: e.mtime,
             updated_at: e.mtime,
         });
@@ -672,9 +693,10 @@ pub fn scan_folder_sync(
 pub enum ScannerCmd {
     ScanAll {
         incremental: bool,
+        refresh_remote_covers: bool,
     },
-    ScanFolder {
-        folder_id: String,
+    ScanSource {
+        source_id: String,
         incremental: bool,
     },
     WatchPaths(Vec<String>),
@@ -698,40 +720,102 @@ pub fn spawn_scanner(store: Arc<Mutex<Store>>) -> ScannerHandle {
         let mut watched_paths: HashSet<String> = HashSet::new();
         let mut last_watch_fire: Option<Instant> = None;
 
-        let run_scan = |only_folder: Option<String>, incremental: bool| {
+        let run_scan = |only_source: Option<String>,
+                        incremental: bool,
+                        local_only: bool,
+                        refresh_remote_covers: bool| {
             let _ = event_tx.send(ScanEvent::Started);
-            let folders = {
+            let sources = {
                 let s = store.lock();
-                s.get_folders().unwrap_or_default()
+                s.get_sources().unwrap_or_default()
             };
             let mut all_tracks = Vec::new();
             let mut all_pls = Vec::new();
-            let mut updated_folders = Vec::new();
+            let mut updated_sources = Vec::new();
+            let mut covers_invalidated = false;
 
-            for mut f in folders {
-                let should_scan = only_folder.as_deref().map(|id| id == f.id).unwrap_or(true);
-                if should_scan {
-                    let s = store.lock();
-                    let (ts, pls) = scan_folder_sync(&f, &s, incremental);
-                    f.track_count = ts.len();
-                    all_tracks.extend(ts);
-                    all_pls.extend(pls);
-                    let _ = event_tx.send(ScanEvent::Progress);
-                } else {
-                    let s = store.lock();
-                    let ts = s.get_tracks_for_folder(&f.id).unwrap_or_default();
-                    f.track_count = ts.len();
-                    let (_, pls) = scan_folder_sync(&f, &s, true);
-                    all_tracks.extend(ts);
-                    all_pls.extend(pls);
+            for mut src in sources {
+                let should_scan = only_source
+                    .as_deref()
+                    .map(|id| id == src.id)
+                    .unwrap_or(!local_only || src.is_local());
+
+                match src.kind.clone() {
+                    SourceKind::LocalFolder { path } => {
+                        let s = store.lock();
+                        if should_scan {
+                            let (ts, pls) = scan_local_source_sync(&src, &path, &s, incremental);
+                            src.track_count = ts.len();
+                            all_tracks.extend(ts);
+                            all_pls.extend(pls);
+                            let _ = event_tx.send(ScanEvent::Progress);
+                        } else {
+                            let ts = s.get_tracks_for_source(&src.id).unwrap_or_default();
+                            src.track_count = ts.len();
+                            let (_, pls) = scan_local_source_sync(&src, &path, &s, true);
+                            all_tracks.extend(ts);
+                            all_pls.extend(pls);
+                        }
+                    }
+                    SourceKind::Subsonic { .. } => {
+                        if should_scan {
+                            // Never hold SQLite lock across HTTP calls
+                            let sync_res = SubsonicClient::from_source(&src)
+                                .and_then(|c| c.sync_library(&src));
+                            match sync_res {
+                                Ok((ts, pls)) => {
+                                    {
+                                        let s = store.lock();
+                                        let _ = s.replace_tracks_for_source(&src.id, &ts);
+                                        let _ =
+                                            s.replace_remote_playlists_for_source(&src.id, &pls);
+                                        if !incremental || refresh_remote_covers {
+                                            let _ = s.delete_covers_for_source(&src.id);
+                                            covers_invalidated = true;
+                                        }
+                                    }
+                                    src.track_count = ts.len();
+                                    src.last_synced_at = Some(now_ms());
+                                    all_tracks.extend(ts);
+                                    all_pls.extend(pls);
+                                    let _ = event_tx.send(ScanEvent::Progress);
+                                }
+                                Err(err) => {
+                                    let _ = event_tx.send(ScanEvent::Error {
+                                        source_name: src.name.clone(),
+                                        message: err.to_string(),
+                                    });
+                                    // Keep cached tracks & playlists intact when offline
+                                    let s = store.lock();
+                                    let ts = s.get_tracks_for_source(&src.id).unwrap_or_default();
+                                    let pls = s
+                                        .get_remote_playlists_for_source(&src.id)
+                                        .unwrap_or_default();
+                                    src.track_count = ts.len();
+                                    all_tracks.extend(ts);
+                                    all_pls.extend(pls);
+                                }
+                            }
+                        } else {
+                            let s = store.lock();
+                            let ts = s.get_tracks_for_source(&src.id).unwrap_or_default();
+                            let pls = s
+                                .get_remote_playlists_for_source(&src.id)
+                                .unwrap_or_default();
+                            src.track_count = ts.len();
+                            all_tracks.extend(ts);
+                            all_pls.extend(pls);
+                        }
+                    }
                 }
-                updated_folders.push(f);
+                updated_sources.push(src);
             }
 
             let _ = event_tx.send(ScanEvent::Finished {
-                folders: updated_folders,
+                sources: updated_sources,
                 tracks: all_tracks,
-                folder_playlists: all_pls,
+                source_playlists: all_pls,
+                covers_invalidated,
             });
         };
 
@@ -745,8 +829,14 @@ pub fn spawn_scanner(store: Arc<Mutex<Store>>) -> ScannerHandle {
             crossbeam_channel::select! {
                 recv(cmd_rx) -> msg => {
                     match msg {
-                        Ok(ScannerCmd::ScanAll { incremental }) => run_scan(None, incremental),
-                        Ok(ScannerCmd::ScanFolder { folder_id, incremental }) => run_scan(Some(folder_id), incremental),
+                        Ok(ScannerCmd::ScanAll {
+                            incremental,
+                            refresh_remote_covers,
+                        }) => run_scan(None, incremental, false, refresh_remote_covers),
+                        Ok(ScannerCmd::ScanSource {
+                            source_id,
+                            incremental,
+                        }) => run_scan(Some(source_id), incremental, false, !incremental),
                         Ok(ScannerCmd::WatchPaths(paths)) => {
                             if let Some(w) = watcher.as_mut() {
                                 for old in watched_paths.drain() {
@@ -795,7 +885,7 @@ pub fn spawn_scanner(store: Arc<Mutex<Store>>) -> ScannerHandle {
                 default(timeout) => {
                     if let Some(t) = last_watch_fire && t.elapsed() >= WATCH_DEBOUNCE {
                         last_watch_fire = None;
-                        run_scan(None, true);
+                        run_scan(None, true, true, false);
                     }
                 }
             }
@@ -805,22 +895,56 @@ pub fn spawn_scanner(store: Arc<Mutex<Store>>) -> ScannerHandle {
     ScannerHandle { cmd_tx, event_rx }
 }
 
-pub fn make_folder(path: &Path) -> Folder {
+pub fn make_local_source(path: &Path) -> Source {
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
         .filter(|s| !s.is_empty())
         .unwrap_or("Music")
         .to_string();
-    Folder {
+    Source {
         id: format!(
             "folder-{}-{}",
             now_ms(),
             &uuid::Uuid::new_v4().to_string()[..6]
         ),
         name,
-        path: path.to_string_lossy().to_string(),
+        kind: SourceKind::LocalFolder {
+            path: path.to_string_lossy().to_string(),
+        },
         added_at: now_ms(),
         track_count: 0,
+        last_synced_at: None,
+    }
+}
+
+pub fn make_subsonic_source(
+    name: String,
+    url: String,
+    username: String,
+    password: String,
+    legacy_auth: bool,
+) -> Source {
+    let final_name = if name.trim().is_empty() {
+        default_source_name_from_url(&url)
+    } else {
+        name.trim().to_string()
+    };
+    Source {
+        id: format!(
+            "subsonic-{}-{}",
+            now_ms(),
+            &uuid::Uuid::new_v4().to_string()[..6]
+        ),
+        name: final_name,
+        kind: SourceKind::Subsonic {
+            url,
+            username,
+            password,
+            legacy_auth,
+        },
+        added_at: now_ms(),
+        track_count: 0,
+        last_synced_at: None,
     }
 }
