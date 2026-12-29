@@ -111,6 +111,11 @@ pub struct ContextMenuItem {
 }
 
 #[derive(Clone, Debug)]
+pub struct PlaylistSubmenuState {
+    pub active_index: usize,
+}
+
+#[derive(Clone, Debug)]
 pub struct ContextMenuState {
     pub x: f32,
     pub y: f32,
@@ -119,6 +124,7 @@ pub struct ContextMenuState {
     pub playlist_id: Option<String>,
     pub queue_index: Option<usize>,
     pub active_index: usize,
+    pub submenu: Option<PlaylistSubmenuState>,
 }
 
 impl ContextMenuState {
@@ -145,7 +151,7 @@ impl ContextMenuState {
             },
             ContextMenuItem {
                 id: "ctx-pl",
-                label: format!("Add to playlist…{suffix}"),
+                label: format!("Add to playlist{suffix}"),
                 danger: false,
                 action: ContextMenuAction::AddToPlaylist,
             },
@@ -221,6 +227,7 @@ pub struct TabMenuState {
 pub enum ModalState {
     NewPlaylist {
         name: String,
+        tracks: Vec<Track>,
     },
     RenamePlaylist {
         id: String,
@@ -308,6 +315,8 @@ pub struct MusyncApp {
     pub lyrics_spring: super::scroll::SpringScroll,
     pub modal_pl_scroll: ScrollHandle,
     pub modal_pl_spring: super::scroll::SpringScroll,
+    pub submenu_scroll: ScrollHandle,
+    pub submenu_spring: super::scroll::SpringScroll,
     pub queue_active_index: usize,
 
     // Overlays
@@ -460,6 +469,8 @@ impl MusyncApp {
             lyrics_spring: super::scroll::SpringScroll::default(),
             modal_pl_scroll: ScrollHandle::new(),
             modal_pl_spring: super::scroll::SpringScroll::default(),
+            submenu_scroll: ScrollHandle::new(),
+            submenu_spring: super::scroll::SpringScroll::default(),
             queue_active_index: 0,
             context_menu: None,
             playlist_menu: None,
@@ -1627,6 +1638,7 @@ impl MusyncApp {
             playlist_id,
             queue_index: None,
             active_index: 0,
+            submenu: None,
         });
         cx.notify();
     }
@@ -1651,6 +1663,7 @@ impl MusyncApp {
             playlist_id: None,
             queue_index: Some(queue_index),
             active_index: 0,
+            submenu: None,
         });
         cx.notify();
     }
@@ -1727,7 +1740,87 @@ impl MusyncApp {
         cx.notify();
     }
 
+    pub fn open_playlist_submenu(&mut self, cx: &mut Context<Self>) {
+        if let Some(menu) = &mut self.context_menu {
+            if menu.submenu.is_none() {
+                menu.submenu = Some(PlaylistSubmenuState { active_index: 0 });
+                self.submenu_scroll
+                    .set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
+                self.submenu_spring.reset();
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn activate_playlist_submenu_item(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(menu) = self.context_menu.take() else {
+            return;
+        };
+        let pls = self.all_playlists();
+        if let Some(pl) = pls.get(index) {
+            self.add_tracks_to_playlist(&pl.id, &menu.batch_tracks, cx);
+        } else {
+            self.modal_input.reset();
+            self.modal = Some(ModalState::NewPlaylist {
+                name: String::new(),
+                tracks: menu.batch_tracks,
+            });
+            cx.notify();
+        }
+    }
+
+    fn scroll_submenu_item_into_view(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let max_y: f32 = f32::from(self.submenu_scroll.max_offset().y).max(0.0);
+        if max_y <= 0.5 {
+            return;
+        }
+        let row_h = 36.0;
+        let view_h: f32 = f32::from(self.submenu_scroll.bounds().size.height).max(row_h);
+        let cur_scroll =
+            (-self.submenu_spring.effective_offset_y(&self.submenu_scroll)).clamp(0.0, max_y);
+        let item_top = index as f32 * row_h;
+        let item_bottom = item_top + row_h;
+        let pad = 8.0;
+        let new_scroll = if item_top < cur_scroll + pad {
+            (item_top - pad).clamp(0.0, max_y)
+        } else if item_bottom > cur_scroll + view_h - pad {
+            (item_bottom - view_h + pad).clamp(0.0, max_y)
+        } else {
+            cur_scroll
+        };
+        if (new_scroll - cur_scroll).abs() > 0.5 {
+            self.submenu_spring.scroll_to(
+                &self.submenu_scroll,
+                -new_scroll,
+                cx.entity_id(),
+                window,
+            );
+        }
+    }
+
     pub fn activate_context_menu_item(&mut self, index: usize, cx: &mut Context<Self>) {
+        let is_add_to_playlist = self
+            .context_menu
+            .as_ref()
+            .and_then(|m| {
+                m.items()
+                    .get(index)
+                    .map(|it| matches!(it.action, ContextMenuAction::AddToPlaylist))
+            })
+            .unwrap_or(false);
+        if is_add_to_playlist {
+            if let Some(menu) = &mut self.context_menu {
+                menu.active_index = index;
+            }
+            self.open_playlist_submenu(cx);
+            return;
+        }
+
         let Some(menu) = self.context_menu.take() else {
             return;
         };
@@ -1743,14 +1836,7 @@ impl MusyncApp {
             ContextMenuAction::AddToQueue => {
                 self.enqueue_many(menu.batch_tracks, false, cx);
             }
-            ContextMenuAction::AddToPlaylist => {
-                self.modal_input.reset();
-                self.modal = Some(ModalState::AddToPlaylist {
-                    tracks: menu.batch_tracks,
-                    new_name: String::new(),
-                });
-                cx.notify();
-            }
+            ContextMenuAction::AddToPlaylist => {}
             ContextMenuAction::GoToAlbum => {
                 self.navigate(Route::Album(menu.track.album_id), cx);
             }
@@ -1803,6 +1889,7 @@ impl MusyncApp {
             self.modal_input.reset();
             self.modal = Some(ModalState::NewPlaylist {
                 name: String::new(),
+                tracks: Vec::new(),
             });
         }
         cx.notify();
@@ -1812,51 +1899,134 @@ impl MusyncApp {
         &mut self,
         key: &str,
         mods: gpui::Modifiers,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if let Some(menu) = &mut self.context_menu {
-            let len = menu.items().len();
+        if self.context_menu.is_some() {
+            let sub_open = self
+                .context_menu
+                .as_ref()
+                .is_some_and(|m| m.submenu.is_some());
+            if sub_open {
+                let len = self.all_playlists().len() + 1;
+                let mut scroll_target = None;
+                let mut activate_idx = None;
+                if let Some(menu) = &mut self.context_menu
+                    && let Some(sub) = &mut menu.submenu
+                {
+                    match key {
+                        "escape" | "left" | "h" => {
+                            menu.submenu = None;
+                            cx.notify();
+                        }
+                        "down" | "j" => {
+                            sub.active_index = (sub.active_index + 1) % len;
+                            scroll_target = Some(sub.active_index);
+                        }
+                        "up" | "k" => {
+                            sub.active_index = (sub.active_index + len - 1) % len;
+                            scroll_target = Some(sub.active_index);
+                        }
+                        "tab" => {
+                            sub.active_index = if mods.shift {
+                                (sub.active_index + len - 1) % len
+                            } else {
+                                (sub.active_index + 1) % len
+                            };
+                            scroll_target = Some(sub.active_index);
+                        }
+                        "home" => {
+                            sub.active_index = 0;
+                            scroll_target = Some(0);
+                        }
+                        "end" => {
+                            sub.active_index = len - 1;
+                            scroll_target = Some(len - 1);
+                        }
+                        "g" => {
+                            sub.active_index = if mods.shift { len - 1 } else { 0 };
+                            scroll_target = Some(sub.active_index);
+                        }
+                        "enter" | "space" => {
+                            activate_idx = Some(sub.active_index);
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(idx) = scroll_target {
+                    self.scroll_submenu_item_into_view(idx, window, cx);
+                    cx.notify();
+                } else if let Some(idx) = activate_idx {
+                    self.activate_playlist_submenu_item(idx, cx);
+                }
+                return true;
+            }
+
+            let items = self.context_menu.as_ref().unwrap().items();
+            let len = items.len();
             if len == 0 {
                 self.context_menu = None;
                 cx.notify();
                 return true;
             }
+            let cur_idx = self
+                .context_menu
+                .as_ref()
+                .unwrap()
+                .active_index
+                .min(len - 1);
             match key {
                 "escape" | "left" | "h" => {
                     self.context_menu = None;
                     cx.notify();
                 }
+                "right" | "l" => {
+                    if matches!(items[cur_idx].action, ContextMenuAction::AddToPlaylist) {
+                        self.open_playlist_submenu(cx);
+                    }
+                }
                 "down" | "j" => {
-                    menu.active_index = (menu.active_index + 1) % len;
-                    cx.notify();
-                }
-                "up" | "k" => {
-                    menu.active_index = (menu.active_index + len - 1) % len;
-                    cx.notify();
-                }
-                "tab" => {
-                    if mods.shift {
-                        menu.active_index = (menu.active_index + len - 1) % len;
-                    } else {
+                    if let Some(menu) = &mut self.context_menu {
                         menu.active_index = (menu.active_index + 1) % len;
                     }
                     cx.notify();
                 }
+                "up" | "k" => {
+                    if let Some(menu) = &mut self.context_menu {
+                        menu.active_index = (menu.active_index + len - 1) % len;
+                    }
+                    cx.notify();
+                }
+                "tab" => {
+                    if let Some(menu) = &mut self.context_menu {
+                        menu.active_index = if mods.shift {
+                            (menu.active_index + len - 1) % len
+                        } else {
+                            (menu.active_index + 1) % len
+                        };
+                    }
+                    cx.notify();
+                }
                 "home" => {
-                    menu.active_index = 0;
+                    if let Some(menu) = &mut self.context_menu {
+                        menu.active_index = 0;
+                    }
                     cx.notify();
                 }
                 "end" => {
-                    menu.active_index = len - 1;
+                    if let Some(menu) = &mut self.context_menu {
+                        menu.active_index = len - 1;
+                    }
                     cx.notify();
                 }
                 "g" => {
-                    menu.active_index = if mods.shift { len - 1 } else { 0 };
+                    if let Some(menu) = &mut self.context_menu {
+                        menu.active_index = if mods.shift { len - 1 } else { 0 };
+                    }
                     cx.notify();
                 }
                 "enter" | "space" => {
-                    let idx = menu.active_index;
-                    self.activate_context_menu_item(idx, cx);
+                    self.activate_context_menu_item(cur_idx, cx);
                 }
                 _ => {}
             }
@@ -2185,14 +2355,14 @@ impl MusyncApp {
                 return;
             }
             match modal {
-                ModalState::NewPlaylist { mut name } => {
+                ModalState::NewPlaylist { mut name, tracks } => {
                     if key == "enter" {
                         self.modal_input.reset();
-                        self.create_playlist(name, Vec::new(), cx);
+                        self.create_playlist(name, tracks, cx);
                         return;
                     }
                     apply_text_input_key(&mut name, &mut self.modal_input, ev, cx);
-                    self.modal = Some(ModalState::NewPlaylist { name });
+                    self.modal = Some(ModalState::NewPlaylist { name, tracks });
                     cx.notify();
                     return;
                 }
@@ -2228,7 +2398,7 @@ impl MusyncApp {
         }
 
         // 1b. Open context menu captures keyboard navigation & dismissal
-        if self.handle_context_menu_key(key, mods, cx) {
+        if self.handle_context_menu_key(key, mods, window, cx) {
             return;
         }
 
@@ -3189,6 +3359,8 @@ impl Render for MusyncApp {
             .step(&self.lyrics_scroll, entity_id, window);
         self.modal_pl_spring
             .step(&self.modal_pl_scroll, entity_id, window);
+        self.submenu_spring
+            .step(&self.submenu_scroll, entity_id, window);
         super::shell::render_root(self, cx)
     }
 }

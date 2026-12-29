@@ -199,6 +199,7 @@ fn render_library(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>
                                 a.modal_input.reset();
                                 a.modal = Some(ModalState::NewPlaylist {
                                     name: String::new(),
+                                    tracks: Vec::new(),
                                 });
                                 cx.notify();
                             });

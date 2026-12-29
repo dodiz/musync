@@ -15,7 +15,10 @@ use crate::ui::fullscreen;
 use crate::ui::icons::{Icon, render_icon};
 use crate::ui::pages;
 use crate::ui::scroll::smooth_scroll_container;
-use crate::ui::state::{FocusZone, InputCursor, ModalState, MusyncApp, Route, SidePanel};
+use crate::ui::state::{
+    ContextMenuAction, FocusZone, InputCursor, ModalState, MusyncApp, PlaylistSubmenuState, Route,
+    SidePanel,
+};
 use crate::ui::widgets::{cover_tile, icon_btn, icon_btn_tip, make_tooltip, pill_btn, seek_bar};
 
 pub fn render_root(app: &mut MusyncApp, cx: &mut Context<MusyncApp>) -> AnyElement {
@@ -107,7 +110,10 @@ pub fn render_root(app: &mut MusyncApp, cx: &mut Context<MusyncApp>) -> AnyEleme
         .child(player_bar);
 
     if let Some(menu) = app.context_menu.clone() {
-        root = root.child(render_context_menu(app, pal, menu, cx));
+        root = root.child(render_context_menu(app, pal, menu.clone(), cx));
+        if let Some(sub) = menu.submenu.clone() {
+            root = root.child(render_playlist_submenu(app, pal, &menu, sub, cx));
+        }
     }
     if let Some(pmenu) = app.playlist_menu.clone() {
         root = root.child(render_playlist_menu(app, pal, pmenu, cx));
@@ -1093,6 +1099,20 @@ fn render_side_panel(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
         .into_any_element()
 }
 
+const CTX_MENU_W: f32 = 216.0;
+const CTX_SUBMENU_W: f32 = 228.0;
+
+fn context_menu_pos(
+    app: &MusyncApp,
+    menu: &crate::ui::state::ContextMenuState,
+    count: usize,
+) -> (f32, f32) {
+    let est_h = count as f32 * 38.0 + 16.0;
+    let max_x = (app.viewport_w - CTX_MENU_W - 12.0).max(12.0);
+    let max_y = (app.viewport_h - est_h - 12.0).max(12.0);
+    (menu.x.clamp(12.0, max_x), menu.y.clamp(12.0, max_y))
+}
+
 fn render_context_menu(
     app: &MusyncApp,
     pal: Palette,
@@ -1102,20 +1122,23 @@ fn render_context_menu(
     let entity = cx.entity().clone();
     let items = menu.items();
     let active_idx = menu.active_index.min(items.len().saturating_sub(1));
+    let sub_open = menu.submenu.is_some();
+    let (menu_x, menu_y) = context_menu_pos(app, &menu, items.len());
 
-    let est_h = items.len() as f32 * 38.0 + 16.0;
-    let max_x = (app.viewport_w - 228.0).max(12.0);
-    let max_y = (app.viewport_h - est_h - 12.0).max(12.0);
     let mut box_el = div()
         .absolute()
-        .left(px(menu.x.clamp(12.0, max_x)))
-        .top(px(menu.y.clamp(12.0, max_y)))
-        .w(px(216.0))
+        .left(px(menu_x))
+        .top(px(menu_y))
+        .w(px(CTX_MENU_W))
         .p(px(6.0))
         .rounded(px(10.0))
         .bg(pal.card)
         .border_1()
-        .border_color(Palette::alpha(pal.primary, 0.55))
+        .border_color(if sub_open {
+            Palette::alpha(pal.border, 1.0)
+        } else {
+            Palette::alpha(pal.primary, 0.55)
+        })
         .flex()
         .flex_col()
         .gap(px(2.0))
@@ -1128,9 +1151,12 @@ fn render_context_menu(
 
     for (i, item) in items.into_iter().enumerate() {
         let is_active = i == active_idx;
+        let is_submenu_trigger = matches!(item.action, ContextMenuAction::AddToPlaylist);
         let e_click = entity.clone();
         let e_hover = entity.clone();
         let focus_border = if item.danger { pal.danger } else { pal.primary };
+        let show_focus_border = is_active && !sub_open;
+        let show_active_bg = is_active || (sub_open && is_submenu_trigger);
         box_el = box_el.child(
             div()
                 .id(item.id)
@@ -1139,27 +1165,46 @@ fn render_context_menu(
                 .py(px(7.0))
                 .rounded(px(7.0))
                 .border_1()
-                .border_color(if is_active {
+                .border_color(if show_focus_border {
                     Palette::alpha(focus_border, 0.75)
                 } else {
                     Palette::alpha(pal.primary, 0.0)
                 })
-                .bg(if is_active {
+                .bg(if show_active_bg {
                     Palette::alpha(pal.card_hover, 1.0)
                 } else {
                     Palette::alpha(pal.card, 0.0)
                 })
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
                 .text_size(px(FS_META))
                 .text_color(if item.danger { pal.danger } else { pal.fg })
                 .cursor_pointer()
                 .on_hover(move |&hovered, _, cx| {
                     if hovered {
                         e_hover.update(cx, |a, cx| {
-                            if let Some(m) = &mut a.context_menu
-                                && m.active_index != i
-                            {
-                                m.active_index = i;
-                                cx.notify();
+                            if let Some(m) = &mut a.context_menu {
+                                let mut changed = false;
+                                if m.active_index != i {
+                                    m.active_index = i;
+                                    changed = true;
+                                }
+                                if is_submenu_trigger {
+                                    if m.submenu.is_none() {
+                                        m.submenu = Some(PlaylistSubmenuState { active_index: 0 });
+                                        a.submenu_scroll
+                                            .set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
+                                        a.submenu_spring.reset();
+                                        changed = true;
+                                    }
+                                } else if m.submenu.take().is_some() {
+                                    changed = true;
+                                }
+                                if changed {
+                                    cx.notify();
+                                }
                             }
                         });
                     }
@@ -1170,7 +1215,14 @@ fn render_context_menu(
                         a.activate_context_menu_item(i, cx);
                     });
                 })
-                .child(item.label),
+                .child(item.label)
+                .when(is_submenu_trigger, |d| {
+                    d.child(render_icon(
+                        Icon::ChevronRight,
+                        14.0,
+                        if show_active_bg { pal.fg } else { pal.muted },
+                    ))
+                }),
         );
     }
 
@@ -1179,6 +1231,222 @@ fn render_context_menu(
             "ctx-menu-in",
             Animation::new(Duration::from_millis(140)).with_easing(ease_out_quint()),
             move |d, t| d.opacity(t).mt(px((1.0 - t) * 6.0)),
+        )
+        .into_any_element()
+}
+
+fn render_playlist_submenu(
+    app: &MusyncApp,
+    pal: Palette,
+    menu: &crate::ui::state::ContextMenuState,
+    sub: PlaylistSubmenuState,
+    cx: &mut Context<MusyncApp>,
+) -> AnyElement {
+    let entity = cx.entity().clone();
+    let main_items = menu.items();
+    let add_pl_row = main_items
+        .iter()
+        .position(|it| matches!(it.action, ContextMenuAction::AddToPlaylist))
+        .unwrap_or(2);
+    let (menu_x, menu_y) = context_menu_pos(app, menu, main_items.len());
+
+    let pls = app.all_playlists();
+    let total_rows = pls.len() + 1;
+    let active_idx = sub.active_index.min(total_rows.saturating_sub(1));
+
+    let max_menu_h = 320.0_f32;
+    let est_h = (total_rows as f32 * 36.0 + 18.0).min(max_menu_h);
+    let right_x = menu_x + CTX_MENU_W + 4.0;
+    let sub_x = if right_x + CTX_SUBMENU_W <= app.viewport_w - 12.0 {
+        right_x
+    } else {
+        (menu_x - CTX_SUBMENU_W - 4.0).max(12.0)
+    };
+    let ideal_y = menu_y + add_pl_row as f32 * 36.0;
+    let max_y = (app.viewport_h - est_h - 12.0).max(12.0);
+    let sub_y = ideal_y.clamp(12.0, max_y);
+
+    let mut list = div().w_full().flex().flex_col().gap(px(2.0));
+    let has_playlists = !pls.is_empty();
+    for (j, pl) in pls.iter().enumerate() {
+        let is_active = j == active_idx;
+        let all_present = !menu.batch_tracks.is_empty()
+            && menu
+                .batch_tracks
+                .iter()
+                .all(|t| pl.track_ids.contains(&t.id));
+        let e_click = entity.clone();
+        let e_hover = entity.clone();
+        list = list.child(
+            div()
+                .id(format!("ctx-sub-pl-{j}"))
+                .w_full()
+                .px(px(10.0))
+                .py(px(7.0))
+                .rounded(px(7.0))
+                .border_1()
+                .border_color(if is_active {
+                    Palette::alpha(pal.primary, 0.75)
+                } else {
+                    Palette::alpha(pal.primary, 0.0)
+                })
+                .bg(if is_active {
+                    Palette::alpha(pal.card_hover, 1.0)
+                } else {
+                    Palette::alpha(pal.card, 0.0)
+                })
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .cursor_pointer()
+                .on_hover(move |&hovered, _, cx| {
+                    if hovered {
+                        e_hover.update(cx, |a, cx| {
+                            if let Some(m) = &mut a.context_menu
+                                && let Some(s) = &mut m.submenu
+                                && s.active_index != j
+                            {
+                                s.active_index = j;
+                                cx.notify();
+                            }
+                        });
+                    }
+                })
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    e_click.update(cx, |a, cx| {
+                        a.activate_playlist_submenu_item(j, cx);
+                    });
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(FS_META))
+                        .text_color(pal.fg)
+                        .child(pl.name.clone()),
+                )
+                .child(if all_present {
+                    render_icon(Icon::Check, 13.0, pal.primary).into_any_element()
+                } else {
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(FS_EYEBROW))
+                        .text_color(pal.muted)
+                        .child(format!("{}", pl.track_ids.len()))
+                        .into_any_element()
+                }),
+        );
+    }
+
+    let new_idx = pls.len();
+    let is_new_active = new_idx == active_idx;
+    let e_new_click = entity.clone();
+    let e_new_hover = entity.clone();
+    if has_playlists {
+        list = list.child(
+            div()
+                .w_full()
+                .h(px(1.0))
+                .my(px(2.0))
+                .bg(Palette::alpha(pal.border, 0.8)),
+        );
+    }
+    list = list.child(
+        div()
+            .id("ctx-sub-new-pl")
+            .w_full()
+            .px(px(10.0))
+            .py(px(7.0))
+            .rounded(px(7.0))
+            .border_1()
+            .border_color(if is_new_active {
+                Palette::alpha(pal.primary, 0.75)
+            } else {
+                Palette::alpha(pal.primary, 0.0)
+            })
+            .bg(if is_new_active {
+                Palette::alpha(pal.card_hover, 1.0)
+            } else {
+                Palette::alpha(pal.card, 0.0)
+            })
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .text_size(px(FS_META))
+            .text_color(pal.primary)
+            .cursor_pointer()
+            .on_hover(move |&hovered, _, cx| {
+                if hovered {
+                    e_new_hover.update(cx, |a, cx| {
+                        if let Some(m) = &mut a.context_menu
+                            && let Some(s) = &mut m.submenu
+                            && s.active_index != new_idx
+                        {
+                            s.active_index = new_idx;
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                cx.stop_propagation();
+                e_new_click.update(cx, |a, cx| {
+                    a.activate_playlist_submenu_item(new_idx, cx);
+                });
+            })
+            .child(render_icon(Icon::Plus, 14.0, pal.primary))
+            .child("New playlist…"),
+    );
+
+    let scroll_e = entity;
+    let body: AnyElement = if total_rows > 8 {
+        div()
+            .w_full()
+            .h(px(max_menu_h - 12.0))
+            .child(smooth_scroll_container(
+                "ctx-submenu-scroll",
+                app.submenu_scroll.clone(),
+                app.submenu_spring.overscroll_y(),
+                list,
+                move |ev, window, cx| {
+                    cx.stop_propagation();
+                    scroll_e.update(cx, |a, cx| {
+                        a.submenu_spring.on_wheel(&a.submenu_scroll, ev, window);
+                        cx.notify();
+                    });
+                },
+            ))
+            .into_any_element()
+    } else {
+        list.into_any_element()
+    };
+
+    div()
+        .absolute()
+        .left(px(sub_x))
+        .top(px(sub_y))
+        .w(px(CTX_SUBMENU_W))
+        .p(px(6.0))
+        .rounded(px(10.0))
+        .bg(pal.card)
+        .border_1()
+        .border_color(Palette::alpha(pal.primary, 0.55))
+        .flex()
+        .flex_col()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .on_mouse_down(MouseButton::Right, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .child(body)
+        .with_animation(
+            "ctx-submenu-in",
+            Animation::new(Duration::from_millis(120)).with_easing(ease_out_quint()),
+            move |d, t| d.opacity(t).ml(px((1.0 - t) * -4.0)),
         )
         .into_any_element()
 }
@@ -1409,10 +1677,11 @@ fn render_modal(
                         })),
                 )
         }
-        ModalState::NewPlaylist { name } => {
+        ModalState::NewPlaylist { name, tracks } => {
             let create_e = entity.clone();
             let cancel_e = entity;
             let name_clone = name.clone();
+            let tracks_clone = tracks;
             div()
                 .w(px(380.0))
                 .p(px(20.0))
@@ -1465,7 +1734,7 @@ fn render_modal(
                         }))
                         .child(pill_btn("m-create", "Create", true, pal, move |_, cx| {
                             create_e.update(cx, |a, cx| {
-                                a.create_playlist(name_clone.clone(), Vec::new(), cx);
+                                a.create_playlist(name_clone.clone(), tracks_clone.clone(), cx);
                                 a.modal = None;
                             });
                         })),
