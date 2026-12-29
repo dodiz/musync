@@ -1028,6 +1028,23 @@ impl MusyncApp {
         }
     }
 
+    pub fn cycle_library_tab(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if self.route != Route::Library {
+            self.navigate(Route::Library, cx);
+        }
+        let cur = LibraryTab::ALL
+            .iter()
+            .position(|&t| t == self.library_tab)
+            .unwrap_or(0);
+        let len = LibraryTab::ALL.len();
+        let next = if forward {
+            (cur + 1) % len
+        } else {
+            (cur + len - 1) % len
+        };
+        self.switch_library_tab(LibraryTab::ALL[next], cx);
+    }
+
     pub fn visible_playlists(&self) -> Vec<Playlist> {
         let q = self.search_query.trim().to_lowercase();
         self.all_playlists()
@@ -3916,6 +3933,16 @@ impl MusyncApp {
 
         // 1b. Open context menu captures keyboard navigation & dismissal
         if self.handle_context_menu_key(key, mods, window, cx) {
+            return;
+        }
+
+        // 1c. Ctrl+Tab / Ctrl+Shift+Tab cycles Library tabs (even if search is focused)
+        if key == "tab" && mods.control && !mods.alt && !self.fullscreen {
+            if self.search_focused {
+                self.search_focused = false;
+                self.search_input.clear_selection(&self.search_query);
+            }
+            self.cycle_library_tab(!mods.shift, cx);
             return;
         }
 

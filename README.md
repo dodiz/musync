@@ -41,6 +41,7 @@ A fast, offline-first desktop music player written in **Rust** with **GPUI**, bu
 | `d` / `Delete`                       | Remove focused queue item                               |
 | `/` or `Shift+/` or `Ctrl+K`         | Focus search                                            |
 | `gf` `gl` `gs` / `1`–`2` / `Ctrl+,`  | Go to Sources tab / Library / Settings                  |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab`        | Next / previous Library tab                             |
 | `F5` / `Ctrl+R`                      | Sync all sources                                        |
 | `Alt+←` / `Alt+→`                    | Back / Forward                                          |
 | `Esc`                                | Close menu / fullscreen / clear selection / close panel |
