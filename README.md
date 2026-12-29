@@ -37,7 +37,7 @@ A fast, offline-first desktop music player written in **Rust** with **GPUI**, bu
 | `Enter`                              | Play focused track / activate context menu item         |
 | `→` / `l` / `o` (or `Shift+F10`)     | Open focused track context menu (`←` / `h` / `Esc` closes) |
 | `a`                                  | Add focused/selected track(s) to playlist               |
-| `x` / `Shift+J` `Shift+K` / `Ctrl+A` | Toggle / range / select all tracks (`Esc` clears)       |
+| `x` / `Shift+↑↓` `Shift+JK` / `Ctrl+A` | Toggle / range / select all tracks (`Esc` clears)       |
 | `d` / `Delete`                       | Remove focused queue item                               |
 | `/` or `Shift+/` or `Ctrl+K`         | Focus search                                            |
 | `gf` `gl` `gs` / `1`–`2`             | Go to Folders tab / Library / Settings                  |

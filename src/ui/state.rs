@@ -2809,11 +2809,27 @@ impl MusyncApp {
                     return;
                 }
                 "up" => {
-                    self.set_volume(self.settings.volume + 0.05, cx);
+                    if !self.fullscreen
+                        && self.focus_zone == FocusZone::Content
+                        && self.is_track_list_view()
+                    {
+                        let next = self.active_index.saturating_sub(1);
+                        self.move_active(next, true, window, cx);
+                    } else {
+                        self.set_volume(self.settings.volume + 0.05, cx);
+                    }
                     return;
                 }
                 "down" => {
-                    self.set_volume(self.settings.volume - 0.05, cx);
+                    if !self.fullscreen
+                        && self.focus_zone == FocusZone::Content
+                        && self.is_track_list_view()
+                    {
+                        let next = self.active_index.saturating_add(1);
+                        self.move_active(next, true, window, cx);
+                    } else {
+                        self.set_volume(self.settings.volume - 0.05, cx);
+                    }
                     return;
                 }
                 "j" => {
@@ -3157,10 +3173,12 @@ impl MusyncApp {
         }
         let clamped = target.min(vis.len() - 1);
         if extend_selection {
-            let anchor = self
-                .selection_anchor
-                .unwrap_or(self.active_index)
-                .min(vis.len() - 1);
+            let anchor = if self.selected_ids.is_empty() {
+                self.active_index
+            } else {
+                self.selection_anchor.unwrap_or(self.active_index)
+            }
+            .min(vis.len() - 1);
             self.selection_anchor = Some(anchor);
             let (lo, hi) = if anchor <= clamped {
                 (anchor, clamped)
@@ -3171,6 +3189,8 @@ impl MusyncApp {
             for t in vis.iter().take(hi + 1).skip(lo) {
                 self.selected_ids.insert(t.id.clone());
             }
+        } else if self.selected_ids.is_empty() {
+            self.selection_anchor = None;
         }
         self.active_index = clamped;
         let base = self.list_scroll.0.borrow().base_handle.clone();
