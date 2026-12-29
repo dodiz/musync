@@ -1483,7 +1483,7 @@ impl MusyncApp {
             let _ = self.store.lock().save_playlist(&clone);
             self.playlist_cover_cache.remove(playlist_id);
             self.selected_ids.clear();
-            self.toast("Removed from playlist");
+            self.toast(format!("Removed from {}", clone.name));
             cx.notify();
             return;
         }
@@ -1495,6 +1495,7 @@ impl MusyncApp {
         {
             pl.track_ids.retain(|id| !track_ids.contains(id));
             pl.updated_at = now_ms();
+            let pl_name = pl.name.clone();
             if let Some(fp) = &pl.file_path {
                 let resolved: Vec<Track> = pl
                     .track_ids
@@ -1511,8 +1512,9 @@ impl MusyncApp {
                 let content = serialize_m3u8(base_dir, fid, &resolved);
                 let _ = std::fs::write(fp, content);
             }
+            self.playlist_cover_cache.remove(playlist_id);
             self.selected_ids.clear();
-            self.toast("Removed from playlist");
+            self.toast(format!("Removed from {pl_name}"));
             cx.notify();
         }
     }
@@ -1984,7 +1986,17 @@ impl MusyncApp {
         };
         let pls = self.all_playlists();
         if let Some(pl) = pls.get(index) {
-            self.add_tracks_to_playlist(&pl.id, &menu.batch_tracks, cx);
+            let all_present = !menu.batch_tracks.is_empty()
+                && menu
+                    .batch_tracks
+                    .iter()
+                    .all(|t| pl.track_ids.contains(&t.id));
+            if all_present {
+                let ids: HashSet<String> = menu.batch_tracks.iter().map(|t| t.id.clone()).collect();
+                self.remove_tracks_from_playlist(&pl.id, &ids, cx);
+            } else {
+                self.add_tracks_to_playlist(&pl.id, &menu.batch_tracks, cx);
+            }
         } else {
             self.modal_input.reset();
             self.modal = Some(ModalState::NewPlaylist {
