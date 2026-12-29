@@ -525,6 +525,7 @@ pub struct MusyncApp {
     pub settings: AppSettings,
     pub library: LibrarySnapshot,
     pub app_playlists: Vec<Playlist>,
+    pub playlist_tab_order: Vec<String>,
     pub pinned: Vec<PinnedItem>,
     pub scanning: bool,
     pub buffering: bool,
@@ -695,6 +696,11 @@ impl MusyncApp {
         })
         .detach();
 
+        let mut initial_playlists = app_playlists.clone();
+        initial_playlists.extend(library.source_playlists.clone());
+        sort_playlists_mru(&mut initial_playlists, &settings.playlist_last_used);
+        let playlist_tab_order: Vec<String> = initial_playlists.into_iter().map(|p| p.id).collect();
+
         Self {
             store,
             audio,
@@ -719,6 +725,7 @@ impl MusyncApp {
             settings,
             library,
             app_playlists,
+            playlist_tab_order,
             pinned,
             scanning: false,
             buffering: false,
@@ -833,6 +840,9 @@ impl MusyncApp {
             }
             self.history_forward.clear();
             self.route = route;
+            if self.route == Route::Library && self.library_tab == LibraryTab::Playlists {
+                self.sync_playlist_tab_order();
+            }
             if self.route == Route::Settings {
                 self.stream_cache_bytes = stream_cache_size_bytes();
                 self.last_cache_poll = Instant::now();
@@ -862,6 +872,9 @@ impl MusyncApp {
         if let Some(prev) = self.history_back.pop() {
             self.history_forward.push(self.route.clone());
             self.route = prev;
+            if self.route == Route::Library && self.library_tab == LibraryTab::Playlists {
+                self.sync_playlist_tab_order();
+            }
             self.active_index = 0;
             self.selected_ids.clear();
             self.context_menu = None;
@@ -876,6 +889,9 @@ impl MusyncApp {
         if let Some(next) = self.history_forward.pop() {
             self.history_back.push(self.route.clone());
             self.route = next;
+            if self.route == Route::Library && self.library_tab == LibraryTab::Playlists {
+                self.sync_playlist_tab_order();
+            }
             self.active_index = 0;
             self.selected_ids.clear();
             self.context_menu = None;
@@ -927,6 +943,10 @@ impl MusyncApp {
             .playlist_last_used
             .insert(playlist_id.to_string(), now_ms());
         self.save_settings();
+    }
+
+    pub fn sync_playlist_tab_order(&mut self) {
+        self.playlist_tab_order = self.all_playlists().into_iter().map(|p| p.id).collect();
     }
 
     pub fn all_playlists(&self) -> Vec<Playlist> {
@@ -1010,6 +1030,9 @@ impl MusyncApp {
     pub fn switch_library_tab(&mut self, tab: LibraryTab, cx: &mut Context<Self>) {
         if self.library_tab != tab {
             self.library_tab = tab;
+            if tab == LibraryTab::Playlists {
+                self.sync_playlist_tab_order();
+            }
             self.search_query.clear();
             self.run_search();
             self.active_index = 0;
@@ -1047,10 +1070,22 @@ impl MusyncApp {
 
     pub fn visible_playlists(&self) -> Vec<Playlist> {
         let q = self.search_query.trim().to_lowercase();
-        self.all_playlists()
+        let mut pls: Vec<Playlist> = self
+            .all_playlists()
             .into_iter()
             .filter(|p| q.is_empty() || p.name.to_lowercase().contains(&q))
-            .collect()
+            .collect();
+        if !self.playlist_tab_order.is_empty() {
+            let order = &self.playlist_tab_order;
+            pls.sort_by_key(|p| {
+                order
+                    .iter()
+                    .position(|id| id == &p.id)
+                    .map(|idx| (1usize, idx))
+                    .unwrap_or((0usize, 0))
+            });
+        }
+        pls
     }
 
     pub fn visible_album_indices(&self) -> Vec<usize> {
@@ -1965,6 +2000,8 @@ impl MusyncApp {
         let new_id = pl.id.clone();
         self.app_playlists.insert(0, pl);
         self.touch_playlist_used(&new_id);
+        self.playlist_tab_order.retain(|id| id != &new_id);
+        self.playlist_tab_order.insert(0, new_id);
         self.playlist_cover_cache.clear();
         self.toast(format!("Created \"{trimmed}\""));
         cx.notify();
@@ -2544,6 +2581,7 @@ impl MusyncApp {
             removed = true;
         }
         if removed {
+            self.playlist_tab_order.retain(|id| id != playlist_id);
             if self
                 .settings
                 .playlist_last_used
@@ -3479,6 +3517,8 @@ impl MusyncApp {
                         self.library.source_playlists.push(pl);
                     }
                     self.touch_playlist_used(&new_id);
+                    self.playlist_tab_order.retain(|id| id != &new_id);
+                    self.playlist_tab_order.insert(0, new_id);
                     self.playlist_cover_cache.clear();
                     self.toast(format!("Created \"{name}\" on server"));
                     dirty = true;
@@ -3536,6 +3576,10 @@ impl MusyncApp {
                         });
                     self.scanning = false;
                     self.library = LibrarySnapshot::build(sources, tracks, source_playlists);
+                    if !(self.route == Route::Library && self.library_tab == LibraryTab::Playlists)
+                    {
+                        self.sync_playlist_tab_order();
+                    }
                     if changed || covers_invalidated {
                         self.covers.clear();
                         self.playlist_cover_cache.clear();
