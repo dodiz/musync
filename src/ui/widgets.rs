@@ -160,6 +160,57 @@ pub fn primary_icon_btn_tip(
         .child(render_icon(icon, icon_size, pal.primary_fg))
 }
 
+pub fn playing_wave(
+    id: impl Into<SharedString>,
+    playing: bool,
+    color: Rgba,
+    bar_w: f32,
+    max_h: f32,
+) -> AnyElement {
+    let base_id: SharedString = id.into();
+    let specs: [(u64, f32, f32, f32); 4] = [
+        (920, 0.28, 0.92, 0.0),
+        (1160, 0.40, 1.00, 1.4),
+        (840, 0.30, 0.88, 2.9),
+        (1060, 0.24, 0.78, 4.3),
+    ];
+    let resting: [f32; 4] = [0.28, 0.56, 0.38, 0.24];
+    let radius = bar_w * 0.5;
+
+    let mut row = div()
+        .h(px(max_h))
+        .flex()
+        .items_end()
+        .justify_center()
+        .gap(px(2.0));
+
+    for (idx, &(dur_ms, min_f, max_f, phase)) in specs.iter().enumerate() {
+        let min_px = (max_h * min_f).max(2.0);
+        let max_px = (max_h * max_f).max(min_px);
+        let bar = div()
+            .w(px(bar_w))
+            .rounded(px(radius))
+            .bg(color)
+            .flex_shrink_0();
+        if playing {
+            let anim_id = format!("{base_id}-{idx}");
+            row = row.child(bar.with_animation(
+                anim_id,
+                Animation::new(Duration::from_millis(dur_ms)).repeat(),
+                move |d, t| {
+                    let wave = 0.5 - 0.5 * (t * std::f32::consts::TAU + phase).cos();
+                    let h = min_px + (max_px - min_px) * wave;
+                    d.h(px(h))
+                },
+            ));
+        } else {
+            row = row.child(bar.h(px((max_h * resting[idx]).max(2.0))));
+        }
+    }
+
+    row.into_any_element()
+}
+
 pub fn cover_tile(
     image: Option<Arc<RenderImage>>,
     dim: f32,

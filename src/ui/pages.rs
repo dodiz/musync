@@ -13,8 +13,8 @@ use crate::ui::icons::{Icon, render_icon};
 use crate::ui::scroll::smooth_scroll_container;
 use crate::ui::state::{FocusZone, LibraryTab, ModalState, MusyncApp, PlaybackSource, Route};
 use crate::ui::widgets::{
-    DragGhost, cover_tile, empty_state, icon_btn, pill_btn, primary_icon_btn_tip, seek_bar,
-    toggle_switch,
+    DragGhost, cover_tile, empty_state, icon_btn, pill_btn, playing_wave, primary_icon_btn_tip,
+    seek_bar, toggle_switch,
 };
 
 #[derive(Clone, Debug)]
@@ -349,6 +349,7 @@ fn render_virtual_track_list(
     let entity = cx.entity().clone();
     let count = tracks.len();
     let current_id = app.current_track.as_ref().map(|t| t.id.clone());
+    let playback_active = app.playing;
     let content_focused = app.focus_zone == FocusZone::Content;
     let active_idx = app.active_index;
     let selected = app.selected_ids.clone();
@@ -491,7 +492,44 @@ fn render_virtual_track_list(
                         a.open_context_menu(x, y, menu_t.clone(), cx);
                     });
                 })
-                .child(cover_tile(cover, 40.0, 6.0, pal))
+                .child({
+                    let tile = cover_tile(cover, 40.0, 6.0, pal);
+                    if is_playing {
+                        let lum =
+                            0.299 * pal.primary.r + 0.587 * pal.primary.g + 0.114 * pal.primary.b;
+                        let wave_color = if lum > 0.38 {
+                            pal.primary
+                        } else {
+                            gpui::rgb(0xffffff)
+                        };
+                        div()
+                            .relative()
+                            .w(px(40.0))
+                            .h(px(40.0))
+                            .flex_shrink_0()
+                            .child(tile)
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .rounded(px(6.0))
+                                    .bg(Palette::alpha(gpui::rgb(0x000000), 0.56))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(playing_wave(
+                                        format!("trk-wave-{i}"),
+                                        playback_active,
+                                        wave_color,
+                                        3.0,
+                                        16.0,
+                                    )),
+                            )
+                            .into_any_element()
+                    } else {
+                        tile
+                    }
+                })
                 .child(
                     div()
                         .flex_1()

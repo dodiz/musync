@@ -20,7 +20,7 @@ use crate::ui::state::{
     PlaylistMenuAction, PlaylistSubmenuState, Route, SidePanel,
 };
 use crate::ui::widgets::{
-    cover_tile, icon_btn, icon_btn_tip, make_tooltip, pill_btn, scrub_bar, seek_bar,
+    cover_tile, icon_btn, icon_btn_tip, make_tooltip, pill_btn, playing_wave, scrub_bar, seek_bar,
 };
 
 pub fn render_root(app: &mut MusyncApp, cx: &mut Context<MusyncApp>) -> AnyElement {
@@ -986,6 +986,15 @@ fn render_side_panel(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                             a.queue_active_index = i;
                             a.open_queue_context_menu(x, y, i, ctx_track.clone(), cx);
                         });
+                    })
+                    .when(is_cur, |d| {
+                        d.child(playing_wave(
+                            format!("q-wave-{i}"),
+                            app.playing,
+                            pal.primary,
+                            2.5,
+                            13.0,
+                        ))
                     })
                     .child(
                         div()
