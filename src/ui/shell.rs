@@ -128,7 +128,9 @@ pub fn render_root(app: &mut MusyncApp, cx: &mut Context<MusyncApp>) -> AnyEleme
         .child(player_bar);
 
     if let Some(menu) = app.context_menu.clone() {
-        root = root.child(render_context_menu(app, pal, menu.clone(), cx));
+        if !menu.direct_submenu {
+            root = root.child(render_context_menu(app, pal, menu.clone(), cx));
+        }
         if let Some(sub) = menu.submenu.clone() {
             root = root.child(render_playlist_submenu(app, pal, &menu, sub, cx));
         }
@@ -613,14 +615,17 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                     30.0,
                     16.0,
                     "Add to playlist",
-                    Some("A"),
+                    Some("P"),
                     move |_, cx| {
+                        cx.stop_propagation();
                         add_pl_e.update(cx, |a, cx| {
-                            a.modal = Some(ModalState::AddToPlaylist {
-                                tracks: vec![t.clone()],
-                                new_name: String::new(),
-                            });
-                            cx.notify();
+                            a.open_playlist_picker_for_batch(
+                                240.0,
+                                a.viewport_h - PLAYER_H,
+                                t.clone(),
+                                vec![t.clone()],
+                                cx,
+                            );
                         });
                     },
                 ))
@@ -1346,16 +1351,23 @@ fn render_playlist_submenu(
 
     let max_menu_h = 300.0_f32;
     let est_h = (total_rows as f32 * 31.0 + 22.0).min(max_menu_h);
-    let right_x = menu_x + CTX_MENU_W + 6.0;
-    let opens_right = right_x + CTX_SUBMENU_W <= app.viewport_w - 12.0;
-    let sub_x = if opens_right {
-        right_x
-    } else {
-        (menu_x - CTX_SUBMENU_W - 6.0).max(12.0)
-    };
-    let ideal_y = menu_y + add_pl_row as f32 * 31.0 + 9.0;
     let max_y = (app.viewport_h - est_h - 12.0).max(12.0);
-    let sub_y = ideal_y.clamp(12.0, max_y);
+    let (sub_x, sub_y, opens_right) = if menu.direct_submenu {
+        let max_x = (app.viewport_w - CTX_SUBMENU_W - 12.0).max(12.0);
+        let x = (menu.x - CTX_SUBMENU_W + 24.0).clamp(12.0, max_x);
+        let y = (menu.y + 14.0).clamp(12.0, max_y);
+        (x, y, true)
+    } else {
+        let right_x = menu_x + CTX_MENU_W + 6.0;
+        let opens_right = right_x + CTX_SUBMENU_W <= app.viewport_w - 12.0;
+        let x = if opens_right {
+            right_x
+        } else {
+            (menu_x - CTX_SUBMENU_W - 6.0).max(12.0)
+        };
+        let ideal_y = menu_y + add_pl_row as f32 * 31.0 + 9.0;
+        (x, ideal_y.clamp(12.0, max_y), opens_right)
+    };
 
     let mut list = div().w_full().flex().flex_col().gap(px(1.0));
     let has_playlists = !pls.is_empty();

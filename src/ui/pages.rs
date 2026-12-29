@@ -13,8 +13,8 @@ use crate::ui::icons::{Icon, render_icon};
 use crate::ui::scroll::smooth_scroll_container;
 use crate::ui::state::{FocusZone, LibraryTab, ModalState, MusyncApp, PlaybackSource, Route};
 use crate::ui::widgets::{
-    DragGhost, cover_tile, empty_state, icon_btn, pill_btn, playing_wave, primary_icon_btn_tip,
-    seek_bar, toggle_switch,
+    DragGhost, cover_tile, empty_state, icon_btn, make_tooltip, pill_btn, playing_wave,
+    primary_icon_btn_tip, seek_bar, toggle_switch,
 };
 
 #[derive(Clone, Debug)]
@@ -354,15 +354,21 @@ fn render_virtual_track_list(
     let active_idx = app.active_index;
     let selected = app.selected_ids.clone();
     let scroll_handle = app.list_scroll.clone();
+    let in_playlist_route = matches!(&app.route, Route::Playlist(_));
     let reorder_playlist_id = match &app.route {
         Route::Playlist(id) if app.search_query.trim().is_empty() => Some(id.clone()),
         _ => None,
     };
-    let in_playlist: std::collections::HashSet<String> = app
-        .all_playlists()
-        .into_iter()
-        .flat_map(|p| p.track_ids)
-        .collect();
+    let mut track_playlists: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    for pl in app.all_playlists() {
+        for tid in pl.track_ids {
+            track_playlists
+                .entry(tid)
+                .or_default()
+                .push(pl.name.clone());
+        }
+    }
 
     // Pre-fetch thumbnails for currently visible window quickly via entity update inside list
     let list_el = uniform_list("track-list", count, move |range, _window, cx| {
@@ -372,7 +378,8 @@ fn render_virtual_track_list(
                 let is_playing = current_id.as_deref() == Some(t.id.as_str());
                 let is_active = content_focused && i == active_idx;
                 let is_selected = selected.contains(&t.id);
-                let is_in_playlist = in_playlist.contains(&t.id);
+                let pl_names = track_playlists.get(&t.id);
+                let is_in_playlist = pl_names.is_some_and(|v| !v.is_empty());
                 let cover = entity.update(cx, |a, _| {
                     let tid = if t.has_embedded_cover {
                         Some(t.id.as_str())
@@ -571,37 +578,58 @@ fn render_virtual_track_list(
                 .child({
                     let pl_e = entity.clone();
                     let pl_t = t.clone();
+                    let tip_label: gpui::SharedString = match pl_names {
+                        Some(names) if !names.is_empty() => {
+                            if names.len() <= 2 {
+                                format!("In {}", names.join(", ")).into()
+                            } else {
+                                format!("In {}, +{} more", names[..2].join(", "), names.len() - 2)
+                                    .into()
+                            }
+                        }
+                        _ => "Add to playlist".into(),
+                    };
                     let base = div()
                         .id(format!("trk-pl-{i}"))
                         .w(px(22.0))
                         .h(px(22.0))
                         .flex_shrink_0()
                         .rounded(px(11.0))
+                        .border_1()
                         .flex()
                         .items_center()
                         .justify_center()
                         .cursor_pointer()
-                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        .tooltip_show_delay(Duration::from_millis(240))
+                        .tooltip(make_tooltip(tip_label, Some("P"), pal))
+                        .on_mouse_down(MouseButton::Left, move |ev, _, cx| {
                             cx.stop_propagation();
+                            let x: f32 = ev.position.x.into();
+                            let y: f32 = ev.position.y.into();
                             pl_e.update(cx, |a, cx| {
-                                let batch = a.selected_tracks_or_one(&pl_t);
-                                a.modal = Some(ModalState::AddToPlaylist {
-                                    tracks: batch,
-                                    new_name: String::new(),
-                                });
-                                cx.notify();
+                                a.focus_zone = FocusZone::Content;
+                                a.active_index = i;
+                                a.open_playlist_picker(x, y, pl_t.clone(), cx);
                             });
                         });
-                    if is_in_playlist {
-                        base.bg(pal.primary)
-                            .hover(|s| s.opacity(0.88))
-                            .child(render_icon(Icon::Check, 12.0, pal.primary_fg))
+                    if is_in_playlist && !in_playlist_route {
+                        base.bg(Palette::alpha(pal.primary, 0.16))
+                            .border_color(Palette::alpha(pal.primary, 0.45))
+                            .hover(move |s| {
+                                s.bg(Palette::alpha(pal.primary, 0.28))
+                                    .border_color(pal.primary)
+                            })
+                            .child(render_icon(Icon::Check, 11.0, pal.primary))
                     } else {
-                        base.bg(pal.primary)
+                        base.bg(Palette::alpha(pal.card, 0.0))
+                            .border_color(Palette::alpha(pal.muted, 0.45))
                             .opacity(0.0)
                             .group_hover(row_group, |s| s.opacity(1.0))
-                            .hover(|s| s.opacity(0.88))
-                            .child(render_icon(Icon::Check, 12.0, pal.primary_fg))
+                            .hover(move |s| {
+                                s.bg(Palette::alpha(pal.primary, 0.16))
+                                    .border_color(pal.primary)
+                            })
+                            .child(render_icon(Icon::Plus, 11.0, pal.muted))
                     }
                 })
                 .child(

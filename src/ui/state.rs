@@ -133,6 +133,7 @@ pub struct ContextMenuState {
     pub queue_index: Option<usize>,
     pub active_index: usize,
     pub submenu: Option<PlaylistSubmenuState>,
+    pub direct_submenu: bool,
 }
 
 impl ContextMenuState {
@@ -1867,6 +1868,45 @@ impl MusyncApp {
             queue_index: None,
             active_index: 0,
             submenu: None,
+            direct_submenu: false,
+        });
+        cx.notify();
+    }
+
+    pub fn open_playlist_picker(&mut self, x: f32, y: f32, track: Track, cx: &mut Context<Self>) {
+        let batch = self.selected_tracks_or_one(&track);
+        self.open_playlist_picker_for_batch(x, y, track, batch, cx);
+    }
+
+    pub fn open_playlist_picker_for_batch(
+        &mut self,
+        x: f32,
+        y: f32,
+        track: Track,
+        batch: Vec<Track>,
+        cx: &mut Context<Self>,
+    ) {
+        let playlist_id = match &self.route {
+            Route::Playlist(id) => Some(id.clone()),
+            _ => None,
+        };
+        self.search_focused = false;
+        self.search_input.clear_selection(&self.search_query);
+        self.playlist_menu = None;
+        self.tab_menu = None;
+        self.submenu_scroll
+            .set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
+        self.submenu_spring.reset();
+        self.context_menu = Some(ContextMenuState {
+            x,
+            y,
+            track,
+            batch_tracks: batch,
+            playlist_id,
+            queue_index: None,
+            active_index: 0,
+            submenu: Some(PlaylistSubmenuState { active_index: 0 }),
+            direct_submenu: true,
         });
         cx.notify();
     }
@@ -1892,6 +1932,7 @@ impl MusyncApp {
             queue_index: Some(queue_index),
             active_index: 0,
             submenu: None,
+            direct_submenu: false,
         });
         cx.notify();
     }
@@ -1957,6 +1998,44 @@ impl MusyncApp {
             }
         }
         false
+    }
+
+    fn open_focused_playlist_picker(&mut self, cx: &mut Context<Self>) {
+        if self.fullscreen {
+            return;
+        }
+        if self.focus_zone == FocusZone::Queue && self.side_panel == SidePanel::Queue {
+            if let Some(t) = self.queue.get(self.queue_active_index).cloned() {
+                let (x, y) = self.focused_queue_menu_pos();
+                self.open_playlist_picker_for_batch(x + 200.0, y, t.clone(), vec![t], cx);
+            }
+            return;
+        }
+        if self.is_track_list_view() {
+            let vis = self.current_visible_tracks();
+            let batch: Vec<Track> = if !self.selected_ids.is_empty() {
+                vis.iter()
+                    .filter(|t| self.selected_ids.contains(&t.id))
+                    .cloned()
+                    .collect()
+            } else {
+                vis.get(self.active_index).cloned().into_iter().collect()
+            };
+            if let Some(first) = batch.first().cloned() {
+                let (x, y) = self.focused_track_menu_pos();
+                self.open_playlist_picker_for_batch(x + 200.0, y, first, batch, cx);
+                return;
+            }
+        }
+        if let Some(t) = self.current_track.clone() {
+            self.open_playlist_picker_for_batch(
+                240.0,
+                self.viewport_h - crate::theme::PLAYER_H,
+                t.clone(),
+                vec![t],
+                cx,
+            );
+        }
     }
 
     fn toggle_lyrics(&mut self, cx: &mut Context<Self>) {
@@ -2155,7 +2234,11 @@ impl MusyncApp {
                 {
                     match key {
                         "escape" | "left" | "h" => {
-                            menu.submenu = None;
+                            if menu.direct_submenu {
+                                self.context_menu = None;
+                            } else {
+                                menu.submenu = None;
+                            }
                             cx.notify();
                         }
                         "down" | "j" => {
@@ -3142,22 +3225,8 @@ impl MusyncApp {
                     cx.notify();
                 }
             }
-            "a" => {
-                let vis = self.current_visible_tracks();
-                let tracks: Vec<Track> = if !self.selected_ids.is_empty() {
-                    vis.into_iter()
-                        .filter(|t| self.selected_ids.contains(&t.id))
-                        .collect()
-                } else {
-                    vis.get(self.active_index).cloned().into_iter().collect()
-                };
-                if !tracks.is_empty() {
-                    self.modal = Some(ModalState::AddToPlaylist {
-                        tracks,
-                        new_name: String::new(),
-                    });
-                    cx.notify();
-                }
+            "p" | "a" => {
+                self.open_focused_playlist_picker(cx);
             }
             "o" => {
                 if !self.fullscreen {
