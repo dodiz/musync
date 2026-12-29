@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -379,7 +381,7 @@ pub struct AppSettings {
     pub shuffle: bool,
     pub repeat: RepeatMode,
     #[serde(default)]
-    pub playlist_order: Vec<String>,
+    pub playlist_last_used: HashMap<String, i64>,
     #[serde(default = "default_stream_cache_mb")]
     pub stream_cache_max_mb: u64,
 }
@@ -404,10 +406,25 @@ impl Default for AppSettings {
             crossfeed_enabled: false,
             shuffle: false,
             repeat: RepeatMode::Off,
-            playlist_order: Vec::new(),
+            playlist_last_used: HashMap::new(),
             stream_cache_max_mb: DEFAULT_STREAM_CACHE_MB,
         }
     }
+}
+
+pub fn sort_playlists_mru(playlists: &mut [Playlist], last_used: &HashMap<String, i64>) {
+    playlists.sort_by(|a, b| {
+        let ts_a = last_used
+            .get(&a.id)
+            .copied()
+            .unwrap_or_else(|| a.updated_at.max(a.created_at));
+        let ts_b = last_used
+            .get(&b.id)
+            .copied()
+            .unwrap_or_else(|| b.updated_at.max(b.created_at));
+        ts_b.cmp(&ts_a)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
 }
 
 pub fn format_time(seconds: f64) -> String {
@@ -435,5 +452,43 @@ pub fn format_bytes(bytes: u64) -> String {
         format!("{:.1} MB", b / MB)
     } else {
         format!("{:.2} GB", b / GB)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_pl(id: &str, name: &str, created_at: i64, updated_at: i64) -> Playlist {
+        Playlist {
+            id: id.into(),
+            name: name.into(),
+            description: String::new(),
+            track_ids: Vec::new(),
+            origin: PlaylistOrigin::App,
+            created_at,
+            updated_at,
+        }
+    }
+
+    #[test]
+    fn sorts_playlists_by_most_recently_used_then_name() {
+        let mut pls = vec![
+            mk_pl("a", "Alpha", 100, 100),
+            mk_pl("b", "Beta", 200, 200),
+            mk_pl("c", "Gamma", 100, 100),
+        ];
+        let mut last_used = HashMap::new();
+        // Playing/adding to "a" should move it above "b" even though "b" was created later
+        last_used.insert("a".to_string(), 500);
+        sort_playlists_mru(&mut pls, &last_used);
+        let ids: Vec<&str> = pls.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, vec!["a", "b", "c"]);
+
+        // Equal timestamps tie-break alphabetically
+        let mut tied = vec![mk_pl("z", "Zeta", 100, 100), mk_pl("a", "Alpha", 100, 100)];
+        sort_playlists_mru(&mut tied, &HashMap::new());
+        assert_eq!(tied[0].id, "a");
+        assert_eq!(tied[1].id, "z");
     }
 }

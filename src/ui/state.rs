@@ -21,7 +21,7 @@ use crate::library::{
 use crate::lyrics::ParsedLyrics;
 use crate::models::{
     AppFont, AppSettings, AppTheme, EQ_FREQS, PinnedItem, Playlist, PlaylistOrigin, RepeatMode,
-    ReplayGainMode, Source, SourceKind, Track,
+    ReplayGainMode, Source, SourceKind, Track, sort_playlists_mru,
 };
 use crate::mpris::{MprisCommand, MprisHandle};
 use crate::playlist::{sanitize_playlist_filename, serialize_m3u8};
@@ -922,20 +922,17 @@ impl MusyncApp {
         thumbs
     }
 
+    pub fn touch_playlist_used(&mut self, playlist_id: &str) {
+        self.settings
+            .playlist_last_used
+            .insert(playlist_id.to_string(), now_ms());
+        self.save_settings();
+    }
+
     pub fn all_playlists(&self) -> Vec<Playlist> {
         let mut all = self.app_playlists.clone();
         all.extend(self.library.source_playlists.clone());
-        let order = &self.settings.playlist_order;
-        all.sort_by(|a, b| {
-            let pos_a = order.iter().position(|id| id == &a.id);
-            let pos_b = order.iter().position(|id| id == &b.id);
-            match (pos_a, pos_b) {
-                (Some(ia), Some(ib)) => ia.cmp(&ib),
-                (Some(_), None) => std::cmp::Ordering::Less,
-                (None, Some(_)) => std::cmp::Ordering::Greater,
-                (None, None) => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-            }
-        });
+        sort_playlists_mru(&mut all, &self.settings.playlist_last_used);
         all
     }
 
@@ -1550,6 +1547,11 @@ impl MusyncApp {
         cx: &mut Context<Self>,
     ) {
         if self.is_source_active(&source) {
+            if !self.playing
+                && let PlaybackSource::Playlist(pid) = &source
+            {
+                self.touch_playlist_used(pid);
+            }
             self.toggle_play(cx);
         } else if !tracks.is_empty() {
             self.play_queue_from(tracks, 0, Some(source), cx);
@@ -1565,6 +1567,9 @@ impl MusyncApp {
     ) {
         if tracks.is_empty() {
             return;
+        }
+        if let Some(PlaybackSource::Playlist(pid)) = &source {
+            self.touch_playlist_used(pid);
         }
         let idx = index.min(tracks.len() - 1);
         self.queue = tracks;
@@ -1942,10 +1947,7 @@ impl MusyncApp {
         let _ = self.store.lock().save_playlist(&pl);
         let new_id = pl.id.clone();
         self.app_playlists.insert(0, pl);
-        if !self.settings.playlist_order.is_empty() {
-            self.settings.playlist_order.push(new_id);
-            self.save_settings();
-        }
+        self.touch_playlist_used(&new_id);
         self.playlist_cover_cache.clear();
         self.toast(format!("Created \"{trimmed}\""));
         cx.notify();
@@ -2015,6 +2017,9 @@ impl MusyncApp {
             pl.updated_at = now_ms();
             let clone = pl.clone();
             let _ = self.store.lock().save_playlist(&clone);
+            if added > 0 {
+                self.touch_playlist_used(playlist_id);
+            }
             self.playlist_cover_cache.remove(playlist_id);
             self.toast(format!("Added {added} to {}", clone.name));
             cx.notify();
@@ -2058,6 +2063,9 @@ impl MusyncApp {
                     .collect();
                 let content = serialize_m3u8(&dir_path, &source_id, &resolved);
                 let _ = std::fs::write(&file_path, content);
+                if added > 0 {
+                    self.touch_playlist_used(playlist_id);
+                }
                 self.playlist_cover_cache.remove(playlist_id);
                 self.toast(format!("Added {added} to {pl_name}"));
                 cx.notify();
@@ -2108,6 +2116,7 @@ impl MusyncApp {
                     remote_id,
                     song_ids: added_remote_ids,
                 });
+                self.touch_playlist_used(playlist_id);
                 self.playlist_cover_cache.remove(playlist_id);
                 if incompatible > 0 {
                     self.toast(format!(
@@ -2360,25 +2369,6 @@ impl MusyncApp {
         cx.notify();
     }
 
-    pub fn reorder_playlist(&mut self, from_id: &str, to_id: &str, cx: &mut Context<Self>) {
-        if from_id == to_id {
-            return;
-        }
-        let mut ids: Vec<String> = self.all_playlists().into_iter().map(|p| p.id).collect();
-        let Some(from_pos) = ids.iter().position(|id| id == from_id) else {
-            return;
-        };
-        let Some(to_pos) = ids.iter().position(|id| id == to_id) else {
-            return;
-        };
-        let moved = ids.remove(from_pos);
-        ids.insert(to_pos, moved);
-        self.settings.playlist_order = ids;
-        self.save_settings();
-        self.active_index = to_pos;
-        cx.notify();
-    }
-
     pub fn reorder_playlist_track(
         &mut self,
         playlist_id: &str,
@@ -2539,11 +2529,10 @@ impl MusyncApp {
         if removed {
             if self
                 .settings
-                .playlist_order
-                .iter()
-                .any(|id| id == playlist_id)
+                .playlist_last_used
+                .remove(playlist_id)
+                .is_some()
             {
-                self.settings.playlist_order.retain(|id| id != playlist_id);
                 self.save_settings();
             }
             if self.playback_source.as_ref()
@@ -3472,10 +3461,7 @@ impl MusyncApp {
                     if !self.library.source_playlists.iter().any(|p| p.id == new_id) {
                         self.library.source_playlists.push(pl);
                     }
-                    if !self.settings.playlist_order.is_empty() {
-                        self.settings.playlist_order.push(new_id);
-                        self.save_settings();
-                    }
+                    self.touch_playlist_used(&new_id);
                     self.playlist_cover_cache.clear();
                     self.toast(format!("Created \"{name}\" on server"));
                     dirty = true;

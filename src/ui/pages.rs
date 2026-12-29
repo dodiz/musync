@@ -33,15 +33,6 @@ struct DraggedTrack {
     pal: Palette,
 }
 
-#[derive(Clone, Debug)]
-struct DraggedPlaylist {
-    id: String,
-    from_index: usize,
-    name: String,
-    count_label: String,
-    pal: Palette,
-}
-
 pub fn render_page(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> AnyElement {
     match app.route.clone() {
         Route::Library => render_library(app, pal, cx),
@@ -997,15 +988,12 @@ fn render_playlist_grid(
         let pl_source = PlaybackSource::Playlist(pl.id.clone());
         let is_active_pl = app.is_source_active(&pl_source);
         let is_playing_pl = app.is_source_playing(&pl_source);
-        let can_reorder = app.search_query.trim().is_empty();
         let e = entity.clone();
         let e_ctx = entity.clone();
         let e_play = entity.clone();
-        let e_drop = entity.clone();
         let pid = pl.id.clone();
         let pid_ctx = pl.id.clone();
         let pid_play = pl.id.clone();
-        let pid_drop = pl.id.clone();
         let group_name = format!("pl-card-grp-{i}");
         let bg = if is_focused {
             Palette::alpha(pal.fg, 0.14)
@@ -1024,7 +1012,7 @@ fn render_playlist_grid(
         } else {
             count_only
         };
-        let card = div()
+        div()
             .id(format!("pl-card-{i}"))
             .group(group_name.clone())
             .flex_1()
@@ -1043,121 +1031,88 @@ fn render_playlist_grid(
             .items_center()
             .gap(px(14.0))
             .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg));
-
-        let card = if can_reorder {
-            let drag_payload = DraggedPlaylist {
-                id: pl.id.clone(),
-                from_index: i,
-                name: pl.name.clone(),
-                count_label: count_label.clone(),
-                pal,
-            };
-            card.on_click(move |_, _, cx| {
+            .hover(move |s| s.bg(hover_bg))
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 e.update(cx, |a, cx| a.navigate(Route::Playlist(pid.clone()), cx));
             })
-            .on_drag(drag_payload, |drag, _, _, cx| {
-                cx.new(|_| DragGhost::new(drag.name.clone(), drag.count_label.clone(), drag.pal))
-            })
-            .drag_over::<DraggedPlaylist>(move |style, drag, _, _| {
-                if drag.from_index == i {
-                    style.opacity(0.45)
-                } else {
-                    style
-                        .border_2()
-                        .border_color(pal.primary)
-                        .bg(Palette::alpha(pal.primary, 0.16))
-                }
-            })
-            .on_drop::<DraggedPlaylist>(move |drag, _, cx| {
-                e_drop.update(cx, |a, cx| {
-                    a.reorder_playlist(&drag.id, &pid_drop, cx);
+            .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
+                cx.stop_propagation();
+                e_ctx.update(cx, |a, cx| {
+                    a.focus_zone = FocusZone::Content;
+                    a.active_index = i;
+                    a.open_playlist_menu(
+                        ev.position.x.into(),
+                        ev.position.y.into(),
+                        pid_ctx.clone(),
+                        cx,
+                    );
                 });
             })
-        } else {
-            card.on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                e.update(cx, |a, cx| a.navigate(Route::Playlist(pid.clone()), cx));
-            })
-        };
-
-        card.on_mouse_down(MouseButton::Right, move |ev, _, cx| {
-            cx.stop_propagation();
-            e_ctx.update(cx, |a, cx| {
-                a.focus_zone = FocusZone::Content;
-                a.active_index = i;
-                a.open_playlist_menu(
-                    ev.position.x.into(),
-                    ev.position.y.into(),
-                    pid_ctx.clone(),
-                    cx,
-                );
-            });
-        })
-        .child(cover_box)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(
-                    div()
-                        .text_size(px(FS_BODY + 1.0))
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(if is_active_pl { pal.primary } else { pal.fg })
-                        .truncate()
-                        .child(pl.name),
-                )
-                .child(
-                    div()
-                        .text_size(px(FS_EYEBROW))
-                        .text_color(pal.muted)
-                        .child(count_label),
-                ),
-        )
-        .child(
-            div()
-                .id(format!("pl-play-{i}"))
-                .mr(px(12.0))
-                .w(px(36.0))
-                .h(px(36.0))
-                .flex_shrink_0()
-                .rounded(px(18.0))
-                .bg(pal.primary)
-                .flex()
-                .items_center()
-                .justify_center()
-                .opacity(if is_focused || is_playing_pl {
-                    1.0
-                } else {
-                    0.0
-                })
-                .group_hover(group_name, |s| s.opacity(1.0))
-                .cursor_pointer()
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    cx.stop_propagation();
-                    e_play.update(cx, |a, cx| {
-                        let tracks = a.playlist_tracks(&pid_play);
-                        a.toggle_or_play_source(
-                            PlaybackSource::Playlist(pid_play.clone()),
-                            tracks,
-                            cx,
-                        );
-                    });
-                })
-                .when(!is_playing_pl, |d| d.pl(px(2.0)))
-                .child(render_icon(
-                    if is_playing_pl {
-                        Icon::PauseFilled
+            .child(cover_box)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_size(px(FS_BODY + 1.0))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(if is_active_pl { pal.primary } else { pal.fg })
+                            .truncate()
+                            .child(pl.name),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FS_EYEBROW))
+                            .text_color(pal.muted)
+                            .child(count_label),
+                    ),
+            )
+            .child(
+                div()
+                    .id(format!("pl-play-{i}"))
+                    .mr(px(12.0))
+                    .w(px(36.0))
+                    .h(px(36.0))
+                    .flex_shrink_0()
+                    .rounded(px(18.0))
+                    .bg(pal.primary)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .opacity(if is_focused || is_playing_pl {
+                        1.0
                     } else {
-                        Icon::PlayFilled
-                    },
-                    15.0,
-                    pal.primary_fg,
-                )),
-        )
-        .into_any_element()
+                        0.0
+                    })
+                    .group_hover(group_name, |s| s.opacity(1.0))
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        cx.stop_propagation();
+                        e_play.update(cx, |a, cx| {
+                            let tracks = a.playlist_tracks(&pid_play);
+                            a.toggle_or_play_source(
+                                PlaybackSource::Playlist(pid_play.clone()),
+                                tracks,
+                                cx,
+                            );
+                        });
+                    })
+                    .when(!is_playing_pl, |d| d.pl(px(2.0)))
+                    .child(render_icon(
+                        if is_playing_pl {
+                            Icon::PauseFilled
+                        } else {
+                            Icon::PlayFilled
+                        },
+                        15.0,
+                        pal.primary_fg,
+                    )),
+            )
+            .into_any_element()
     };
 
     if two_cols {
