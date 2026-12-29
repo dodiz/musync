@@ -1,5 +1,5 @@
 pkgname=musync
-pkgver=0.2
+pkgver=0.3
 pkgrel=1
 pkgdesc="Offline local folder desktop music player (Rust + GPUI)"
 arch=('x86_64')
