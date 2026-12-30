@@ -2329,40 +2329,66 @@ fn render_settings(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -
         ));
 
     if app.settings.discord.now_playing_mode == NowPlayingPostMode::BotChannel {
-        let mut ch_btns = div().flex().flex_wrap().gap(px(6.0));
-        let mut has_channels = false;
-        for g in &app.discord_ui.guilds {
-            for ch in &g.text_channels {
-                has_channels = true;
-                let ch_id = ch.id;
-                let e = entity.clone();
-                ch_btns = ch_btns.child(pill_btn(
-                    format!("dc-np-ch-{ch_id}"),
-                    format!("#{}", ch.name),
-                    app.settings.discord.now_playing_channel_id == Some(ch_id),
-                    pal,
-                    move |_, cx| {
-                        e.update(cx, |a, cx| {
-                            a.set_discord_now_playing_channel(Some(ch_id), cx)
-                        });
-                    },
-                ));
-            }
-        }
-        if !has_channels {
-            ch_btns = ch_btns.child(
+        let text_guilds: Vec<_> = app
+            .discord_ui
+            .guilds
+            .iter()
+            .filter(|g| !g.text_channels.is_empty())
+            .collect();
+        let multi_text_guilds = text_guilds.len() > 1;
+        let mut ch_groups = div().flex().flex_col().gap(px(8.0));
+
+        if text_guilds.is_empty() {
+            ch_groups = ch_groups.child(
                 div()
                     .text_size(px(FS_EYEBROW))
                     .text_color(pal.muted)
                     .child("Connect the bot to load text channels"),
             );
+        } else {
+            for g in &text_guilds {
+                let mut ch_btns = div().flex().flex_wrap().gap(px(6.0));
+                for ch in &g.text_channels {
+                    let ch_id = ch.id;
+                    let selected = app.settings.discord.now_playing_channel_id == Some(ch_id);
+                    let e = entity.clone();
+                    ch_btns = ch_btns.child(pill_btn(
+                        format!("dc-np-ch-{ch_id}"),
+                        format!("#{}", ch.name),
+                        selected,
+                        pal,
+                        move |_, cx| {
+                            let next = if selected { None } else { Some(ch_id) };
+                            e.update(cx, |a, cx| a.set_discord_now_playing_channel(next, cx));
+                        },
+                    ));
+                }
+                if multi_text_guilds {
+                    ch_groups = ch_groups.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_size(px(FS_EYEBROW))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(pal.muted)
+                                    .child(g.name.clone()),
+                            )
+                            .child(ch_btns),
+                    );
+                } else {
+                    ch_groups = ch_groups.child(ch_btns);
+                }
+            }
         }
         discord_body = discord_body
             .child(settings_row(
                 "Now Playing Channel",
-                "Target text channel for bot updates",
+                "Target text channel for bot updates (click again to clear)",
                 pal,
-                ch_btns,
+                ch_groups,
             ))
             .child(settings_row(
                 "Update Single Message",

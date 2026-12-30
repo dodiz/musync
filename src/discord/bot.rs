@@ -223,17 +223,26 @@ impl EventHandler for Handler {
                     app_id,
                 }));
 
-        // Clear any leftover global commands so guilds don't see duplicate commands
-        let _ = Command::set_global_commands(&ctx.http, Vec::new()).await;
-        let cmds = build_slash_commands();
-        for g in &ready.guilds {
-            if self.shared.registered_guilds.lock().insert(g.id.get())
-                && let Err(e) = g.id.set_commands(&ctx.http, cmds.clone()).await
-            {
-                eprintln!("[discord] failed to set guild commands for {}: {e}", g.id);
-            }
-        }
         emit_guilds_snapshot(&ctx, &self.shared.event_tx);
+
+        // Clear any leftover global commands and register per-guild commands in the background
+        // so large multi-server bots never delay gateway readiness or UI channel discovery.
+        let guild_ids: Vec<GuildId> = ready
+            .guilds
+            .iter()
+            .filter(|g| self.shared.registered_guilds.lock().insert(g.id.get()))
+            .map(|g| g.id)
+            .collect();
+        let http = Arc::clone(&ctx.http);
+        tokio::spawn(async move {
+            let _ = Command::set_global_commands(&http, Vec::new()).await;
+            let cmds = build_slash_commands();
+            for gid in guild_ids {
+                if let Err(e) = gid.set_commands(&http, cmds.clone()).await {
+                    eprintln!("[discord] failed to set guild commands for {gid}: {e}");
+                }
+            }
+        });
     }
 
     async fn guild_create(
@@ -242,16 +251,17 @@ impl EventHandler for Handler {
         guild: serenity::model::guild::Guild,
         _is_new: Option<bool>,
     ) {
-        if self.shared.registered_guilds.lock().insert(guild.id.get()) {
-            let cmds = build_slash_commands();
-            if let Err(e) = guild.id.set_commands(&ctx.http, cmds).await {
-                eprintln!(
-                    "[discord] failed to set guild commands for {}: {e}",
-                    guild.id
-                );
-            }
-        }
         emit_guilds_snapshot(&ctx, &self.shared.event_tx);
+        if self.shared.registered_guilds.lock().insert(guild.id.get()) {
+            let http = Arc::clone(&ctx.http);
+            let gid = guild.id;
+            tokio::spawn(async move {
+                let cmds = build_slash_commands();
+                if let Err(e) = gid.set_commands(&http, cmds).await {
+                    eprintln!("[discord] failed to set guild commands for {gid}: {e}");
+                }
+            });
+        }
     }
 
     async fn channel_create(&self, ctx: Context, _channel: serenity::model::channel::GuildChannel) {

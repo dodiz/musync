@@ -2415,7 +2415,18 @@ fn render_discord_menu(
     );
 
     // Voice channel list
+    let active_gid = app.discord_ui.active_voice.as_ref().map(|(g, _, _, _)| *g);
+    let mut voice_guilds: Vec<_> = app
+        .discord_ui
+        .guilds
+        .iter()
+        .filter(|g| !g.voice_channels.is_empty())
+        .collect();
+    voice_guilds.sort_by_key(|g| if Some(g.id) == active_gid { 0u8 } else { 1u8 });
+    let multi_guild = voice_guilds.len() > 1;
+
     let mut channels_list = div().flex().flex_col().gap(px(4.0));
+    let mut visible_rows = 0usize;
     if !app.settings.discord.bot_enabled {
         channels_list = channels_list.child(
             div()
@@ -2424,30 +2435,90 @@ fn render_discord_menu(
                 .text_color(pal.muted)
                 .child("Bot is offline. Click Connect above to go online."),
         );
-    } else if app.discord_ui.guilds.is_empty() {
+    } else if voice_guilds.is_empty() {
         channels_list = channels_list.child(
             div()
                 .py(px(8.0))
                 .text_size(px(FS_EYEBROW))
                 .text_color(pal.muted)
-                .child("No servers loaded yet. Check your bot invite & status."),
+                .child("No servers or voice channels loaded yet."),
         );
     } else {
-        for g in &app.discord_ui.guilds {
-            if g.voice_channels.is_empty() {
+        for g in &voice_guilds {
+            let gid = g.id;
+            let collapsed = multi_guild && app.discord_collapsed_guilds.contains(&gid);
+            let is_active_guild = Some(gid) == active_gid;
+            visible_rows += 1;
+
+            let hdr_label = if multi_guild {
+                format!("{} ({})", g.name, g.voice_channels.len())
+            } else {
+                g.name.clone()
+            };
+
+            let mut hdr = div()
+                .id(format!("dc-vc-hdr-{gid}"))
+                .pt(px(4.0))
+                .pb(px(2.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .when(multi_guild, |d| {
+                            d.child(render_icon(Icon::ChevronRight, 11.0, pal.muted).when(
+                                !collapsed,
+                                |s| {
+                                    s.with_transformation(Transformation::rotate(Radians(
+                                        std::f32::consts::FRAC_PI_2,
+                                    )))
+                                },
+                            ))
+                        })
+                        .child(
+                            div()
+                                .text_size(px(FS_EYEBROW))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(if is_active_guild {
+                                    pal.primary
+                                } else {
+                                    pal.muted
+                                })
+                                .truncate()
+                                .child(hdr_label),
+                        ),
+                )
+                .when(is_active_guild && collapsed, |d| {
+                    d.child(
+                        div()
+                            .w(px(6.0))
+                            .h(px(6.0))
+                            .rounded(px(99.0))
+                            .bg(pal.primary),
+                    )
+                });
+
+            if multi_guild {
+                let ce = entity.clone();
+                hdr = hdr
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        cx.stop_propagation();
+                        ce.update(cx, |a, cx| a.toggle_discord_guild_collapsed(gid, cx));
+                    });
+            }
+            channels_list = channels_list.child(hdr);
+
+            if collapsed {
                 continue;
             }
-            channels_list = channels_list.child(
-                div()
-                    .pt(px(4.0))
-                    .text_size(px(FS_EYEBROW))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(pal.muted)
-                    .truncate()
-                    .child(g.name.clone()),
-            );
             for ch in &g.voice_channels {
-                let gid = g.id;
+                visible_rows += 1;
                 let cid = ch.id;
                 let is_here = app
                     .discord_ui
@@ -2509,12 +2580,31 @@ fn render_discord_menu(
         }
     }
 
-    card = card.child(
+    let max_list_h = (app.viewport_h - PLAYER_H - 290.0).clamp(120.0, 230.0);
+    let est_h = (visible_rows as f32) * 30.0;
+    let channels_box: AnyElement = if est_h > max_list_h {
+        let scroll_e = entity;
         div()
-            .max_h(px(210.0))
-            .overflow_hidden()
-            .child(channels_list),
-    );
+            .w_full()
+            .h(px(max_list_h))
+            .child(smooth_scroll_container(
+                "dc-vc-scroll",
+                app.discord_scroll.clone(),
+                app.discord_spring.overscroll_y(),
+                channels_list,
+                move |ev, window, cx| {
+                    cx.stop_propagation();
+                    scroll_e.update(cx, |a, cx| {
+                        a.discord_spring.on_wheel(&a.discord_scroll, ev, window);
+                        cx.notify();
+                    });
+                },
+            ))
+            .into_any_element()
+    } else {
+        channels_list.into_any_element()
+    };
+    card = card.child(channels_box);
 
     card.with_animation(
         "dc-menu-in",

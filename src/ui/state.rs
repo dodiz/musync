@@ -650,6 +650,9 @@ pub struct MusyncApp {
     pub modal_pl_spring: super::scroll::SpringScroll,
     pub submenu_scroll: ScrollHandle,
     pub submenu_spring: super::scroll::SpringScroll,
+    pub discord_scroll: ScrollHandle,
+    pub discord_spring: super::scroll::SpringScroll,
+    pub discord_collapsed_guilds: HashSet<u64>,
     pub queue_active_index: usize,
 
     // Overlays
@@ -851,6 +854,9 @@ impl MusyncApp {
             modal_pl_spring: super::scroll::SpringScroll::default(),
             submenu_scroll: ScrollHandle::new(),
             submenu_spring: super::scroll::SpringScroll::default(),
+            discord_scroll: ScrollHandle::new(),
+            discord_spring: super::scroll::SpringScroll::default(),
+            discord_collapsed_guilds: HashSet::new(),
             queue_active_index: 0,
             context_menu: None,
             playlist_menu: None,
@@ -4369,7 +4375,15 @@ impl MusyncApp {
         if self.discord_menu.is_some() {
             self.discord_menu = None;
         } else {
+            self.discord_spring.reset();
             self.discord_menu = Some(DiscordMenuState { x, y });
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_discord_guild_collapsed(&mut self, guild_id: u64, cx: &mut Context<Self>) {
+        if !self.discord_collapsed_guilds.remove(&guild_id) {
+            self.discord_collapsed_guilds.insert(guild_id);
         }
         cx.notify();
     }
@@ -6772,6 +6786,8 @@ impl Render for MusyncApp {
             .step(&self.modal_pl_scroll, entity_id, window);
         self.submenu_spring
             .step(&self.submenu_scroll, entity_id, window);
+        self.discord_spring
+            .step(&self.discord_scroll, entity_id, window);
         super::shell::render_root(self, window, cx)
     }
 }
