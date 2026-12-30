@@ -2158,11 +2158,31 @@ fn render_settings(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -
                 .flex()
                 .flex_col()
                 .gap(px(18.0))
-                .child(page_header(
-                    "Settings",
-                    "All preferences stay local in SQLite",
-                    pal,
-                ))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .child(page_header(
+                            "Settings",
+                            "All preferences stay local in SQLite",
+                            pal,
+                        ))
+                        .child(
+                            div()
+                                .px(px(10.0))
+                                .py(px(4.0))
+                                .rounded(px(999.0))
+                                .bg(Palette::alpha(pal.fg, 0.07))
+                                .border_1()
+                                .border_color(Palette::alpha(pal.border, 0.7))
+                                .text_size(px(FS_EYEBROW))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(pal.muted)
+                                .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
+                        ),
+                )
                 .child(settings_card("Appearance", pal, appearance))
                 .child(settings_card("Audio & Playback", pal, audio_body))
                 .child(settings_card("Streaming & Cache", pal, streaming_body))
