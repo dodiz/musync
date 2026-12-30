@@ -148,7 +148,14 @@ pub fn render_fullscreen(
                 .flex_col()
                 .items_center()
                 .gap(px(14.0))
-                .child(
+                .child({
+                    let time_w = if dur >= 36000.0 || display_pos >= 36000.0 {
+                        72.0
+                    } else if dur >= 3600.0 || display_pos >= 3600.0 {
+                        62.0
+                    } else {
+                        44.0
+                    };
                     div()
                         .w_full()
                         .flex()
@@ -156,8 +163,9 @@ pub fn render_fullscreen(
                         .gap(px(12.0))
                         .child(
                             div()
-                                .w(px(44.0))
+                                .w(px(time_w))
                                 .flex_shrink_0()
+                                .whitespace_nowrap()
                                 .text_right()
                                 .text_size(px(FS_META))
                                 .text_color(pal.muted)
@@ -177,13 +185,14 @@ pub fn render_fullscreen(
                         )))
                         .child(
                             div()
-                                .w(px(44.0))
+                                .w(px(time_w))
                                 .flex_shrink_0()
+                                .whitespace_nowrap()
                                 .text_size(px(FS_META))
                                 .text_color(pal.muted)
                                 .child(format_time(dur)),
-                        ),
-                )
+                        )
+                })
                 .child(
                     div()
                         .flex()

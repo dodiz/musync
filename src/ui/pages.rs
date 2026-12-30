@@ -650,8 +650,9 @@ fn render_virtual_track_list(
                 })
                 .child(
                     div()
-                        .w(px(58.0))
+                        .min_w(px(58.0))
                         .flex_shrink_0()
+                        .whitespace_nowrap()
                         .pr(px(4.0))
                         .text_right()
                         .text_size(px(FS_META))

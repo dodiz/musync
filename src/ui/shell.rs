@@ -982,7 +982,14 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                     ))
                 }),
         )
-        .child(
+        .child({
+            let time_w = if app.duration_sec >= 36000.0 || display_pos >= 36000.0 {
+                62.0
+            } else if app.duration_sec >= 3600.0 || display_pos >= 3600.0 {
+                54.0
+            } else {
+                38.0
+            };
             div()
                 .w_full()
                 .max_w(px(620.0))
@@ -992,8 +999,9 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                 .gap(px(8.0))
                 .child(
                     div()
-                        .w(px(36.0))
+                        .w(px(time_w))
                         .flex_shrink_0()
+                        .whitespace_nowrap()
                         .text_right()
                         .text_size(px(11.0))
                         .text_color(pal.muted)
@@ -1013,13 +1021,14 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                 )))
                 .child(
                     div()
-                        .w(px(36.0))
+                        .w(px(time_w))
                         .flex_shrink_0()
+                        .whitespace_nowrap()
                         .text_size(px(11.0))
                         .text_color(pal.muted)
                         .child(format_time(app.duration_sec)),
-                ),
-        );
+                )
+        });
 
     let right_section = div()
         .flex_1()
