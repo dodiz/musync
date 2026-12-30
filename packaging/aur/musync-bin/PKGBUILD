@@ -1,0 +1,39 @@
+# Maintainer: dodiz <donato.dizenzo96@gmail.com>
+pkgname=musync-bin
+_pkgname=musync
+pkgver=0.4
+pkgrel=1
+pkgdesc="Minimal desktop music player for local files and OpenSubsonic (Rust + GPUI) (prebuilt binary)"
+arch=('x86_64')
+url="https://github.com/dodiz/musync"
+license=('Unlicense')
+depends=(
+  'alsa-lib'
+  'dbus'
+  'fontconfig'
+  'gcc-libs'
+  'glibc'
+  'hicolor-icon-theme'
+  'libxcb'
+  'libxkbcommon'
+  'libxkbcommon-x11'
+  'vulkan-icd-loader'
+  'wayland'
+)
+provides=('musync')
+conflicts=('musync')
+options=('!strip' '!debug')
+source=(
+  "$url/releases/download/v$pkgver/$_pkgname-$pkgver-$pkgrel-x86_64.pkg.tar.zst"
+  "$_pkgname-$pkgver-LICENSE::https://raw.githubusercontent.com/dodiz/musync/v$pkgver/license"
+)
+sha256sums=('eedff1e1722605816d7a942850a2b26c93a50d7a6b7b512b097cf8686f8be033'
+            '6b0382b16279f26ff69014300541967a356a666eb0b91b422f6862f6b7dad17e')
+
+package() {
+  install -Dm755 "$srcdir/usr/bin/musync" "$pkgdir/usr/bin/musync"
+  install -Dm644 "$srcdir/usr/share/applications/musync.desktop" "$pkgdir/usr/share/applications/musync.desktop"
+  install -Dm644 "$srcdir/usr/share/icons/hicolor/512x512/apps/musync.png" "$pkgdir/usr/share/icons/hicolor/512x512/apps/musync.png"
+  install -Dm644 "$srcdir/usr/share/icons/hicolor/scalable/apps/musync.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/musync.svg"
+  install -Dm644 "$srcdir/$_pkgname-$pkgver-LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

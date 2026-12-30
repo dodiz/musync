@@ -1,6 +1,6 @@
 [Desktop Entry]
 Name=Musync
-Comment=Offline local folder desktop music player
+Comment=Minimal desktop music player
 Exec=musync
 Icon=musync
 Terminal=false

@@ -42,7 +42,7 @@
         <Shortcut
           Id="MusyncStartShortcut"
           Name="Musync"
-          Description="Offline local folder desktop music player"
+          Description="Minimal desktop music player"
           Target="[INSTALLFOLDER]musync.exe"
           WorkingDirectory="INSTALLFOLDER"
           Icon="MusyncIcon" />

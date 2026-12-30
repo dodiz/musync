@@ -2,10 +2,13 @@
 
 ![](preview.png)
 
-A fast, offline-first desktop music player written in **Rust** with **GPUI**, built for **Linux / Wayland first (Hyprland)**.
+A fast, minimal desktop music player written in **Rust** with **GPUI**, built for **Linux / Wayland first (Hyprland)**.
+
+> [!NOTE]
+> **AI Disclaimer:** AI coding assistants were heavily used throughout the development of this project.
 
 - Native GPU-accelerated UI (`gpui` + `wgpu` / Vulkan) with automatic Wayland fractional scaling
-- Offline-first & self-hosted friendly — plays local folders and optional OpenSubsonic / Subsonic servers (Navidrome, Gonic, Airsonic, etc.) with no telemetry or ads
+- Minimal & self-hosted friendly — plays local folders and optional OpenSubsonic / Subsonic servers (Navidrome, Gonic, Airsonic, etc.) with no telemetry or ads
 - Bundled Lucide SVG icons, SQLite cache, and pure-Rust audio decoding in a single native binary
 - Neat design, inspired by Monochrome
 
