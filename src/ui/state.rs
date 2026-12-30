@@ -3684,7 +3684,7 @@ impl MusyncApp {
                 TrayCommand::TogglePlay => self.toggle_play(cx),
                 TrayCommand::Next => self.play_next(cx),
                 TrayCommand::Prev => self.play_prev(cx),
-                TrayCommand::Show => cx.activate(true),
+                TrayCommand::Show => gpui::App::defer(cx, crate::show_or_open_window),
                 TrayCommand::Quit => cx.quit(),
             }
         }
@@ -3714,7 +3714,7 @@ impl MusyncApp {
                 MprisCommand::SeekBy(d) => self.seek_to(self.position_sec + d, cx),
                 MprisCommand::SetPosition(p) => self.seek_to(p, cx),
                 MprisCommand::SetVolume(v) => self.set_volume(v, cx),
-                MprisCommand::Raise => cx.activate(true),
+                MprisCommand::Raise => gpui::App::defer(cx, crate::show_or_open_window),
                 MprisCommand::Quit => cx.quit(),
             }
         }

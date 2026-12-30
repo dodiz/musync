@@ -36,6 +36,7 @@ souvlaki = "0.9"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 sha2 = "0.10"
+tray-icon = "0.29"
 
 [profile.release]
 lto = "thin"
