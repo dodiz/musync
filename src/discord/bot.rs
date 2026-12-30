@@ -370,13 +370,18 @@ impl EventHandler for Handler {
             .lock()
             .filter(|(bg, _)| *bg == gid.get())
             .map(|(_, ch)| ch);
-        let (access_mode, allowed_ids) = {
+        let (commands_enabled, access_mode, allowed_ids) = {
             let s = self.shared.settings.lock();
-            (s.slash_access, s.allowed_user_ids.clone())
+            (
+                s.slash_commands_enabled,
+                s.slash_access,
+                s.allowed_user_ids.clone(),
+            )
         };
 
         let is_join = cmd.data.name == "join";
         if let Err(msg) = check_slash_access(
+            commands_enabled,
             access_mode,
             cmd.user.id.get(),
             caller_vc,

@@ -1926,6 +1926,15 @@ impl MusyncApp {
         cx.notify();
     }
 
+    pub fn pause_if_playing(&mut self, cx: &mut Context<Self>) {
+        if self.playing {
+            self.audio.pause();
+            self.playing = false;
+            self.sync_desktop_meta(false);
+            cx.notify();
+        }
+    }
+
     pub fn toggle_play(&mut self, cx: &mut Context<Self>) {
         if self.current_track.is_none() {
             let vis = self.current_visible_tracks();
@@ -4459,7 +4468,11 @@ impl MusyncApp {
             self.toast("Enter a Discord Bot Token first");
             return;
         }
+        if self.settings.discord.bot_enabled == enabled {
+            return;
+        }
         self.settings.discord.bot_enabled = enabled;
+        self.pause_if_playing(cx);
         if !enabled {
             self.discord_menu = None;
             self.discord_ui.active_voice = None;
@@ -4467,6 +4480,28 @@ impl MusyncApp {
         }
         self.save_settings();
         self.discord.apply_settings(&self.settings.discord);
+        cx.notify();
+    }
+
+    pub fn join_discord_voice(&mut self, guild_id: u64, channel_id: u64, cx: &mut Context<Self>) {
+        let already_here = self
+            .discord_ui
+            .active_voice
+            .as_ref()
+            .is_some_and(|(g, c, _, _)| *g == guild_id && *c == channel_id);
+        if !already_here {
+            self.pause_if_playing(cx);
+        }
+        self.discord.join_voice(guild_id, channel_id);
+        self.discord_menu = None;
+        cx.notify();
+    }
+
+    pub fn leave_discord_voice(&mut self, cx: &mut Context<Self>) {
+        self.discord.leave_voice();
+        self.discord_ui.active_voice = None;
+        self.pause_if_playing(cx);
+        self.sync_discord_output_mute();
         cx.notify();
     }
 
@@ -4480,6 +4515,13 @@ impl MusyncApp {
 
     pub fn set_discord_bot_volume(&mut self, vol: f32, cx: &mut Context<Self>) {
         self.settings.discord.bot_volume = vol.clamp(0.0, 2.0);
+        self.save_settings();
+        self.discord.apply_settings(&self.settings.discord);
+        cx.notify();
+    }
+
+    pub fn set_discord_slash_commands_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.settings.discord.slash_commands_enabled = enabled;
         self.save_settings();
         self.discord.apply_settings(&self.settings.discord);
         cx.notify();
@@ -5218,13 +5260,23 @@ impl MusyncApp {
                     channel_name,
                     guild_name,
                 } => {
+                    let is_new_channel = self
+                        .discord_ui
+                        .active_voice
+                        .as_ref()
+                        .map(|(g, c, _, _)| (*g, *c))
+                        != Some((guild_id, channel_id));
                     self.discord_ui.active_voice =
                         Some((guild_id, channel_id, channel_name, guild_name));
+                    if is_new_channel {
+                        self.pause_if_playing(cx);
+                    }
                     self.sync_discord_output_mute();
                     dirty = true;
                 }
                 DiscordEvent::VoiceDisconnected(reason) => {
                     if self.discord_ui.active_voice.take().is_some() {
+                        self.pause_if_playing(cx);
                         self.sync_discord_output_mute();
                         dirty = true;
                     }

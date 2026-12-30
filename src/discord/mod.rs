@@ -568,6 +568,7 @@ pub fn parse_allowed_user_ids(raw: &str) -> HashSet<u64> {
 
 #[cfg_attr(not(feature = "discord"), allow(dead_code))]
 pub fn check_slash_access(
+    commands_enabled: bool,
     mode: SlashAccessMode,
     caller_id: u64,
     caller_vc: Option<u64>,
@@ -575,6 +576,9 @@ pub fn check_slash_access(
     is_join: bool,
     allowed_ids_raw: &str,
 ) -> Result<(), &'static str> {
+    if !commands_enabled {
+        return Err("Discord commands are currently disabled in Musync.");
+    }
     match mode {
         SlashAccessMode::Everyone => Ok(()),
         SlashAccessMode::Allowlist => {
@@ -647,9 +651,24 @@ mod tests {
 
     #[test]
     fn slash_access_modes_enforce_rules() {
-        assert!(check_slash_access(SlashAccessMode::Everyone, 1, None, None, false, "").is_ok());
         assert!(
             check_slash_access(
+                false,
+                SlashAccessMode::Everyone,
+                1,
+                Some(555),
+                Some(555),
+                true,
+                ""
+            )
+            .is_err()
+        );
+        assert!(
+            check_slash_access(true, SlashAccessMode::Everyone, 1, None, None, false, "").is_ok()
+        );
+        assert!(
+            check_slash_access(
+                true,
                 SlashAccessMode::Allowlist,
                 42,
                 None,
@@ -660,11 +679,21 @@ mod tests {
             .is_ok()
         );
         assert!(
-            check_slash_access(SlashAccessMode::Allowlist, 7, None, None, false, "10, 42").is_err()
+            check_slash_access(
+                true,
+                SlashAccessMode::Allowlist,
+                7,
+                None,
+                None,
+                false,
+                "10, 42"
+            )
+            .is_err()
         );
         // VoiceChannelOnly allows /join from any VC even if bot isn't in one yet
         assert!(
             check_slash_access(
+                true,
                 SlashAccessMode::VoiceChannelOnly,
                 1,
                 Some(555),
@@ -676,6 +705,7 @@ mod tests {
         );
         assert!(
             check_slash_access(
+                true,
                 SlashAccessMode::VoiceChannelOnly,
                 1,
                 Some(555),
@@ -687,6 +717,7 @@ mod tests {
         );
         assert!(
             check_slash_access(
+                true,
                 SlashAccessMode::VoiceChannelOnly,
                 1,
                 Some(555),
@@ -705,7 +736,18 @@ mod tests {
         let parsed: AppSettings = serde_json::from_value(val).unwrap();
         assert!(!parsed.discord.bot_enabled);
         assert!(!parsed.discord.rpc_enabled);
+        assert!(parsed.discord.slash_commands_enabled);
         assert_eq!(parsed.discord.bot_volume, 1.0);
         assert!(parsed.discord.auto_leave_empty);
+
+        // Missing slash_commands_enabled inside existing discord object also defaults to true
+        let mut val2 = serde_json::to_value(AppSettings::default()).unwrap();
+        val2.get_mut("discord")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("slash_commands_enabled");
+        let parsed2: AppSettings = serde_json::from_value(val2).unwrap();
+        assert!(parsed2.discord.slash_commands_enabled);
     }
 }

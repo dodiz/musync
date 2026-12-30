@@ -2168,6 +2168,7 @@ fn render_settings(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -
     let dc_rpc_e = entity.clone();
     let dc_cfg_e = entity.clone();
     let dc_bot_e = entity.clone();
+    let dc_cmds_e = entity.clone();
     let dc_auto_e = entity.clone();
     let dc_edit_e = entity.clone();
 
@@ -2283,7 +2284,23 @@ fn render_settings(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -
             dc_out_btns,
         ))
         .child(settings_row(
-            "Slash Command Access",
+            "Commands",
+            "Allow Discord users to control playback with /commands",
+            pal,
+            toggle_switch(
+                "dc-cmds-enabled",
+                app.settings.discord.slash_commands_enabled,
+                pal,
+                move |_, cx| {
+                    dc_cmds_e.update(cx, |a, cx| {
+                        let next = !a.settings.discord.slash_commands_enabled;
+                        a.set_discord_slash_commands_enabled(next, cx);
+                    });
+                },
+            ),
+        ))
+        .child(settings_row(
+            "Command Access",
             "Who can run /play, /skip, /pause in Discord",
             pal,
             dc_slash_btns,

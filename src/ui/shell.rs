@@ -24,6 +24,7 @@ use crate::ui::state::{
 };
 use crate::ui::widgets::{
     cover_tile, icon_btn, icon_btn_tip, make_tooltip, pill_btn, playing_wave, scrub_bar, seek_bar,
+    toggle_switch,
 };
 
 pub fn render_root(
@@ -1089,11 +1090,8 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                             dc_right_e.update(cx, |a, cx| {
                                 a.discord_menu = None;
                                 if a.discord_ui.active_voice.is_some() {
-                                    a.discord.leave_voice();
-                                    a.discord_ui.active_voice = None;
-                                    a.sync_discord_output_mute();
+                                    a.leave_discord_voice(cx);
                                     a.toast("Left Discord voice");
-                                    cx.notify();
                                 } else if a.settings.discord.bot_enabled {
                                     a.set_discord_bot_enabled(false, cx);
                                     a.toast("Discord bot disconnected");
@@ -2327,12 +2325,7 @@ fn render_discord_menu(
                     false,
                     pal,
                     move |_, cx| {
-                        leave_e.update(cx, |a, cx| {
-                            a.discord.leave_voice();
-                            a.discord_ui.active_voice = None;
-                            a.sync_discord_output_mute();
-                            cx.notify();
-                        });
+                        leave_e.update(cx, |a, cx| a.leave_discord_voice(cx));
                     },
                 )),
         );
@@ -2377,6 +2370,48 @@ fn render_discord_menu(
                     vol_e.update(cx, |a, cx| a.set_discord_bot_volume(rel * 1.5, cx));
                 },
             )),
+    );
+
+    let cmds_e = entity.clone();
+    let cmds_on = app.settings.discord.slash_commands_enabled;
+    card = card.child(
+        div()
+            .pt(px(2.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .text_size(px(FS_META))
+                            .text_color(pal.fg)
+                            .child("Commands"),
+                    )
+                    .when(!cmds_on, |d| {
+                        d.child(
+                            div()
+                                .text_size(px(FS_EYEBROW))
+                                .text_color(pal.muted)
+                                .child("Off"),
+                        )
+                    }),
+            )
+            .child(toggle_switch("dc-pop-cmds", cmds_on, pal, move |_, cx| {
+                cmds_e.update(cx, |a, cx| {
+                    let next = !a.settings.discord.slash_commands_enabled;
+                    a.set_discord_slash_commands_enabled(next, cx);
+                    a.toast(if next {
+                        "Discord commands enabled"
+                    } else {
+                        "Discord commands disabled"
+                    });
+                });
+            })),
     );
 
     // Voice channel list
@@ -2445,11 +2480,7 @@ fn render_discord_menu(
                         .cursor_pointer()
                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                             cx.stop_propagation();
-                            je.update(cx, |a, cx| {
-                                a.discord.join_voice(gid, cid);
-                                a.discord_menu = None;
-                                cx.notify();
-                            });
+                            je.update(cx, |a, cx| a.join_discord_voice(gid, cid, cx));
                         })
                         .child(
                             div()
