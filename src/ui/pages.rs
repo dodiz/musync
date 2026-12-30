@@ -1050,7 +1050,13 @@ fn render_playlist_grid(
                     );
                 });
             })
-            .child(
+            .child({
+                let lum = 0.299 * pal.primary.r + 0.587 * pal.primary.g + 0.114 * pal.primary.b;
+                let wave_color = if lum > 0.38 {
+                    pal.primary
+                } else {
+                    gpui::rgb(0xffffff)
+                };
                 div()
                     .relative()
                     .w(px(64.0))
@@ -1059,16 +1065,36 @@ fn render_playlist_grid(
                     .rounded_l(px(10.0))
                     .overflow_hidden()
                     .child(cover_box)
+                    .when(is_active_pl, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .bg(Palette::alpha(gpui::rgb(0x000000), 0.54))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .opacity(1.0)
+                                .group_hover(group_name.clone(), |s| s.opacity(0.0))
+                                .child(playing_wave(
+                                    format!("pl-wave-{i}"),
+                                    is_playing_pl,
+                                    wave_color,
+                                    3.5,
+                                    20.0,
+                                )),
+                        )
+                    })
                     .child(
                         div()
                             .id(format!("pl-play-{i}"))
                             .absolute()
                             .inset_0()
-                            .bg(Palette::alpha(gpui::rgb(0x000000), 0.45))
+                            .bg(Palette::alpha(gpui::rgb(0x000000), 0.48))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .opacity(if is_playing_pl { 1.0 } else { 0.0 })
+                            .opacity(0.0)
                             .group_hover(group_name.clone(), |s| s.opacity(1.0))
                             .cursor_pointer()
                             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
@@ -1103,8 +1129,8 @@ fn render_playlist_grid(
                                         pal.primary_fg,
                                     )),
                             ),
-                    ),
-            )
+                    )
+            })
             .child(
                 div()
                     .flex_1()
