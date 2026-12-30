@@ -4728,6 +4728,16 @@ impl MusyncApp {
                 }
                 let _ = reply.send(lines.join("\n"));
             }
+            DiscordCommand::ClearQueue { reply } => {
+                if self.queue.is_empty() {
+                    let _ = reply.send("Queue is already empty.".into());
+                    return;
+                }
+                let count = self.queue.len();
+                self.clear_queue(cx);
+                let noun = if count == 1 { "track" } else { "tracks" };
+                let _ = reply.send(format!("Queue cleared ({count} {noun} removed)."));
+            }
             DiscordCommand::GetNowPlaying { reply } => {
                 let _ = reply.send(self.current_now_playing_snapshot());
             }
