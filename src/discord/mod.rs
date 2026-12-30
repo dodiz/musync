@@ -305,7 +305,11 @@ impl DiscordManager {
                 .header("Authorization", &format!("Bot {trimmed}"))
                 .header(
                     "User-Agent",
-                    "Musync (https://github.com/dodiz/musync, 0.4)",
+                    concat!(
+                        "Musync (https://github.com/dodiz/musync, ",
+                        env!("CARGO_PKG_VERSION"),
+                        ")"
+                    ),
                 )
                 .call()
                 .map_err(|e| format!("Discord API error: {e}"))
