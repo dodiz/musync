@@ -7,8 +7,10 @@ use gpui::{
     ease_out_quint, img, px, uniform_list,
 };
 
+use crate::discord::DiscordBotStatus;
 use crate::models::{
-    AppFont, AppTheme, EQ_FREQS, Playlist, ReplayGainMode, Track, format_bytes, format_time,
+    AppFont, AppTheme, DiscordOutputMode, EQ_FREQS, NowPlayingPostMode, Playlist, ReplayGainMode,
+    SlashAccessMode, Track, format_bytes, format_time,
 };
 use crate::theme::{
     FS_BODY, FS_EYEBROW, FS_HEADING, FS_META, FS_SECTION, FS_TITLE, PANEL_W, Palette,
@@ -2163,6 +2165,206 @@ fn render_settings(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -
         cache_btns,
     ));
 
+    let dc_rpc_e = entity.clone();
+    let dc_cfg_e = entity.clone();
+    let dc_bot_e = entity.clone();
+    let dc_auto_e = entity.clone();
+    let dc_edit_e = entity.clone();
+
+    let bot_status_label = match &app.discord_ui.status {
+        DiscordBotStatus::Offline => {
+            if app.settings.discord.bot_token.trim().is_empty() {
+                "Opt-in · Set your bot token via Configure".to_string()
+            } else {
+                "Offline · Zero network calls while disabled".to_string()
+            }
+        }
+        DiscordBotStatus::Connecting => "Connecting to Discord gateway…".to_string(),
+        DiscordBotStatus::Connected { username, .. } => {
+            format!("Online as {username} · Click Discord icon in player bar to join voice")
+        }
+        DiscordBotStatus::Error(err) => format!("Error: {err}"),
+    };
+
+    let mut dc_out_btns = div().flex().flex_wrap().gap(px(6.0));
+    for m in DiscordOutputMode::ALL {
+        let e = entity.clone();
+        dc_out_btns = dc_out_btns.child(pill_btn(
+            format!("dc-out-{}", m.label()),
+            m.label(),
+            app.settings.discord.output_mode == m,
+            pal,
+            move |_, cx| {
+                e.update(cx, |a, cx| a.set_discord_output_mode(m, cx));
+            },
+        ));
+    }
+
+    let mut dc_slash_btns = div().flex().flex_wrap().gap(px(6.0));
+    for m in SlashAccessMode::ALL {
+        let e = entity.clone();
+        dc_slash_btns = dc_slash_btns.child(pill_btn(
+            format!("dc-slash-{}", m.label()),
+            m.label(),
+            app.settings.discord.slash_access == m,
+            pal,
+            move |_, cx| {
+                e.update(cx, |a, cx| a.set_discord_slash_access(m, cx));
+            },
+        ));
+    }
+
+    let mut dc_np_btns = div().flex().flex_wrap().gap(px(6.0));
+    for m in NowPlayingPostMode::ALL {
+        let e = entity.clone();
+        dc_np_btns = dc_np_btns.child(pill_btn(
+            format!("dc-np-{}", m.label()),
+            m.label(),
+            app.settings.discord.now_playing_mode == m,
+            pal,
+            move |_, cx| {
+                e.update(cx, |a, cx| a.set_discord_now_playing_mode(m, cx));
+            },
+        ));
+    }
+
+    let mut discord_body = div()
+        .flex()
+        .flex_col()
+        .child(settings_row(
+            "Discord Rich Presence",
+            "Show \"Listening to…\" on your profile via local Discord app",
+            pal,
+            toggle_switch(
+                "dc-rpc",
+                app.settings.discord.rpc_enabled,
+                pal,
+                move |_, cx| {
+                    dc_rpc_e.update(cx, |a, cx| {
+                        let next = !a.settings.discord.rpc_enabled;
+                        a.set_discord_rpc_enabled(next, cx);
+                    });
+                },
+            ),
+        ))
+        .child(settings_row(
+            "Discord Voice Bot",
+            bot_status_label,
+            pal,
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(pill_btn(
+                    "dc-configure",
+                    "Configure…",
+                    false,
+                    pal,
+                    move |_, cx| {
+                        dc_cfg_e.update(cx, |a, cx| a.open_discord_config_modal(cx));
+                    },
+                ))
+                .child(toggle_switch(
+                    "dc-bot",
+                    app.settings.discord.bot_enabled,
+                    pal,
+                    move |_, cx| {
+                        dc_bot_e.update(cx, |a, cx| {
+                            let next = !a.settings.discord.bot_enabled;
+                            a.set_discord_bot_enabled(next, cx);
+                        });
+                    },
+                )),
+        ))
+        .child(settings_row(
+            "Voice Audio Output",
+            "Route playback to Discord only or both speakers",
+            pal,
+            dc_out_btns,
+        ))
+        .child(settings_row(
+            "Slash Command Access",
+            "Who can run /play, /skip, /pause in Discord",
+            pal,
+            dc_slash_btns,
+        ))
+        .child(settings_row(
+            "Auto-Leave Empty Channel",
+            "Disconnect when no listeners remain in voice",
+            pal,
+            toggle_switch(
+                "dc-autoleave",
+                app.settings.discord.auto_leave_empty,
+                pal,
+                move |_, cx| {
+                    dc_auto_e.update(cx, |a, cx| {
+                        let next = !a.settings.discord.auto_leave_empty;
+                        a.set_discord_auto_leave(next, cx);
+                    });
+                },
+            ),
+        ))
+        .child(settings_row(
+            "Now Playing Posts",
+            "Auto-post rich track embeds to a channel or Webhook",
+            pal,
+            dc_np_btns,
+        ));
+
+    if app.settings.discord.now_playing_mode == NowPlayingPostMode::BotChannel {
+        let mut ch_btns = div().flex().flex_wrap().gap(px(6.0));
+        let mut has_channels = false;
+        for g in &app.discord_ui.guilds {
+            for ch in &g.text_channels {
+                has_channels = true;
+                let ch_id = ch.id;
+                let e = entity.clone();
+                ch_btns = ch_btns.child(pill_btn(
+                    format!("dc-np-ch-{ch_id}"),
+                    format!("#{}", ch.name),
+                    app.settings.discord.now_playing_channel_id == Some(ch_id),
+                    pal,
+                    move |_, cx| {
+                        e.update(cx, |a, cx| {
+                            a.set_discord_now_playing_channel(Some(ch_id), cx)
+                        });
+                    },
+                ));
+            }
+        }
+        if !has_channels {
+            ch_btns = ch_btns.child(
+                div()
+                    .text_size(px(FS_EYEBROW))
+                    .text_color(pal.muted)
+                    .child("Connect the bot to load text channels"),
+            );
+        }
+        discord_body = discord_body
+            .child(settings_row(
+                "Now Playing Channel",
+                "Target text channel for bot updates",
+                pal,
+                ch_btns,
+            ))
+            .child(settings_row(
+                "Update Single Message",
+                "Edit the last Now Playing message instead of spamming",
+                pal,
+                toggle_switch(
+                    "dc-np-edit",
+                    app.settings.discord.now_playing_edit_single,
+                    pal,
+                    move |_, cx| {
+                        dc_edit_e.update(cx, |a, cx| {
+                            let next = !a.settings.discord.now_playing_edit_single;
+                            a.set_discord_now_playing_edit_single(next, cx);
+                        });
+                    },
+                ),
+            ));
+    }
+
     let pad_x = if app.viewport_w < 700.0 { 16.0 } else { 28.0 };
     let scroll_e = cx.entity().clone();
     let content = div()
@@ -2208,7 +2410,8 @@ fn render_settings(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -
                 .child(settings_card("Appearance", pal, appearance))
                 .child(settings_card("Audio & Playback", pal, audio_body))
                 .child(settings_card("Streaming & Cache", pal, streaming_body))
-                .child(settings_card("Equalizer & DSP", pal, dsp_body)),
+                .child(settings_card("Equalizer & DSP", pal, dsp_body))
+                .child(settings_card("Discord", pal, discord_body)),
         );
 
     smooth_scroll_container(

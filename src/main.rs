@@ -3,6 +3,7 @@
 mod audio;
 mod cover_cache;
 mod db;
+mod discord;
 mod library;
 mod lyrics;
 mod models;

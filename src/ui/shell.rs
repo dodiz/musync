@@ -2,12 +2,15 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Animation, AnimationExt, AnyElement, Context, Decorations, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Radians, StatefulInteractiveElement, Styled, Transformation,
-    Window, WindowControlArea, div, ease_out_quint, px,
+    Animation, AnimationExt, AnyElement, ClipboardItem, Context, Decorations, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, Radians, StatefulInteractiveElement, Styled,
+    Transformation, Window, WindowControlArea, div, ease_out_quint, px,
 };
 
-use crate::models::{RepeatMode, format_time};
+use crate::discord::{
+    DISCORD_DEV_PORTAL_URL, DiscordBotStatus, bot_invite_url, extract_app_id_from_token,
+};
+use crate::models::{DiscordOutputMode, RepeatMode, format_time};
 use crate::theme::{
     FS_BODY, FS_EYEBROW, FS_HEADING, FS_META, PANEL_W, PLAYER_H, Palette, TOPBAR_H,
 };
@@ -16,8 +19,8 @@ use crate::ui::icons::{Icon, render_icon};
 use crate::ui::pages;
 use crate::ui::scroll::smooth_scroll_container;
 use crate::ui::state::{
-    ContextMenuAction, FocusZone, InputCursor, ModalState, MusyncApp, PlaybackSource,
-    PlaylistMenuAction, PlaylistSubmenuState, Route, SidePanel,
+    ContextMenuAction, DiscordMenuState, FocusZone, InputCursor, ModalState, MusyncApp,
+    PlaybackSource, PlaylistMenuAction, PlaylistSubmenuState, Route, SidePanel,
 };
 use crate::ui::widgets::{
     cover_tile, icon_btn, icon_btn_tip, make_tooltip, pill_btn, playing_wave, scrub_bar, seek_bar,
@@ -60,6 +63,7 @@ pub fn render_root(
                         || a.playlist_menu.take().is_some()
                         || a.tab_menu.take().is_some()
                         || a.add_source_menu.take().is_some()
+                        || a.discord_menu.take().is_some()
                     {
                         cx.notify();
                     }
@@ -95,6 +99,7 @@ pub fn render_root(
                         || a.playlist_menu.take().is_some()
                         || a.tab_menu.take().is_some()
                         || a.add_source_menu.take().is_some()
+                        || a.discord_menu.take().is_some()
                     {
                         cx.notify();
                     }
@@ -149,6 +154,9 @@ pub fn render_root(
     }
     if let Some(smenu) = app.add_source_menu.clone() {
         root = root.child(render_add_source_menu(app, pal, smenu, cx));
+    }
+    if let Some(dmenu) = app.discord_menu.clone() {
+        root = root.child(render_discord_menu(app, pal, dmenu, cx));
     }
     if let Some(modal) = app.modal.clone() {
         root = root.child(render_modal(app, pal, modal, cx));
@@ -758,7 +766,7 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
     let q_e = entity.clone();
     let fs_e = entity.clone();
     let mute_e = entity.clone();
-    let vol_e = entity;
+    let vol_e = entity.clone();
 
     let avail_w = app.viewport_w;
     let show_add = avail_w >= 780.0;
@@ -1020,6 +1028,85 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
         .items_center()
         .justify_end()
         .gap(px(4.0))
+        .when(
+            app.settings.discord.bot_enabled || !app.settings.discord.bot_token.trim().is_empty(),
+            |d| {
+                let dc_e = entity.clone();
+                let dc_right_e = entity.clone();
+                let enabled = app.settings.discord.bot_enabled;
+                let active = app.discord_ui.active_voice.is_some();
+                let fg = if active {
+                    pal.primary
+                } else if enabled {
+                    pal.fg
+                } else {
+                    pal.muted
+                };
+                let bg = if active {
+                    Palette::alpha(pal.primary, 0.14)
+                } else {
+                    Palette::alpha(pal.card, 0.0)
+                };
+                let hover_bg = if active {
+                    Palette::alpha(pal.primary, 0.22)
+                } else {
+                    Palette::alpha(pal.card_hover, 0.9)
+                };
+                let (tip_title, tip_sub) =
+                    if let Some((_, _, ch_name, _)) = &app.discord_ui.active_voice {
+                        (format!("Discord · {ch_name}"), "Right-click: leave")
+                    } else if enabled {
+                        (
+                            "Discord Bot (Online)".to_string(),
+                            "Right-click: disconnect",
+                        )
+                    } else {
+                        ("Discord Bot (Offline)".to_string(), "Right-click: connect")
+                    };
+                d.child(
+                    div()
+                        .id("pb-discord")
+                        .w(px(30.0))
+                        .h(px(30.0))
+                        .flex_shrink_0()
+                        .rounded(px(8.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(bg)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover_bg))
+                        .tooltip_show_delay(Duration::from_millis(240))
+                        .tooltip(make_tooltip(tip_title, Some(tip_sub), pal))
+                        .on_mouse_down(MouseButton::Left, move |ev, _, cx| {
+                            cx.stop_propagation();
+                            let x: f32 = ev.position.x.into();
+                            let y: f32 = ev.position.y.into();
+                            dc_e.update(cx, |a, cx| a.toggle_discord_menu(x, y, cx));
+                        })
+                        .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                            cx.stop_propagation();
+                            dc_right_e.update(cx, |a, cx| {
+                                a.discord_menu = None;
+                                if a.discord_ui.active_voice.is_some() {
+                                    a.discord.leave_voice();
+                                    a.discord_ui.active_voice = None;
+                                    a.sync_discord_output_mute();
+                                    a.toast("Left Discord voice");
+                                    cx.notify();
+                                } else if a.settings.discord.bot_enabled {
+                                    a.set_discord_bot_enabled(false, cx);
+                                    a.toast("Discord bot disconnected");
+                                } else {
+                                    a.set_discord_bot_enabled(true, cx);
+                                    a.toast("Connecting Discord bot…");
+                                }
+                            });
+                        })
+                        .child(render_icon(Icon::Discord, 17.0, fg)),
+                )
+            },
+        )
         .when(show_extra_right, |d| {
             d.child(icon_btn_tip(
                 "pb-lyrics",
@@ -2086,6 +2173,326 @@ fn render_add_source_menu(
     .into_any_element()
 }
 
+fn render_discord_menu(
+    app: &MusyncApp,
+    pal: Palette,
+    menu: DiscordMenuState,
+    cx: &mut Context<MusyncApp>,
+) -> AnyElement {
+    let entity = cx.entity().clone();
+    let card_w = 310.0;
+    let max_x = (app.viewport_w - card_w - 12.0).max(12.0);
+    let left_x = (menu.x - card_w + 24.0).clamp(12.0, max_x);
+    let bottom_y = (app.viewport_h - menu.y + 10.0).max(PLAYER_H + 10.0);
+
+    let status_text = match &app.discord_ui.status {
+        DiscordBotStatus::Offline => "Bot offline".to_string(),
+        DiscordBotStatus::Connecting => "Connecting…".to_string(),
+        DiscordBotStatus::Connected { username, .. } => format!("Online as {username}"),
+        DiscordBotStatus::Error(err) => format!("Error: {err}"),
+    };
+
+    let mut card = div()
+        .absolute()
+        .left(px(left_x))
+        .bottom(px(bottom_y))
+        .w(px(card_w))
+        .max_h(px((app.viewport_h - PLAYER_H - 32.0).max(220.0)))
+        .p(px(14.0))
+        .rounded(px(12.0))
+        .bg(pal.card)
+        .border_1()
+        .border_color(Palette::alpha(pal.border, 0.9))
+        .shadow_lg()
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .overflow_hidden()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
+
+    let cfg_e = entity.clone();
+    let off_e = entity.clone();
+    card = card.child(
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0))
+                    .child(
+                        div()
+                            .text_size(px(FS_META))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(pal.fg)
+                            .child("Discord Voice"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FS_EYEBROW))
+                            .text_color(pal.muted)
+                            .truncate()
+                            .child(status_text),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(icon_btn_tip(
+                        "dc-pop-cfg",
+                        Icon::Settings,
+                        false,
+                        pal,
+                        28.0,
+                        15.0,
+                        "Discord Settings",
+                        None,
+                        move |_, cx| {
+                            cfg_e.update(cx, |a, cx| {
+                                a.discord_menu = None;
+                                a.navigate(Route::Settings, cx);
+                            });
+                        },
+                    ))
+                    .child(pill_btn(
+                        "dc-pop-off",
+                        if app.settings.discord.bot_enabled {
+                            "Disconnect"
+                        } else {
+                            "Connect"
+                        },
+                        !app.settings.discord.bot_enabled,
+                        pal,
+                        move |_, cx| {
+                            off_e.update(cx, |a, cx| {
+                                if a.settings.discord.bot_enabled {
+                                    a.set_discord_bot_enabled(false, cx);
+                                    a.toast("Discord bot disconnected");
+                                } else {
+                                    a.set_discord_bot_enabled(true, cx);
+                                    a.toast("Connecting Discord bot…");
+                                }
+                            });
+                        },
+                    )),
+            ),
+    );
+
+    if let Some((_, _, ch_name, g_name)) = &app.discord_ui.active_voice {
+        let leave_e = entity.clone();
+        card = card.child(
+            div()
+                .px(px(10.0))
+                .py(px(8.0))
+                .rounded(px(8.0))
+                .bg(Palette::alpha(pal.primary, 0.14))
+                .border_1()
+                .border_color(Palette::alpha(pal.primary, 0.4))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_size(px(FS_META))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(pal.fg)
+                                .truncate()
+                                .child(format!("Connected: {ch_name}")),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(FS_EYEBROW))
+                                .text_color(pal.muted)
+                                .truncate()
+                                .child(g_name.clone()),
+                        ),
+                )
+                .child(pill_btn(
+                    "dc-pop-leave",
+                    "Leave",
+                    false,
+                    pal,
+                    move |_, cx| {
+                        leave_e.update(cx, |a, cx| {
+                            a.discord.leave_voice();
+                            a.discord_ui.active_voice = None;
+                            a.sync_discord_output_mute();
+                            cx.notify();
+                        });
+                    },
+                )),
+        );
+    }
+
+    // Output route toggle + Bot volume
+    let mut out_row = div().flex().gap(px(6.0));
+    for m in DiscordOutputMode::ALL {
+        let e = entity.clone();
+        out_row = out_row.child(pill_btn(
+            format!("dc-pop-out-{}", m.label()),
+            m.label(),
+            app.settings.discord.output_mode == m,
+            pal,
+            move |_, cx| {
+                e.update(cx, |a, cx| a.set_discord_output_mode(m, cx));
+            },
+        ));
+    }
+    let vol_e = entity.clone();
+    card = card.child(out_row).child(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_size(px(FS_EYEBROW))
+                    .text_color(pal.muted)
+                    .child("Bot Volume")
+                    .child(format!("{:.0}%", app.settings.discord.bot_volume * 100.0)),
+            )
+            .child(seek_bar(
+                "dc-pop-vol",
+                (app.settings.discord.bot_volume / 1.5).clamp(0.0, 1.0),
+                pal,
+                16.0,
+                move |rel, _, cx| {
+                    vol_e.update(cx, |a, cx| a.set_discord_bot_volume(rel * 1.5, cx));
+                },
+            )),
+    );
+
+    // Voice channel list
+    let mut channels_list = div().flex().flex_col().gap(px(4.0));
+    if !app.settings.discord.bot_enabled {
+        channels_list = channels_list.child(
+            div()
+                .py(px(8.0))
+                .text_size(px(FS_EYEBROW))
+                .text_color(pal.muted)
+                .child("Bot is offline. Click Connect above to go online."),
+        );
+    } else if app.discord_ui.guilds.is_empty() {
+        channels_list = channels_list.child(
+            div()
+                .py(px(8.0))
+                .text_size(px(FS_EYEBROW))
+                .text_color(pal.muted)
+                .child("No servers loaded yet. Check your bot invite & status."),
+        );
+    } else {
+        for g in &app.discord_ui.guilds {
+            if g.voice_channels.is_empty() {
+                continue;
+            }
+            channels_list = channels_list.child(
+                div()
+                    .pt(px(4.0))
+                    .text_size(px(FS_EYEBROW))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(pal.muted)
+                    .truncate()
+                    .child(g.name.clone()),
+            );
+            for ch in &g.voice_channels {
+                let gid = g.id;
+                let cid = ch.id;
+                let is_here = app
+                    .discord_ui
+                    .active_voice
+                    .as_ref()
+                    .is_some_and(|(ag, ac, _, _)| *ag == gid && *ac == cid);
+                let je = entity.clone();
+                channels_list = channels_list.child(
+                    div()
+                        .id(format!("dc-vc-{cid}"))
+                        .px(px(9.0))
+                        .py(px(6.0))
+                        .rounded(px(7.0))
+                        .bg(if is_here {
+                            Palette::alpha(pal.primary, 0.16)
+                        } else {
+                            Palette::alpha(pal.bg, 0.5)
+                        })
+                        .hover(move |s| {
+                            s.bg(if is_here {
+                                Palette::alpha(pal.primary, 0.22)
+                            } else {
+                                Palette::alpha(pal.fg, 0.08)
+                            })
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            cx.stop_propagation();
+                            je.update(cx, |a, cx| {
+                                a.discord.join_voice(gid, cid);
+                                a.discord_menu = None;
+                                cx.notify();
+                            });
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .min_w_0()
+                                .child(render_icon(
+                                    Icon::Volume,
+                                    13.0,
+                                    if is_here { pal.primary } else { pal.muted },
+                                ))
+                                .child(
+                                    div()
+                                        .text_size(px(FS_META))
+                                        .text_color(if is_here { pal.primary } else { pal.fg })
+                                        .truncate()
+                                        .child(ch.name.clone()),
+                                ),
+                        )
+                        .when(is_here, |d| {
+                            d.child(render_icon(Icon::Check, 13.0, pal.primary))
+                        }),
+                );
+            }
+        }
+    }
+
+    card = card.child(
+        div()
+            .max_h(px(210.0))
+            .overflow_hidden()
+            .child(channels_list),
+    );
+
+    card.with_animation(
+        "dc-menu-in",
+        Animation::new(Duration::from_millis(140)).with_easing(ease_out_quint()),
+        move |d, t| d.opacity(t).mb(px((1.0 - t) * -6.0)),
+    )
+    .into_any_element()
+}
+
 fn render_modal(
     app: &MusyncApp,
     pal: Palette,
@@ -2813,6 +3220,300 @@ fn render_modal(
                                     save_e.update(cx, |a, cx| a.submit_subsonic_modal(true, cx));
                                 },
                             )),
+                    ),
+            )
+        }
+        ModalState::DiscordConfig {
+            bot_token,
+            rpc_app_id,
+            webhook_url,
+            allowed_user_ids,
+            active_field,
+            testing,
+            status,
+        } => {
+            let masked_tok: String = "•".repeat(bot_token.chars().count());
+            let tok_bullet_len = "•".len();
+            let tok_cursor = InputCursor {
+                cursor: bot_token[..app.modal_input.clamped_cursor(&bot_token)]
+                    .chars()
+                    .count()
+                    * tok_bullet_len,
+                anchor: app.modal_input.anchor.map(|a| {
+                    let clamped = InputCursor {
+                        cursor: a,
+                        anchor: None,
+                    }
+                    .clamped_cursor(&bot_token);
+                    bot_token[..clamped].chars().count() * tok_bullet_len
+                }),
+            };
+
+            let resolved_app_id = {
+                let manual = rpc_app_id.trim();
+                if !manual.is_empty() && manual.chars().all(|c| c.is_ascii_digit()) {
+                    Some(manual.to_string())
+                } else {
+                    extract_app_id_from_token(&bot_token)
+                }
+            };
+
+            let fields = [
+                (
+                    0usize,
+                    "Bot Token",
+                    masked_tok.as_str(),
+                    "Paste your Discord Bot Token",
+                ),
+                (
+                    1usize,
+                    "Rich Presence App ID (optional)",
+                    rpc_app_id.as_str(),
+                    "Auto-detected from Bot Token (or paste App ID)",
+                ),
+                (
+                    2usize,
+                    "Webhook URL (optional)",
+                    webhook_url.as_str(),
+                    "https://discord.com/api/webhooks/...",
+                ),
+                (
+                    3usize,
+                    "Allowed User IDs (optional, for Allowlist access)",
+                    allowed_user_ids.as_str(),
+                    "Comma-separated Discord User IDs",
+                ),
+            ];
+
+            let mut form = div()
+                .w(px(500.0))
+                .p(px(22.0))
+                .rounded(px(14.0))
+                .bg(pal.card)
+                .border_1()
+                .border_color(pal.border)
+                .shadow_lg()
+                .flex()
+                .flex_col()
+                .gap(px(11.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(FS_HEADING))
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(pal.fg)
+                                .child("Discord Configuration"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(FS_EYEBROW))
+                                .text_color(pal.muted)
+                                .child("Stored locally in musync.db (0600) · Never sent anywhere except Discord"),
+                        ),
+                );
+
+            // Built-in Setup Guide inside Musync
+            let mut guide_btns = div()
+                .flex()
+                .flex_wrap()
+                .gap(px(6.0))
+                .pt(px(4.0))
+                .child(pill_btn(
+                    "dc-open-portal",
+                    "Open Developer Portal",
+                    false,
+                    pal,
+                    move |_, cx| {
+                        cx.open_url(DISCORD_DEV_PORTAL_URL);
+                    },
+                ));
+            if let Some(aid) = resolved_app_id.clone() {
+                let invite_open = bot_invite_url(&aid);
+                let invite_copy = invite_open.clone();
+                let copy_e = entity.clone();
+                guide_btns = guide_btns
+                    .child(pill_btn(
+                        "dc-invite-open",
+                        "Invite Bot to Server",
+                        true,
+                        pal,
+                        move |_, cx| {
+                            cx.open_url(&invite_open);
+                        },
+                    ))
+                    .child(pill_btn(
+                        "dc-invite-copy",
+                        "Copy Invite Link",
+                        false,
+                        pal,
+                        move |_, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(invite_copy.clone()));
+                            copy_e.update(cx, |a, cx| {
+                                a.toast("Copied bot invite URL");
+                                cx.notify();
+                            });
+                        },
+                    ));
+            }
+
+            form = form.child(
+                div()
+                    .p(px(12.0))
+                    .rounded(px(10.0))
+                    .bg(Palette::alpha(pal.bg, 0.72))
+                    .border_1()
+                    .border_color(Palette::alpha(pal.border, 0.85))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_size(px(FS_META))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(pal.fg)
+                            .child("How to set up your own Discord bot (one-time, ~1 min)"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FS_EYEBROW))
+                            .text_color(pal.muted)
+                            .child("1. Open Developer Portal -> New Application -> Bot -> Reset Token & paste it below."),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FS_EYEBROW))
+                            .text_color(pal.muted)
+                            .child("2. No privileged intents needed! Once pasted, click Invite Bot below (permissions auto-filled)."),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FS_EYEBROW))
+                            .text_color(pal.muted)
+                            .child("3. For Rich Presence only, just enter an Application ID (no Bot Token required)."),
+                    )
+                    .child(guide_btns),
+            );
+
+            for (idx, label, display_val, placeholder) in fields {
+                let focused = active_field == idx;
+                let fe = entity.clone();
+                let cursor = if focused {
+                    if idx == 0 {
+                        tok_cursor
+                    } else {
+                        app.modal_input
+                    }
+                } else {
+                    InputCursor::default()
+                };
+                form = form.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .text_size(px(FS_EYEBROW))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(if focused { pal.fg } else { pal.muted })
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .id(format!("dc-field-{idx}"))
+                                .w_full()
+                                .h(px(36.0))
+                                .px(px(11.0))
+                                .rounded(px(8.0))
+                                .bg(pal.bg)
+                                .border_1()
+                                .border_color(if focused { pal.primary } else { pal.border })
+                                .flex()
+                                .items_center()
+                                .cursor_text()
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    fe.update(cx, |a, cx| a.focus_discord_field(idx, cx));
+                                })
+                                .child(render_input_text(
+                                    display_val,
+                                    placeholder,
+                                    cursor,
+                                    focused,
+                                    FS_BODY,
+                                    pal,
+                                )),
+                        ),
+                );
+            }
+
+            if testing {
+                form = form.child(
+                    div()
+                        .px(px(10.0))
+                        .py(px(7.0))
+                        .rounded(px(8.0))
+                        .bg(Palette::alpha(pal.primary, 0.12))
+                        .text_size(px(FS_EYEBROW))
+                        .text_color(pal.fg)
+                        .child("Validating Bot Token with Discord…"),
+                );
+            } else if let Some(st) = status {
+                let (bg, fg, text) = match st {
+                    Ok(msg) => (Palette::alpha(pal.primary, 0.14), pal.fg, msg),
+                    Err(msg) => (Palette::alpha(pal.danger, 0.16), pal.danger, msg),
+                };
+                form = form.child(
+                    div()
+                        .px(px(10.0))
+                        .py(px(7.0))
+                        .rounded(px(8.0))
+                        .bg(bg)
+                        .text_size(px(FS_EYEBROW))
+                        .text_color(fg)
+                        .child(text),
+                );
+            }
+
+            let test_e = entity.clone();
+            let cancel_e = entity.clone();
+            let save_e = entity;
+            form.child(
+                div()
+                    .pt(px(4.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(pill_btn(
+                        "dc-test",
+                        if testing { "Testing…" } else { "Test Token" },
+                        false,
+                        pal,
+                        move |_, cx| {
+                            test_e.update(cx, |a, cx| a.test_discord_modal(cx));
+                        },
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.0))
+                            .child(pill_btn("dc-cancel", "Cancel", false, pal, move |_, cx| {
+                                cancel_e.update(cx, |a, cx| {
+                                    a.modal_input.reset();
+                                    a.modal_text_undo.clear();
+                                    a.modal = None;
+                                    cx.notify();
+                                });
+                            }))
+                            .child(pill_btn("dc-save", "Save", true, pal, move |_, cx| {
+                                save_e.update(cx, |a, cx| a.save_discord_modal(cx));
+                            })),
                     ),
             )
         }

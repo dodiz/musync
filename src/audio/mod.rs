@@ -20,6 +20,7 @@ use symphonia::core::units::Time;
 
 use crate::audio::dsp::DspState;
 use crate::audio::stream::{StreamCancelHandle, open_remote_media_source};
+use crate::discord::audio_tap::DiscordPcmTap;
 use crate::models::{AppSettings, Track};
 
 #[derive(Clone, Debug)]
@@ -45,8 +46,9 @@ pub enum AudioCmd {
     Pause,
     Seek(f64),
     Stop,
-    UpdateSettings(AppSettings),
+    UpdateSettings(Box<AppSettings>),
     UpdateRgScale(f32),
+    SetLocalMutedForDiscord(bool),
 }
 
 pub enum AudioEvent {
@@ -60,12 +62,124 @@ struct SharedAudio {
     pcm: VecDeque<f32>, // interleaved stereo L, R at device sample rate
     playing: bool,
     eof: bool,
-    current_gain: f32,
-    target_gain: f32,
+    rg_scale: f32,
+    current_rg_gain: f32,
+    local_volume: f32,
+    current_local_vol: f32,
+    local_muted_for_discord: bool,
     dsp: DspState,
     frames_played: u64,
     sample_rate: u32,
     seek_base_frames: u64,
+}
+
+struct AudioCallbackCtx {
+    shared: Arc<Mutex<SharedAudio>>,
+    pos_cb: Arc<AtomicU64>,
+    playing_cb: Arc<AtomicBool>,
+    ended_tx: Sender<AudioEvent>,
+    sent_ended_cb: Arc<AtomicBool>,
+    discord_tap: Arc<DiscordPcmTap>,
+}
+
+fn process_audio_block(
+    ctx: &AudioCallbackCtx,
+    frame_count: usize,
+    channels: usize,
+    mut local_out: Option<&mut [f32]>,
+    tap_scratch: &mut Vec<f32>,
+) {
+    let tap_connected = ctx.discord_tap.is_connected();
+    tap_scratch.clear();
+    let (sample_rate, ended_now) = {
+        let mut st = ctx.shared.lock();
+        let playing = st.playing;
+        let sample_rate = st.sample_rate;
+        let target_rg = if playing { st.rg_scale } else { 0.0 };
+        let target_local = if st.local_muted_for_discord {
+            0.0
+        } else {
+            st.local_volume
+        };
+        let ramp = 1.0 / (sample_rate as f32 * 0.005).max(1.0); // ~5 ms click-free ramp
+
+        for frame_idx in 0..frame_count {
+            let (raw_l, raw_r) = if (playing || st.current_rg_gain > 0.001) && st.pcm.len() >= 2 {
+                let l = st.pcm.pop_front().unwrap_or(0.0);
+                let r = st.pcm.pop_front().unwrap_or(0.0);
+                if playing {
+                    st.frames_played += 1;
+                }
+                (l, r)
+            } else {
+                (0.0, 0.0)
+            };
+
+            if st.current_rg_gain < target_rg {
+                st.current_rg_gain = (st.current_rg_gain + ramp).min(target_rg);
+            } else if st.current_rg_gain > target_rg {
+                st.current_rg_gain = (st.current_rg_gain - ramp).max(target_rg);
+            }
+
+            if st.current_local_vol < target_local {
+                st.current_local_vol = (st.current_local_vol + ramp).min(target_local);
+            } else if st.current_local_vol > target_local {
+                st.current_local_vol = (st.current_local_vol - ramp).max(target_local);
+            }
+
+            let rg_gain = st.current_rg_gain;
+            let (dsp_l, dsp_r) = st.dsp.process_frame(raw_l, raw_r, rg_gain);
+
+            if tap_connected && (playing || rg_gain > 0.001) {
+                tap_scratch.push(dsp_l);
+                tap_scratch.push(dsp_r);
+            }
+
+            if let Some(out) = local_out.as_deref_mut() {
+                let local_vol = st.current_local_vol;
+                let l = (dsp_l * local_vol).clamp(-1.0, 1.0);
+                let r = (dsp_r * local_vol).clamp(-1.0, 1.0);
+                let base = frame_idx * channels.max(1);
+                if base < out.len() {
+                    out[base] = l;
+                }
+                if channels >= 2 && base + 1 < out.len() {
+                    out[base + 1] = r;
+                }
+                for ch in 2..channels {
+                    if base + ch < out.len() {
+                        out[base + ch] = 0.5 * (l + r);
+                    }
+                }
+            }
+        }
+
+        let total_frames = st.seek_base_frames + st.frames_played;
+        ctx.pos_cb.store(
+            ((total_frames as f64 / sample_rate as f64) * 1000.0) as u64,
+            Ordering::Relaxed,
+        );
+
+        let ended = if playing && st.eof && st.pcm.len() < 2 {
+            st.playing = false;
+            ctx.playing_cb.store(false, Ordering::Relaxed);
+            !ctx.sent_ended_cb.swap(true, Ordering::Relaxed)
+        } else {
+            if st.pcm.len() >= 2 {
+                ctx.sent_ended_cb.store(false, Ordering::Relaxed);
+            }
+            false
+        };
+        (sample_rate, ended)
+    };
+
+    if tap_connected && !tap_scratch.is_empty() {
+        ctx.discord_tap.push_stereo_frames(tap_scratch, sample_rate);
+    }
+    if ended_now {
+        ctx.discord_tap.set_playing(false);
+        let _ = ctx.ended_tx.send(AudioEvent::Ended);
+    }
 }
 
 #[allow(dead_code)]
@@ -78,6 +192,7 @@ pub struct AudioEngine {
     duration_ms: Arc<AtomicU64>,
     volume_bits: Arc<AtomicU32>,
     active_stream_cancel: Arc<Mutex<Option<StreamCancelHandle>>>,
+    discord_tap: Arc<DiscordPcmTap>,
     _stream_guard: Arc<Mutex<Option<cpal::Stream>>>,
 }
 
@@ -94,12 +209,16 @@ impl AudioEngine {
             .map(|c| (c.sample_rate(), c.channels()))
             .unwrap_or((48000, 2));
 
+        let init_vol = effective_volume(settings.volume, settings.exponential_volume);
         let shared = Arc::new(Mutex::new(SharedAudio {
             pcm: VecDeque::with_capacity(dev_sr as usize * 4),
             playing: false,
             eof: false,
-            current_gain: 0.0,
-            target_gain: effective_volume(settings.volume, settings.exponential_volume),
+            rg_scale: 1.0,
+            current_rg_gain: 0.0,
+            local_volume: init_vol,
+            current_local_vol: init_vol,
+            local_muted_for_discord: false,
             dsp: DspState::new(dev_sr, settings),
             frames_played: 0,
             sample_rate: dev_sr,
@@ -109,81 +228,33 @@ impl AudioEngine {
         let is_playing = Arc::new(AtomicBool::new(false));
         let position_ms = Arc::new(AtomicU64::new(0));
         let duration_ms = Arc::new(AtomicU64::new(0));
-        let volume_bits = Arc::new(AtomicU32::new(
-            effective_volume(settings.volume, settings.exponential_volume).to_bits(),
-        ));
+        let volume_bits = Arc::new(AtomicU32::new(init_vol.to_bits()));
         let active_stream_cancel: Arc<Mutex<Option<StreamCancelHandle>>> =
             Arc::new(Mutex::new(None));
+        let discord_tap = Arc::new(DiscordPcmTap::new());
         let stream_guard: Arc<Mutex<Option<cpal::Stream>>> = Arc::new(Mutex::new(None));
+        let sent_ended = Arc::new(AtomicBool::new(false));
 
         if let Some(dev) = device
             && let Ok(cfg) = dev.default_output_config()
         {
             let channels = cfg.channels() as usize;
-            let sample_rate = cfg.sample_rate();
-            let shared_cb = Arc::clone(&shared);
-            let pos_cb = Arc::clone(&position_ms);
-            let playing_cb = Arc::clone(&is_playing);
-            let ended_tx = event_tx.clone();
-            let sent_ended = Arc::new(AtomicBool::new(false));
-            let sent_ended_cb = Arc::clone(&sent_ended);
+            let ctx = AudioCallbackCtx {
+                shared: Arc::clone(&shared),
+                pos_cb: Arc::clone(&position_ms),
+                playing_cb: Arc::clone(&is_playing),
+                ended_tx: event_tx.clone(),
+                sent_ended_cb: Arc::clone(&sent_ended),
+                discord_tap: Arc::clone(&discord_tap),
+            };
+            let mut tap_scratch = Vec::with_capacity(cfg.sample_rate() as usize / 10);
 
             let stream_config: cpal::StreamConfig = cfg.into();
             let stream_res = dev.build_output_stream(
                 stream_config,
                 move |out: &mut [f32], _| {
-                    let mut st = shared_cb.lock();
-                    let playing = st.playing;
-                    let target = if playing { st.target_gain } else { 0.0 };
-                    let ramp = 1.0 / (sample_rate as f32 * 0.005).max(1.0); // ~5 ms click-free ramp
-
-                    for frame in out.chunks_mut(channels.max(1)) {
-                        let (raw_l, raw_r) =
-                            if (playing || st.current_gain > 0.001) && st.pcm.len() >= 2 {
-                                let l = st.pcm.pop_front().unwrap_or(0.0);
-                                let r = st.pcm.pop_front().unwrap_or(0.0);
-                                if playing {
-                                    st.frames_played += 1;
-                                }
-                                (l, r)
-                            } else {
-                                (0.0, 0.0)
-                            };
-
-                        if st.current_gain < target {
-                            st.current_gain = (st.current_gain + ramp).min(target);
-                        } else if st.current_gain > target {
-                            st.current_gain = (st.current_gain - ramp).max(target);
-                        }
-
-                        let gain = st.current_gain;
-                        let (l, r) = st.dsp.process_frame(raw_l, raw_r, gain);
-                        if !frame.is_empty() {
-                            frame[0] = l;
-                        }
-                        if frame.len() >= 2 {
-                            frame[1] = r;
-                        }
-                        for ch in frame.iter_mut().skip(2) {
-                            *ch = 0.5 * (l + r);
-                        }
-                    }
-
-                    let total_frames = st.seek_base_frames + st.frames_played;
-                    pos_cb.store(
-                        ((total_frames as f64 / st.sample_rate as f64) * 1000.0) as u64,
-                        Ordering::Relaxed,
-                    );
-
-                    if playing && st.eof && st.pcm.len() < 2 {
-                        st.playing = false;
-                        playing_cb.store(false, Ordering::Relaxed);
-                        if !sent_ended_cb.swap(true, Ordering::Relaxed) {
-                            let _ = ended_tx.send(AudioEvent::Ended);
-                        }
-                    } else if st.pcm.len() >= 2 {
-                        sent_ended_cb.store(false, Ordering::Relaxed);
-                    }
+                    let frame_count = out.len() / channels.max(1);
+                    process_audio_block(&ctx, frame_count, channels, Some(out), &mut tap_scratch);
                 },
                 |err| {
                     eprintln!("[audio] cpal error: {err}");
@@ -197,12 +268,40 @@ impl AudioEngine {
             }
         }
 
+        // Headless fallback pacer when no local audio output device is available
+        if stream_guard.lock().is_none() {
+            let ctx = AudioCallbackCtx {
+                shared: Arc::clone(&shared),
+                pos_cb: Arc::clone(&position_ms),
+                playing_cb: Arc::clone(&is_playing),
+                ended_tx: event_tx.clone(),
+                sent_ended_cb: Arc::clone(&sent_ended),
+                discord_tap: Arc::clone(&discord_tap),
+            };
+            std::thread::spawn(move || {
+                let mut tap_scratch = Vec::with_capacity(2048);
+                let step = Duration::from_millis(20);
+                let frames_per_tick = (dev_sr as usize / 50).max(1);
+                loop {
+                    std::thread::sleep(step);
+                    let active = {
+                        let st = ctx.shared.lock();
+                        st.playing || st.current_rg_gain > 0.001
+                    };
+                    if active {
+                        process_audio_block(&ctx, frames_per_tick, 2, None, &mut tap_scratch);
+                    }
+                }
+            });
+        }
+
         // Dedicated decode + FFT thread
         let shared_dec = Arc::clone(&shared);
         let is_playing_dec = Arc::clone(&is_playing);
         let pos_dec = Arc::clone(&position_ms);
         let dur_dec = Arc::clone(&duration_ms);
         let cancel_dec = Arc::clone(&active_stream_cancel);
+        let tap_dec = Arc::clone(&discord_tap);
         let initial_settings = settings.clone();
 
         std::thread::spawn(move || {
@@ -212,7 +311,8 @@ impl AudioEngine {
             let mut resample_frac = 0.0f64;
 
             let update_target_gain = |st: &mut SharedAudio, s: &AppSettings, rg: f32| {
-                st.target_gain = effective_volume(s.volume, s.exponential_volume) * rg;
+                st.rg_scale = rg;
+                st.local_volume = effective_volume(s.volume, s.exponential_volume);
             };
 
             loop {
@@ -228,6 +328,8 @@ impl AudioEngine {
                             rg_scale = rg;
                             resample_frac = 0.0;
                             drop(decoder_state.take());
+                            tap_dec.flush();
+                            tap_dec.set_playing(autoplay);
                             {
                                 let mut st = shared_dec.lock();
                                 st.pcm.clear();
@@ -264,31 +366,42 @@ impl AudioEngine {
                                         st.playing = false;
                                         st.eof = false;
                                         is_playing_dec.store(false, Ordering::Relaxed);
+                                        tap_dec.set_playing(false);
                                         let _ = event_tx.send(AudioEvent::Error(msg));
                                     }
                                 }
                             }
                         }
                         AudioCmd::Play => {
-                            let mut st = shared_dec.lock();
-                            st.playing = true;
-                            update_target_gain(&mut st, &cur_settings, rg_scale);
+                            {
+                                let mut st = shared_dec.lock();
+                                st.playing = true;
+                                update_target_gain(&mut st, &cur_settings, rg_scale);
+                            }
                             is_playing_dec.store(true, Ordering::Relaxed);
+                            tap_dec.set_playing(true);
                         }
                         AudioCmd::Pause => {
-                            let mut st = shared_dec.lock();
-                            st.playing = false;
+                            {
+                                let mut st = shared_dec.lock();
+                                st.playing = false;
+                            }
                             is_playing_dec.store(false, Ordering::Relaxed);
+                            tap_dec.set_playing(false);
                         }
                         AudioCmd::Stop => {
                             pending_seek = None;
                             decoder_state = None;
-                            let mut st = shared_dec.lock();
-                            st.playing = false;
-                            st.eof = false;
-                            st.pcm.clear();
-                            st.frames_played = 0;
-                            st.seek_base_frames = 0;
+                            tap_dec.flush();
+                            tap_dec.set_playing(false);
+                            {
+                                let mut st = shared_dec.lock();
+                                st.playing = false;
+                                st.eof = false;
+                                st.pcm.clear();
+                                st.frames_played = 0;
+                                st.seek_base_frames = 0;
+                            }
                             is_playing_dec.store(false, Ordering::Relaxed);
                             pos_dec.store(0, Ordering::Relaxed);
                         }
@@ -296,7 +409,7 @@ impl AudioEngine {
                             pending_seek = Some(sec.max(0.0));
                         }
                         AudioCmd::UpdateSettings(next) => {
-                            cur_settings = next;
+                            cur_settings = *next;
                             let mut st = shared_dec.lock();
                             st.dsp.apply_settings(&cur_settings);
                             update_target_gain(&mut st, &cur_settings, rg_scale);
@@ -306,6 +419,10 @@ impl AudioEngine {
                             let mut st = shared_dec.lock();
                             update_target_gain(&mut st, &cur_settings, rg_scale);
                         }
+                        AudioCmd::SetLocalMutedForDiscord(muted) => {
+                            let mut st = shared_dec.lock();
+                            st.local_muted_for_discord = muted;
+                        }
                     }
                 }
 
@@ -314,6 +431,7 @@ impl AudioEngine {
                 {
                     let clamped = target.min(sess.duration_sec.max(target));
                     sess.seek(clamped);
+                    tap_dec.flush();
                     let mut st = shared_dec.lock();
                     st.pcm.clear();
                     st.eof = false;
@@ -374,8 +492,17 @@ impl AudioEngine {
             duration_ms,
             volume_bits,
             active_stream_cancel,
+            discord_tap,
             _stream_guard: stream_guard,
         }
+    }
+
+    pub fn discord_tap(&self) -> Arc<DiscordPcmTap> {
+        Arc::clone(&self.discord_tap)
+    }
+
+    pub fn set_local_muted_for_discord(&self, muted: bool) {
+        let _ = self.cmd_tx.send(AudioCmd::SetLocalMutedForDiscord(muted));
     }
 
     pub fn load(&self, source: AudioSource, track: &Track, settings: &AppSettings, autoplay: bool) {
@@ -420,7 +547,9 @@ impl AudioEngine {
             effective_volume(settings.volume, settings.exponential_volume).to_bits(),
             Ordering::Relaxed,
         );
-        let _ = self.cmd_tx.send(AudioCmd::UpdateSettings(settings.clone()));
+        let _ = self
+            .cmd_tx
+            .send(AudioCmd::UpdateSettings(Box::new(settings.clone())));
     }
 
     pub fn update_rg_scale(&self, track: Option<&Track>, settings: &AppSettings) {

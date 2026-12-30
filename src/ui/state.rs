@@ -14,14 +14,19 @@ use crate::audio::stream::{clear_stream_cache, stream_cache_size_bytes};
 use crate::audio::{AudioEngine, AudioEvent, AudioSource};
 use crate::cover_cache::CoverCache;
 use crate::db::{Store, now_ms};
+use crate::discord::{
+    DiscordBotStatus, DiscordCommand, DiscordEvent, DiscordManager, DiscordUiState,
+    NowPlayingSnapshot,
+};
 use crate::library::{
     LibrarySnapshot, ScanEvent, ScannerCmd, ScannerHandle, make_local_source, make_subsonic_source,
     spawn_scanner,
 };
 use crate::lyrics::ParsedLyrics;
 use crate::models::{
-    AppFont, AppSettings, AppTheme, EQ_FREQS, PinnedItem, Playlist, PlaylistOrigin, RepeatMode,
-    ReplayGainMode, Source, SourceKind, Track, sort_playlists_mru,
+    AppFont, AppSettings, AppTheme, DiscordOutputMode, EQ_FREQS, NowPlayingPostMode, PinnedItem,
+    Playlist, PlaylistOrigin, RepeatMode, ReplayGainMode, SlashAccessMode, Source, SourceKind,
+    Track, format_time, sort_playlists_mru,
 };
 use crate::mpris::{MprisCommand, MprisHandle};
 use crate::playlist::{is_playlist_filename, sanitize_playlist_filename, serialize_m3u8};
@@ -254,6 +259,12 @@ pub struct AddSourceMenuState {
 }
 
 #[derive(Clone, Debug)]
+pub struct DiscordMenuState {
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Clone, Debug)]
 #[allow(clippy::enum_variant_names)]
 pub enum ModalState {
     NewPlaylist {
@@ -284,6 +295,15 @@ pub enum ModalState {
         username: String,
         password: String,
         legacy_auth: bool,
+        active_field: usize,
+        testing: bool,
+        status: Option<Result<String, String>>,
+    },
+    DiscordConfig {
+        bot_token: String,
+        rpc_app_id: String,
+        webhook_url: String,
+        allowed_user_ids: String,
         active_field: usize,
         testing: bool,
         status: Option<Result<String, String>>,
@@ -637,6 +657,9 @@ pub struct MusyncApp {
     pub playlist_menu: Option<PlaylistMenuState>,
     pub tab_menu: Option<TabMenuState>,
     pub add_source_menu: Option<AddSourceMenuState>,
+    pub discord_menu: Option<DiscordMenuState>,
+    pub discord: DiscordManager,
+    pub discord_ui: DiscordUiState,
     pub modal: Option<ModalState>,
     pub toast: Option<Toast>,
     pub last_mpris_sync: Instant,
@@ -685,6 +708,7 @@ impl MusyncApp {
         let (folder_pick_tx, folder_pick_rx) = unbounded::<std::path::PathBuf>();
         let covers = CoverCache::new(Arc::clone(&store));
         let stream_cache_bytes = stream_cache_size_bytes();
+        let discord = DiscordManager::new(audio.discord_tap(), &settings.discord);
 
         let (tray_tx, tray_rx) = unbounded();
         let tray = TrayHandle::spawn(tray_tx);
@@ -832,6 +856,9 @@ impl MusyncApp {
             playlist_menu: None,
             tab_menu: None,
             add_source_menu: None,
+            discord_menu: None,
+            discord,
+            discord_ui: DiscordUiState::default(),
             modal: None,
             toast: None,
             last_mpris_sync: Instant::now(),
@@ -911,6 +938,7 @@ impl MusyncApp {
             self.playlist_menu = None;
             self.tab_menu = None;
             self.add_source_menu = None;
+            self.discord_menu = None;
             self.page_scroll
                 .set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
             self.list_scroll
@@ -937,6 +965,7 @@ impl MusyncApp {
             self.playlist_menu = None;
             self.tab_menu = None;
             self.add_source_menu = None;
+            self.discord_menu = None;
             cx.notify();
         }
     }
@@ -954,6 +983,7 @@ impl MusyncApp {
             self.playlist_menu = None;
             self.tab_menu = None;
             self.add_source_menu = None;
+            self.discord_menu = None;
             cx.notify();
         }
     }
@@ -1358,6 +1388,7 @@ impl MusyncApp {
         self.context_menu = None;
         self.playlist_menu = None;
         self.tab_menu = None;
+        self.discord_menu = None;
         self.add_source_menu = Some(AddSourceMenuState {
             x,
             y,
@@ -3235,6 +3266,7 @@ impl MusyncApp {
         self.context_menu = None;
         self.tab_menu = None;
         self.add_source_menu = None;
+        self.discord_menu = None;
         self.playlist_menu = Some(PlaylistMenuState {
             x,
             y,
@@ -3250,6 +3282,7 @@ impl MusyncApp {
         self.context_menu = None;
         self.playlist_menu = None;
         self.add_source_menu = None;
+        self.discord_menu = None;
         self.tab_menu = Some(TabMenuState {
             x,
             y,
@@ -3415,6 +3448,7 @@ impl MusyncApp {
         self.playlist_menu = None;
         self.tab_menu = None;
         self.add_source_menu = None;
+        self.discord_menu = None;
         self.context_menu = Some(ContextMenuState {
             x,
             y,
@@ -3451,6 +3485,7 @@ impl MusyncApp {
         self.playlist_menu = None;
         self.tab_menu = None;
         self.add_source_menu = None;
+        self.discord_menu = None;
         self.submenu_scroll
             .set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
         self.submenu_spring.reset();
@@ -3481,6 +3516,7 @@ impl MusyncApp {
         self.playlist_menu = None;
         self.tab_menu = None;
         self.add_source_menu = None;
+        self.discord_menu = None;
         self.context_menu = Some(ContextMenuState {
             x,
             y,
@@ -4308,6 +4344,406 @@ impl MusyncApp {
         cx.notify();
     }
 
+    pub fn sync_discord_output_mute(&self) {
+        let should_mute_local = self.discord_ui.active_voice.is_some()
+            && self.settings.discord.output_mode == DiscordOutputMode::DiscordOnly;
+        self.audio.set_local_muted_for_discord(should_mute_local);
+    }
+
+    pub fn toggle_discord_menu(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
+        self.search_focused = false;
+        self.search_input.clear_selection(&self.search_query);
+        self.context_menu = None;
+        self.playlist_menu = None;
+        self.tab_menu = None;
+        self.add_source_menu = None;
+        if self.discord_menu.is_some() {
+            self.discord_menu = None;
+        } else {
+            self.discord_menu = Some(DiscordMenuState { x, y });
+        }
+        cx.notify();
+    }
+
+    pub fn open_discord_config_modal(&mut self, cx: &mut Context<Self>) {
+        self.discord_menu = None;
+        self.modal_input.focus_end(&self.settings.discord.bot_token);
+        self.modal_text_undo.clear();
+        self.modal = Some(ModalState::DiscordConfig {
+            bot_token: self.settings.discord.bot_token.clone(),
+            rpc_app_id: self.settings.discord.rpc_app_id.clone(),
+            webhook_url: self.settings.discord.webhook_url.clone(),
+            allowed_user_ids: self.settings.discord.allowed_user_ids.clone(),
+            active_field: 0,
+            testing: false,
+            status: None,
+        });
+        cx.notify();
+    }
+
+    pub fn focus_discord_field(&mut self, field: usize, cx: &mut Context<Self>) {
+        if let Some(ModalState::DiscordConfig {
+            bot_token,
+            rpc_app_id,
+            webhook_url,
+            allowed_user_ids,
+            active_field,
+            ..
+        }) = &mut self.modal
+        {
+            *active_field = field.min(3);
+            let val = match *active_field {
+                0 => bot_token.as_str(),
+                1 => rpc_app_id.as_str(),
+                2 => webhook_url.as_str(),
+                _ => allowed_user_ids.as_str(),
+            };
+            self.modal_input.focus_end(val);
+            self.modal_text_undo.clear();
+            cx.notify();
+        }
+    }
+
+    pub fn test_discord_modal(&mut self, cx: &mut Context<Self>) {
+        let Some(ModalState::DiscordConfig {
+            bot_token,
+            testing,
+            status,
+            ..
+        }) = &mut self.modal
+        else {
+            return;
+        };
+        if *testing {
+            return;
+        }
+        *testing = true;
+        *status = None;
+        self.discord.test_bot_token(bot_token.clone());
+        cx.notify();
+    }
+
+    pub fn save_discord_modal(&mut self, cx: &mut Context<Self>) {
+        let Some(ModalState::DiscordConfig {
+            bot_token,
+            rpc_app_id,
+            webhook_url,
+            allowed_user_ids,
+            ..
+        }) = self.modal.take()
+        else {
+            return;
+        };
+        self.modal_input.reset();
+        self.modal_text_undo.clear();
+        self.settings.discord.bot_token = bot_token.trim().to_string();
+        self.settings.discord.rpc_app_id = rpc_app_id.trim().to_string();
+        self.settings.discord.webhook_url = webhook_url.trim().to_string();
+        self.settings.discord.allowed_user_ids = allowed_user_ids.trim().to_string();
+        self.save_settings();
+        self.discord.apply_settings(&self.settings.discord);
+        self.toast("Discord configuration saved");
+        cx.notify();
+    }
+
+    pub fn set_discord_rpc_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.settings.discord.rpc_enabled = enabled;
+        self.save_settings();
+        self.discord.apply_settings(&self.settings.discord);
+        cx.notify();
+    }
+
+    pub fn set_discord_bot_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if enabled && self.settings.discord.bot_token.trim().is_empty() {
+            self.open_discord_config_modal(cx);
+            self.toast("Enter a Discord Bot Token first");
+            return;
+        }
+        self.settings.discord.bot_enabled = enabled;
+        if !enabled {
+            self.discord_menu = None;
+            self.discord_ui.active_voice = None;
+            self.sync_discord_output_mute();
+        }
+        self.save_settings();
+        self.discord.apply_settings(&self.settings.discord);
+        cx.notify();
+    }
+
+    pub fn set_discord_output_mode(&mut self, mode: DiscordOutputMode, cx: &mut Context<Self>) {
+        self.settings.discord.output_mode = mode;
+        self.save_settings();
+        self.discord.apply_settings(&self.settings.discord);
+        self.sync_discord_output_mute();
+        cx.notify();
+    }
+
+    pub fn set_discord_bot_volume(&mut self, vol: f32, cx: &mut Context<Self>) {
+        self.settings.discord.bot_volume = vol.clamp(0.0, 2.0);
+        self.save_settings();
+        self.discord.apply_settings(&self.settings.discord);
+        cx.notify();
+    }
+
+    pub fn set_discord_slash_access(&mut self, mode: SlashAccessMode, cx: &mut Context<Self>) {
+        self.settings.discord.slash_access = mode;
+        self.save_settings();
+        self.discord.apply_settings(&self.settings.discord);
+        cx.notify();
+    }
+
+    pub fn set_discord_auto_leave(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.settings.discord.auto_leave_empty = enabled;
+        self.save_settings();
+        self.discord.apply_settings(&self.settings.discord);
+        cx.notify();
+    }
+
+    pub fn set_discord_now_playing_mode(
+        &mut self,
+        mode: NowPlayingPostMode,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings.discord.now_playing_mode = mode;
+        self.save_settings();
+        self.discord.apply_settings(&self.settings.discord);
+        cx.notify();
+    }
+
+    pub fn set_discord_now_playing_channel(&mut self, ch_id: Option<u64>, cx: &mut Context<Self>) {
+        self.settings.discord.now_playing_channel_id = ch_id;
+        self.save_settings();
+        self.discord.apply_settings(&self.settings.discord);
+        cx.notify();
+    }
+
+    pub fn set_discord_now_playing_edit_single(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.settings.discord.now_playing_edit_single = enabled;
+        self.save_settings();
+        self.discord.apply_settings(&self.settings.discord);
+        cx.notify();
+    }
+
+    fn current_now_playing_snapshot(&self) -> NowPlayingSnapshot {
+        match &self.current_track {
+            Some(t) => {
+                let c = self.dynamic_accent;
+                let accent_rgb = if let Some(c) = c {
+                    let r = (c.r.clamp(0.0, 1.0) * 255.0).round() as u32;
+                    let g = (c.g.clamp(0.0, 1.0) * 255.0).round() as u32;
+                    let b = (c.b.clamp(0.0, 1.0) * 255.0).round() as u32;
+                    (r << 16) | (g << 8) | b
+                } else {
+                    0x3b82f6
+                };
+                NowPlayingSnapshot {
+                    track_id: t.id.clone(),
+                    title: t.title.clone(),
+                    artist: t.display_artists(),
+                    album: t.album_title.clone(),
+                    duration_sec: self.duration_sec.max(0.0).round() as u64,
+                    position_sec: self.position_sec.max(0.0).round() as u64,
+                    playing: self.playing,
+                    shuffle: self.settings.shuffle,
+                    repeat_label: match self.settings.repeat {
+                        RepeatMode::Off => "Off",
+                        RepeatMode::All => "All",
+                        RepeatMode::One => "One",
+                    }
+                    .to_string(),
+                    source_label: t.source_name.clone(),
+                    accent_rgb,
+                    queue_len: self.queue.len(),
+                    queue_pos: self.queue_index.unwrap_or(0),
+                }
+            }
+            None => NowPlayingSnapshot {
+                track_id: String::new(),
+                title: String::new(),
+                artist: String::new(),
+                album: String::new(),
+                duration_sec: 0,
+                position_sec: 0,
+                playing: false,
+                shuffle: self.settings.shuffle,
+                repeat_label: "Off".into(),
+                source_label: String::new(),
+                accent_rgb: 0x3b82f6,
+                queue_len: 0,
+                queue_pos: 0,
+            },
+        }
+    }
+
+    fn handle_discord_command(&mut self, cmd: DiscordCommand, cx: &mut Context<Self>) {
+        match cmd {
+            DiscordCommand::PlayQuery {
+                query,
+                play_now,
+                reply,
+            } => {
+                let (hits, _, _) = self.library.search(&query);
+                let Some(&idx) = hits.first() else {
+                    let _ = reply.send(format!("No track found matching `{query}`."));
+                    return;
+                };
+                let track = self.library.tracks[idx].clone();
+                let label = format!("**{}** — {}", track.title, track.display_artists());
+                if self.queue.is_empty() || self.current_track.is_none() {
+                    self.play_queue_from(vec![track], 0, None, cx);
+                    let _ = reply.send(format!("Playing {label}"));
+                } else if play_now {
+                    self.enqueue_many(vec![track], true, cx);
+                    self.play_next(cx);
+                    let _ = reply.send(format!("Playing {label}"));
+                } else {
+                    self.enqueue_many(vec![track], false, cx);
+                    let _ = reply.send(format!("Added to queue: {label}"));
+                }
+            }
+            DiscordCommand::SearchQuery { query, reply } => {
+                let (hits, _, _) = self.library.search(&query);
+                if hits.is_empty() {
+                    let _ = reply.send(format!("No tracks found matching `{query}`."));
+                    return;
+                }
+                let lines: Vec<String> = hits
+                    .into_iter()
+                    .take(5)
+                    .enumerate()
+                    .filter_map(|(i, idx)| self.library.tracks.get(idx).map(|t| (i, t)))
+                    .map(|(i, t)| {
+                        format!(
+                            "{}. **{}** — {} · *{}* (`{}`)",
+                            i + 1,
+                            t.title,
+                            t.display_artists(),
+                            t.album_title,
+                            format_time(t.duration)
+                        )
+                    })
+                    .collect();
+                let _ = reply.send(lines.join("\n"));
+            }
+            DiscordCommand::PlayPlaylist {
+                name,
+                shuffle,
+                reply,
+            } => {
+                let q = name.trim().to_lowercase();
+                let all = self.all_playlists();
+                let found = all
+                    .iter()
+                    .find(|p| p.name.to_lowercase() == q)
+                    .or_else(|| all.iter().find(|p| p.name.to_lowercase().contains(&q)))
+                    .cloned();
+                let Some(pl) = found else {
+                    let _ = reply.send(format!("No playlist found matching `{name}`."));
+                    return;
+                };
+                let tracks = self.playlist_tracks(&pl.id);
+                if tracks.is_empty() {
+                    let _ = reply.send(format!("Playlist **{}** is empty.", pl.name));
+                    return;
+                }
+                let count = tracks.len();
+                let src = PlaybackSource::Playlist(pl.id);
+                if shuffle {
+                    self.shuffle_play_source(src, tracks, cx);
+                    let _ = reply.send(format!("Shuffling **{}** ({count} tracks)", pl.name));
+                } else {
+                    self.play_queue_from(tracks, 0, Some(src), cx);
+                    let _ = reply.send(format!("Playing **{}** ({count} tracks)", pl.name));
+                }
+            }
+            DiscordCommand::TogglePause { reply } => {
+                if self.current_track.is_none() {
+                    let _ = reply.send("Nothing is playing right now.".into());
+                    return;
+                }
+                self.toggle_play(cx);
+                let _ = reply.send(if self.playing {
+                    "Resumed playback.".into()
+                } else {
+                    "Paused playback.".into()
+                });
+            }
+            DiscordCommand::Skip { reply } => {
+                if self.queue.is_empty() {
+                    let _ = reply.send("Queue is empty.".into());
+                    return;
+                }
+                self.play_next(cx);
+                if self.playing
+                    && let Some(cur) = &self.current_track
+                {
+                    let _ = reply.send(format!(
+                        "Skipped to **{}** — {}",
+                        cur.title,
+                        cur.display_artists()
+                    ));
+                } else {
+                    let _ = reply.send("Reached the end of the queue.".into());
+                }
+            }
+            DiscordCommand::Prev { reply } => {
+                if self.queue.is_empty() {
+                    let _ = reply.send("Queue is empty.".into());
+                    return;
+                }
+                self.play_prev(cx);
+                if let Some(cur) = &self.current_track {
+                    let _ = reply.send(format!(
+                        "Playing **{}** — {}",
+                        cur.title,
+                        cur.display_artists()
+                    ));
+                }
+            }
+            DiscordCommand::GetQueue { reply } => {
+                if self.queue.is_empty() {
+                    let _ = reply.send("Queue is empty.".into());
+                    return;
+                }
+                let start = self.queue_index.unwrap_or(0);
+                let end = (start + 10).min(self.queue.len());
+                let mut lines = Vec::new();
+                for i in start..end {
+                    let t = &self.queue[i];
+                    let prefix = if Some(i) == self.queue_index {
+                        "▶"
+                    } else {
+                        "·"
+                    };
+                    lines.push(format!(
+                        "{prefix} `{}.` **{}** — {} (`{}`)",
+                        i + 1,
+                        t.title,
+                        t.display_artists(),
+                        format_time(t.duration)
+                    ));
+                }
+                if end < self.queue.len() {
+                    lines.push(format!("*…and {} more*", self.queue.len() - end));
+                }
+                let _ = reply.send(lines.join("\n"));
+            }
+            DiscordCommand::GetNowPlaying { reply } => {
+                let _ = reply.send(self.current_now_playing_snapshot());
+            }
+            DiscordCommand::ToggleShuffle { reply } => {
+                self.settings.shuffle = !self.settings.shuffle;
+                self.save_settings();
+                cx.notify();
+                let _ = reply.send(if self.settings.shuffle {
+                    "Shuffle on.".into()
+                } else {
+                    "Shuffle off.".into()
+                });
+            }
+        }
+    }
+
     fn sync_desktop_meta(&mut self, force_meta: bool) {
         let (title, artist, album, dur, cover_path) = match &self.current_track {
             Some(t) => (
@@ -4752,6 +5188,58 @@ impl MusyncApp {
             }
         }
 
+        // Poll Discord events & slash commands
+        while let Ok(ev) = self.discord.event_rx.try_recv() {
+            match ev {
+                DiscordEvent::StatusChanged(status) => {
+                    if let DiscordBotStatus::Connected { ref app_id, .. } = status {
+                        self.discord.set_detected_app_id(app_id.clone());
+                    }
+                    self.discord_ui.status = status;
+                    dirty = true;
+                }
+                DiscordEvent::GuildsUpdated(guilds) => {
+                    self.discord_ui.guilds = guilds;
+                    dirty = true;
+                }
+                DiscordEvent::VoiceConnected {
+                    guild_id,
+                    channel_id,
+                    channel_name,
+                    guild_name,
+                } => {
+                    self.discord_ui.active_voice =
+                        Some((guild_id, channel_id, channel_name, guild_name));
+                    self.sync_discord_output_mute();
+                    dirty = true;
+                }
+                DiscordEvent::VoiceDisconnected(reason) => {
+                    if self.discord_ui.active_voice.take().is_some() {
+                        self.sync_discord_output_mute();
+                        dirty = true;
+                    }
+                    if let Some(msg) = reason {
+                        self.toast(msg);
+                        dirty = true;
+                    }
+                }
+                DiscordEvent::TokenTestResult(res) => {
+                    if let Some(ModalState::DiscordConfig {
+                        testing, status, ..
+                    }) = &mut self.modal
+                    {
+                        *testing = false;
+                        *status = Some(res);
+                        dirty = true;
+                    }
+                }
+            }
+        }
+        while let Ok(cmd) = self.discord.cmd_rx.try_recv() {
+            self.handle_discord_command(cmd, cx);
+            dirty = true;
+        }
+
         // Sleep timer
         if let Some(deadline) = self.sleep_deadline
             && now >= deadline
@@ -4829,6 +5317,20 @@ impl MusyncApp {
         {
             self.sync_desktop_meta(false);
         }
+
+        // Sync Discord Rich Presence, Bot presence & debounced Now Playing posts
+        self.discord.update_playback(
+            self.current_track.as_ref(),
+            self.playing,
+            self.position_sec,
+            self.duration_sec,
+            self.settings.shuffle,
+            self.settings.repeat,
+            self.queue.len(),
+            self.queue_index.unwrap_or(0),
+            self.dynamic_accent,
+        );
+        self.discord.poll_debounced_now_playing();
 
         // Expire toast
         if let Some(t) = &self.toast
@@ -5035,6 +5537,81 @@ impl MusyncApp {
                     cx.notify();
                     return;
                 }
+                ModalState::DiscordConfig {
+                    mut bot_token,
+                    mut rpc_app_id,
+                    mut webhook_url,
+                    mut allowed_user_ids,
+                    mut active_field,
+                    testing,
+                    mut status,
+                } => {
+                    if key == "tab" {
+                        active_field = if mods.shift {
+                            (active_field + 3) % 4
+                        } else {
+                            (active_field + 1) % 4
+                        };
+                        let val = match active_field {
+                            0 => bot_token.as_str(),
+                            1 => rpc_app_id.as_str(),
+                            2 => webhook_url.as_str(),
+                            _ => allowed_user_ids.as_str(),
+                        };
+                        self.modal_input.focus_end(val);
+                        self.modal_text_undo.clear();
+                        self.modal = Some(ModalState::DiscordConfig {
+                            bot_token,
+                            rpc_app_id,
+                            webhook_url,
+                            allowed_user_ids,
+                            active_field,
+                            testing,
+                            status,
+                        });
+                        cx.notify();
+                        return;
+                    }
+                    if key == "enter" {
+                        self.modal = Some(ModalState::DiscordConfig {
+                            bot_token,
+                            rpc_app_id,
+                            webhook_url,
+                            allowed_user_ids,
+                            active_field,
+                            testing,
+                            status,
+                        });
+                        self.save_discord_modal(cx);
+                        return;
+                    }
+                    let target = match active_field {
+                        0 => &mut bot_token,
+                        1 => &mut rpc_app_id,
+                        2 => &mut webhook_url,
+                        _ => &mut allowed_user_ids,
+                    };
+                    if apply_text_input_key(
+                        target,
+                        &mut self.modal_input,
+                        &mut self.modal_text_undo,
+                        ev,
+                        cx,
+                    ) {
+                        status = None;
+                    }
+                    self.modal = Some(ModalState::DiscordConfig {
+                        bot_token,
+                        rpc_app_id,
+                        webhook_url,
+                        allowed_user_ids,
+                        active_field,
+                        testing,
+                        status,
+                    });
+                    cx.notify();
+                    return;
+                }
             }
         }
 
@@ -5117,6 +5694,7 @@ impl MusyncApp {
                 || self.playlist_menu.take().is_some()
                 || self.tab_menu.take().is_some()
                 || self.add_source_menu.take().is_some()
+                || self.discord_menu.take().is_some()
             {
                 cx.notify();
                 return;

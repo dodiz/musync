@@ -351,6 +351,99 @@ impl AppTheme {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DiscordOutputMode {
+    #[default]
+    DiscordOnly,
+    Both,
+}
+
+impl DiscordOutputMode {
+    pub const ALL: [Self; 2] = [Self::DiscordOnly, Self::Both];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::DiscordOnly => "Discord Only",
+            Self::Both => "Discord + Local",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SlashAccessMode {
+    #[default]
+    VoiceChannelOnly,
+    Everyone,
+    Allowlist,
+}
+
+impl SlashAccessMode {
+    pub const ALL: [Self; 3] = [Self::VoiceChannelOnly, Self::Everyone, Self::Allowlist];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::VoiceChannelOnly => "Voice Channel",
+            Self::Everyone => "Everyone",
+            Self::Allowlist => "Allowlist",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NowPlayingPostMode {
+    #[default]
+    Off,
+    BotChannel,
+    Webhook,
+}
+
+impl NowPlayingPostMode {
+    pub const ALL: [Self; 3] = [Self::Off, Self::BotChannel, Self::Webhook];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::BotChannel => "Text Channel",
+            Self::Webhook => "Webhook",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiscordSettings {
+    pub rpc_enabled: bool,
+    pub rpc_app_id: String,
+    pub bot_enabled: bool,
+    pub bot_token: String,
+    pub output_mode: DiscordOutputMode,
+    pub bot_volume: f32,
+    pub slash_access: SlashAccessMode,
+    pub allowed_user_ids: String,
+    pub auto_leave_empty: bool,
+    pub now_playing_mode: NowPlayingPostMode,
+    pub now_playing_channel_id: Option<u64>,
+    pub now_playing_edit_single: bool,
+    pub webhook_url: String,
+}
+
+impl Default for DiscordSettings {
+    fn default() -> Self {
+        Self {
+            rpc_enabled: false,
+            rpc_app_id: String::new(),
+            bot_enabled: false,
+            bot_token: String::new(),
+            output_mode: DiscordOutputMode::DiscordOnly,
+            bot_volume: 1.0,
+            slash_access: SlashAccessMode::VoiceChannelOnly,
+            allowed_user_ids: String::new(),
+            auto_leave_empty: true,
+            now_playing_mode: NowPlayingPostMode::Off,
+            now_playing_channel_id: None,
+            now_playing_edit_single: true,
+            webhook_url: String::new(),
+        }
+    }
+}
+
 pub const EQ_FREQS: [f32; 10] = [
     31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
 ];
@@ -384,6 +477,8 @@ pub struct AppSettings {
     pub playlist_last_used: HashMap<String, i64>,
     #[serde(default = "default_stream_cache_mb")]
     pub stream_cache_max_mb: u64,
+    #[serde(default)]
+    pub discord: DiscordSettings,
 }
 
 impl Default for AppSettings {
@@ -408,6 +503,7 @@ impl Default for AppSettings {
             repeat: RepeatMode::Off,
             playlist_last_used: HashMap::new(),
             stream_cache_max_mb: DEFAULT_STREAM_CACHE_MB,
+            discord: DiscordSettings::default(),
         }
     }
 }
