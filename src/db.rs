@@ -517,26 +517,18 @@ impl Store {
         Ok(rows.filter_map(Result::ok).collect())
     }
 
-    pub fn toggle_pin(&self, item: &PinnedItem) -> Result<bool> {
-        let exists: Option<i64> = self
-            .conn
-            .query_row(
-                "SELECT 1 FROM pinned WHERE id = ?1",
-                params![item.id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if exists.is_some() {
-            self.conn
-                .execute("DELETE FROM pinned WHERE id = ?1", params![item.id])?;
-            Ok(false)
-        } else {
-            self.conn.execute(
-                "INSERT INTO pinned (id, title, href, pinned_at) VALUES (?1, ?2, ?3, ?4)",
-                params![item.id, item.title, item.href, now_ms()],
-            )?;
-            Ok(true)
-        }
+    pub fn save_pin(&self, item: &PinnedItem) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO pinned (id, title, href, pinned_at) VALUES (?1, ?2, ?3, ?4)",
+            params![item.id, item.title, item.href, item.pinned_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_pin(&self, id: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM pinned WHERE id = ?1", params![id])?;
+        Ok(())
     }
 }
 
@@ -620,6 +612,34 @@ mod tests {
 
         store.delete_source("src-1").unwrap();
         assert!(store.get_remote_playlists().unwrap().is_empty());
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+    }
+
+    #[test]
+    fn saves_updates_and_deletes_pins() {
+        let path = temp_db_path("pins");
+        let store = Store::open(path.clone()).unwrap();
+        let mut pin = PinnedItem {
+            id: "pin:/playlist/pl-1".into(),
+            title: "Focus".into(),
+            href: "/playlist/pl-1".into(),
+            pinned_at: 12345,
+        };
+        store.save_pin(&pin).unwrap();
+        let loaded = store.get_pinned().unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].title, "Focus");
+        assert_eq!(loaded[0].pinned_at, 12345);
+
+        pin.title = "Deep Focus".into();
+        store.save_pin(&pin).unwrap();
+        assert_eq!(store.get_pinned().unwrap()[0].title, "Deep Focus");
+
+        store.delete_pin(&pin.id).unwrap();
+        assert!(store.get_pinned().unwrap().is_empty());
 
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(format!("{}-wal", path.display()));

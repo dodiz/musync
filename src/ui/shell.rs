@@ -157,6 +157,8 @@ pub fn render_root(
         root = root.child(fullscreen::render_fullscreen(app, pal, cx));
     }
     if let Some(toast) = app.toast.clone() {
+        let show_undo = toast.can_undo && app.undo.can_undo();
+        let undo_e = cx.entity().clone();
         root = root.child(
             div()
                 .absolute()
@@ -168,9 +170,34 @@ pub fn render_root(
                 .bg(pal.card_hover)
                 .border_1()
                 .border_color(pal.border)
+                .flex()
+                .items_center()
+                .gap(px(10.0))
                 .text_size(px(FS_META))
                 .text_color(pal.fg)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
                 .child(toast.message)
+                .when(show_undo, |d| {
+                    d.child(
+                        div()
+                            .id("toast-undo-btn")
+                            .px(px(8.0))
+                            .py(px(3.0))
+                            .rounded(px(6.0))
+                            .bg(Palette::alpha(pal.primary, 0.16))
+                            .text_color(pal.primary)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(Palette::alpha(pal.primary, 0.28)))
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                undo_e.update(cx, |a, cx| a.undo(cx));
+                            })
+                            .child("Undo"),
+                    )
+                })
                 .with_animation(
                     "toast-in",
                     Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
@@ -1128,12 +1155,7 @@ fn render_side_panel(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
             )
             .when(is_queue && !app.queue.is_empty(), |d| {
                 d.child(pill_btn("q-clear", "Clear", false, pal, move |_, cx| {
-                    clear_e.update(cx, |a, cx| {
-                        a.queue.clear();
-                        a.queue_index = None;
-                        a.playback_source = None;
-                        cx.notify();
-                    });
+                    clear_e.update(cx, |a, cx| a.clear_queue(cx));
                 }))
             }),
     );
@@ -2123,6 +2145,7 @@ fn render_modal(
                         .child(pill_btn("m-cancel", "Cancel", false, pal, move |_, cx| {
                             cancel_e.update(cx, |a, cx| {
                                 a.modal_input.reset();
+                                a.modal_text_undo.clear();
                                 a.modal = None;
                                 cx.notify();
                             });
@@ -2130,6 +2153,7 @@ fn render_modal(
                         .child(pill_btn("m-rename", "Save", true, pal, move |_, cx| {
                             save_e.update(cx, |a, cx| {
                                 a.modal_input.reset();
+                                a.modal_text_undo.clear();
                                 a.rename_playlist(&id, name_clone.clone(), cx);
                                 a.modal = None;
                             });
@@ -2294,12 +2318,16 @@ fn render_modal(
                         .gap(px(8.0))
                         .child(pill_btn("m-cancel", "Cancel", false, pal, move |_, cx| {
                             cancel_e.update(cx, |a, cx| {
+                                a.modal_input.reset();
+                                a.modal_text_undo.clear();
                                 a.modal = None;
                                 cx.notify();
                             });
                         }))
                         .child(pill_btn("m-create", "Create", true, pal, move |_, cx| {
                             create_e.update(cx, |a, cx| {
+                                a.modal_input.reset();
+                                a.modal_text_undo.clear();
                                 a.create_playlist(
                                     name_clone.clone(),
                                     tracks_clone.clone(),
@@ -2379,6 +2407,8 @@ fn render_modal(
                                     None,
                                     cx,
                                 );
+                                a.modal_input.reset();
+                                a.modal_text_undo.clear();
                                 a.modal = None;
                             }
                         });
@@ -2405,6 +2435,8 @@ fn render_modal(
                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                             e.update(cx, |a, cx| {
                                 a.add_tracks_to_playlist(&pid, &ts, cx);
+                                a.modal_input.reset();
+                                a.modal_text_undo.clear();
                                 a.modal = None;
                             });
                         })
@@ -2766,6 +2798,7 @@ fn render_modal(
                                 move |_, cx| {
                                     cancel_e.update(cx, |a, cx| {
                                         a.modal_input.reset();
+                                        a.modal_text_undo.clear();
                                         a.modal = None;
                                         cx.notify();
                                     });
@@ -2798,6 +2831,8 @@ fn render_modal(
                 if matches!(a.modal, Some(ModalState::UpdateDownloading { .. })) {
                     return;
                 }
+                a.modal_input.reset();
+                a.modal_text_undo.clear();
                 a.modal = None;
                 cx.notify();
             });

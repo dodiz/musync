@@ -18,6 +18,7 @@ use crate::ui::scroll::smooth_scroll_container;
 use crate::ui::state::{
     FocusZone, LibraryTab, ModalState, MusyncApp, PlaybackSource, Route, SidePanel,
 };
+use crate::ui::undo::SettingCoalesceKey;
 use crate::ui::widgets::{
     DragGhost, cover_tile, empty_state, icon_btn, make_tooltip, pill_btn, playing_wave,
     primary_icon_btn_tip, seek_bar, toggle_switch,
@@ -215,6 +216,7 @@ fn render_library(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>
                         move |_, cx| {
                             new_pl_e.update(cx, |a, cx| {
                                 a.modal_input.reset();
+                                a.modal_text_undo.clear();
                                 a.modal = Some(ModalState::NewPlaylist {
                                     name: String::new(),
                                     tracks: Vec::new(),
@@ -1805,9 +1807,12 @@ fn render_settings(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -
             pal,
             toggle_switch("st-dyn", app.settings.dynamic_color, pal, move |_, cx| {
                 dyn_e.update(cx, |a, cx| {
-                    a.settings.dynamic_color = !a.settings.dynamic_color;
-                    a.save_settings();
-                    cx.notify();
+                    a.mutate_settings(
+                        "Dynamic accent color",
+                        None,
+                        |s| s.dynamic_color = !s.dynamic_color,
+                        cx,
+                    );
                 });
             }),
         ));
@@ -1875,11 +1880,13 @@ fn render_settings(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -
                 20.0,
                 move |rel, _, cx| {
                     preamp_e.update(cx, |a, cx| {
-                        a.settings.replay_gain_preamp_db = (rel * 24.0 - 12.0).round();
-                        a.audio
-                            .update_rg_scale(a.current_track.as_ref(), &a.settings);
-                        a.save_settings();
-                        cx.notify();
+                        let val = (rel * 24.0 - 12.0).round();
+                        a.mutate_settings(
+                            "ReplayGain preamp",
+                            Some(SettingCoalesceKey::ReplayGainPreamp),
+                            |s| s.replay_gain_preamp_db = val,
+                            cx,
+                        );
                     });
                 },
             )),
@@ -1895,10 +1902,13 @@ fn render_settings(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -
                 20.0,
                 move |rel, _, cx| {
                     spd_e.update(cx, |a, cx| {
-                        a.settings.speed = ((0.25 + rel * 2.75) * 20.0).round() / 20.0;
-                        a.audio.update_settings(&a.settings);
-                        a.save_settings();
-                        cx.notify();
+                        let val = ((0.25 + rel * 2.75) * 20.0).round() / 20.0;
+                        a.mutate_settings(
+                            "Playback speed",
+                            Some(SettingCoalesceKey::PlaybackSpeed),
+                            |s| s.speed = val,
+                            cx,
+                        );
                     });
                 },
             )),
@@ -1913,10 +1923,12 @@ fn render_settings(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -
                 pal,
                 move |_, cx| {
                     exp_e.update(cx, |a, cx| {
-                        a.settings.exponential_volume = !a.settings.exponential_volume;
-                        a.audio.update_settings(&a.settings);
-                        a.save_settings();
-                        cx.notify();
+                        a.mutate_settings(
+                            "Exponential volume",
+                            None,
+                            |s| s.exponential_volume = !s.exponential_volume,
+                            cx,
+                        );
                     });
                 },
             ),
@@ -1927,10 +1939,7 @@ fn render_settings(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -
             pal,
             toggle_switch("st-mono", app.settings.mono, pal, move |_, cx| {
                 mono_e.update(cx, |a, cx| {
-                    a.settings.mono = !a.settings.mono;
-                    a.audio.update_settings(&a.settings);
-                    a.save_settings();
-                    cx.notify();
+                    a.mutate_settings("Mono audio", None, |s| s.mono = !s.mono, cx);
                 });
             }),
         ))
@@ -1959,6 +1968,9 @@ fn render_settings(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -
         } else {
             format!("{:.0} Hz", freq)
         };
+        let eq_lbl_dn = format!("EQ {lbl}");
+        let eq_lbl_bar = format!("EQ {lbl}");
+        let eq_lbl_up = format!("EQ {lbl}");
         eq_bands = eq_bands.child(
             div()
                 .flex()
@@ -1979,13 +1991,18 @@ fn render_settings(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -
                     24.0,
                     13.0,
                     move |_, cx| {
+                        let label = eq_lbl_dn.clone();
                         e_down.update(cx, |a, cx| {
-                            if let Some(g) = a.settings.eq_gains.get_mut(i) {
-                                *g = (*g - 1.0).clamp(-12.0, 12.0);
-                                a.audio.update_settings(&a.settings);
-                                a.save_settings();
-                                cx.notify();
-                            }
+                            a.mutate_settings(
+                                label,
+                                Some(SettingCoalesceKey::EqBand(i)),
+                                |s| {
+                                    if let Some(g) = s.eq_gains.get_mut(i) {
+                                        *g = (*g - 1.0).clamp(-12.0, 12.0);
+                                    }
+                                },
+                                cx,
+                            );
                         });
                     },
                 ))
@@ -1995,13 +2012,19 @@ fn render_settings(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -
                     pal,
                     16.0,
                     move |rel, _, cx| {
+                        let label = eq_lbl_bar.clone();
                         e_bar.update(cx, |a, cx| {
-                            if let Some(g) = a.settings.eq_gains.get_mut(i) {
-                                *g = ((rel * 24.0 - 12.0) * 2.0).round() / 2.0;
-                                a.audio.update_settings(&a.settings);
-                                a.save_settings();
-                                cx.notify();
-                            }
+                            let val = ((rel * 24.0 - 12.0) * 2.0).round() / 2.0;
+                            a.mutate_settings(
+                                label,
+                                Some(SettingCoalesceKey::EqBand(i)),
+                                |s| {
+                                    if let Some(g) = s.eq_gains.get_mut(i) {
+                                        *g = val;
+                                    }
+                                },
+                                cx,
+                            );
                         });
                     },
                 )))
@@ -2013,13 +2036,18 @@ fn render_settings(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -
                     24.0,
                     13.0,
                     move |_, cx| {
+                        let label = eq_lbl_up.clone();
                         e_up.update(cx, |a, cx| {
-                            if let Some(g) = a.settings.eq_gains.get_mut(i) {
-                                *g = (*g + 1.0).clamp(-12.0, 12.0);
-                                a.audio.update_settings(&a.settings);
-                                a.save_settings();
-                                cx.notify();
-                            }
+                            a.mutate_settings(
+                                label,
+                                Some(SettingCoalesceKey::EqBand(i)),
+                                |s| {
+                                    if let Some(g) = s.eq_gains.get_mut(i) {
+                                        *g = (*g + 1.0).clamp(-12.0, 12.0);
+                                    }
+                                },
+                                cx,
+                            );
                         });
                     },
                 ))
@@ -2043,10 +2071,7 @@ fn render_settings(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -
             pal,
             toggle_switch("st-eq", app.settings.eq_enabled, pal, move |_, cx| {
                 eq_e.update(cx, |a, cx| {
-                    a.settings.eq_enabled = !a.settings.eq_enabled;
-                    a.audio.update_settings(&a.settings);
-                    a.save_settings();
-                    cx.notify();
+                    a.mutate_settings("Parametric EQ", None, |s| s.eq_enabled = !s.eq_enabled, cx);
                 });
             }),
         ))
@@ -2072,12 +2097,7 @@ fn render_settings(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -
                     false,
                     pal,
                     move |_, cx| {
-                        reset_eq_e.update(cx, |a, cx| {
-                            a.settings.eq_gains = vec![0.0; EQ_FREQS.len()];
-                            a.audio.update_settings(&a.settings);
-                            a.save_settings();
-                            cx.notify();
-                        });
+                        reset_eq_e.update(cx, |a, cx| a.reset_eq(cx));
                     },
                 )),
         ))
@@ -2091,10 +2111,12 @@ fn render_settings(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -
                 pal,
                 move |_, cx| {
                     cf_e.update(cx, |a, cx| {
-                        a.settings.crossfeed_enabled = !a.settings.crossfeed_enabled;
-                        a.audio.update_settings(&a.settings);
-                        a.save_settings();
-                        cx.notify();
+                        a.mutate_settings(
+                            "Headphone crossfeed",
+                            None,
+                            |s| s.crossfeed_enabled = !s.crossfeed_enabled,
+                            cx,
+                        );
                     });
                 },
             ),

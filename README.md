@@ -46,6 +46,8 @@ A fast, minimal desktop music player written in **Rust** with **GPUI**, built fo
 | `gf` `gl` `gs` / `1`–`2` / `Ctrl+,`  | Go to Sources tab / Library / Settings                  |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab`        | Next / previous Library tab                             |
 | `F5` / `Ctrl+R`                      | Sync all sources                                        |
+| `Ctrl+Z`                             | Undo last edit (or text input edit)                     |
+| `Ctrl+Shift+Z` / `Ctrl+Y`            | Redo                                                    |
 | `Backspace` / `Alt+←` / `Alt+→`      | Back / Forward                                          |
 | `Esc`                                | Close menu / fullscreen / clear selection / close panel |
 

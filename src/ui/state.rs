@@ -24,10 +24,15 @@ use crate::models::{
     ReplayGainMode, Source, SourceKind, Track, sort_playlists_mru,
 };
 use crate::mpris::{MprisCommand, MprisHandle};
-use crate::playlist::{sanitize_playlist_filename, serialize_m3u8};
+use crate::playlist::{is_playlist_filename, sanitize_playlist_filename, serialize_m3u8};
 use crate::subsonic::{SubsonicClient, normalize_base_url};
 use crate::theme::Palette;
 use crate::tray::{TrayCommand, TrayHandle, TrayState};
+
+use super::undo::{
+    LocalFilePathInfo, QueueSnapshot, SettingCoalesceKey, SettingsSnapshot, TextEditKind,
+    TextUndoStack, UndoAction, UndoStack,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
@@ -285,6 +290,19 @@ pub enum ModalState {
     },
 }
 
+pub enum CreatePlaylistIntent {
+    UserCreate,
+    RedoCreate {
+        old_id: String,
+    },
+    UndoDelete {
+        old_id: String,
+        last_used: Option<i64>,
+        tab_order_pos: Option<usize>,
+        pinned: Option<PinnedItem>,
+    },
+}
+
 pub enum RemoteOp {
     TestSubsonic {
         editing_id: Option<String>,
@@ -300,6 +318,7 @@ pub enum RemoteOp {
         name: String,
         song_ids: Vec<String>,
         track_ids: Vec<String>,
+        intent: CreatePlaylistIntent,
     },
     PlaylistAdd {
         source: Source,
@@ -351,6 +370,7 @@ pub enum RemoteOpResult {
         remote_id: String,
         name: String,
         track_ids: Vec<String>,
+        intent: CreatePlaylistIntent,
     },
     OpFailed {
         source_id: Option<String>,
@@ -394,6 +414,7 @@ fn spawn_remote_worker() -> (Sender<RemoteOp>, Receiver<RemoteOpResult>) {
                     name,
                     song_ids,
                     track_ids,
+                    intent,
                 } => {
                     let res = SubsonicClient::from_source(&source)
                         .and_then(|c| c.create_playlist(&name, &song_ids));
@@ -405,6 +426,7 @@ fn spawn_remote_worker() -> (Sender<RemoteOp>, Receiver<RemoteOpResult>) {
                                 remote_id,
                                 name,
                                 track_ids,
+                                intent,
                             });
                         }
                         Err(e) => {
@@ -497,10 +519,20 @@ fn spawn_remote_worker() -> (Sender<RemoteOp>, Receiver<RemoteOpResult>) {
     (tx, res_rx)
 }
 
+struct DeletedPlaylistSnapshot {
+    playlist: Playlist,
+    raw_m3u: Option<String>,
+    last_used: Option<i64>,
+    tab_order_pos: Option<usize>,
+    pinned: Option<PinnedItem>,
+    toast_msg: &'static str,
+}
+
 #[derive(Clone, Debug)]
 pub struct Toast {
     pub message: String,
     pub expires_at: Instant,
+    pub can_undo: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -550,7 +582,11 @@ pub struct MusyncApp {
     pub search_query: String,
     pub search_focused: bool,
     pub search_input: InputCursor,
+    pub search_text_undo: TextUndoStack,
     pub modal_input: InputCursor,
+    pub modal_text_undo: TextUndoStack,
+    pub undo: UndoStack,
+    pub pending_remote_restore: bool,
     pub focus_zone: FocusZone,
     pub topbar_index: usize,
     pub search_track_hits: Vec<usize>,
@@ -748,7 +784,11 @@ impl MusyncApp {
             search_query: String::new(),
             search_focused: false,
             search_input: InputCursor::default(),
+            search_text_undo: TextUndoStack::default(),
             modal_input: InputCursor::default(),
+            modal_text_undo: TextUndoStack::default(),
+            undo: UndoStack::default(),
+            pending_remote_restore: false,
             focus_zone: FocusZone::Content,
             topbar_index: 0,
             search_track_hits: Vec::new(),
@@ -836,6 +876,15 @@ impl MusyncApp {
         self.toast = Some(Toast {
             message: msg.into(),
             expires_at: Instant::now() + Duration::from_secs(3),
+            can_undo: false,
+        });
+    }
+
+    pub fn toast_undoable(&mut self, msg: impl Into<String>) {
+        self.toast = Some(Toast {
+            message: msg.into(),
+            expires_at: Instant::now() + Duration::from_secs(5),
+            can_undo: true,
         });
     }
 
@@ -1041,6 +1090,7 @@ impl MusyncApp {
                 self.sync_playlist_tab_order();
             }
             self.search_query.clear();
+            self.search_text_undo.clear();
             self.run_search();
             self.active_index = 0;
             self.selected_ids.clear();
@@ -1354,9 +1404,15 @@ impl MusyncApp {
         self.library.sources.push(source.clone());
         self.refresh_watched_paths();
         let _ = self.scanner.cmd_tx.send(ScannerCmd::ScanSource {
-            source_id: source.id,
+            source_id: source.id.clone(),
             incremental: false,
         });
+        self.undo.push(
+            format!("Add source {}", source.name),
+            UndoAction::SourceAdded {
+                source: source.clone(),
+            },
+        );
         self.toast(format!("Scanning {}", source.name));
         cx.notify();
     }
@@ -1364,6 +1420,7 @@ impl MusyncApp {
     pub fn open_add_subsonic_modal(&mut self, cx: &mut Context<Self>) {
         self.add_source_menu = None;
         self.modal_input.reset();
+        self.modal_text_undo.clear();
         self.modal = Some(ModalState::SubsonicSource {
             editing_id: None,
             name: String::new(),
@@ -1390,6 +1447,7 @@ impl MusyncApp {
         } = src.kind
         {
             self.modal_input.focus_end(&url);
+            self.modal_text_undo.clear();
             self.modal = Some(ModalState::SubsonicSource {
                 editing_id: Some(src.id),
                 name: src.name,
@@ -1491,6 +1549,7 @@ impl MusyncApp {
                 _ => password.as_str(),
             };
             self.modal_input.focus_end(val);
+            self.modal_text_undo.clear();
             cx.notify();
         }
     }
@@ -1514,7 +1573,7 @@ impl MusyncApp {
         cx.notify();
     }
 
-    pub fn remove_source(&mut self, source_id: &str, cx: &mut Context<Self>) {
+    fn apply_remove_source(&mut self, source_id: &str, cx: &mut Context<Self>) {
         let _ = self.store.lock().delete_source(source_id);
         let sources = self.store.lock().get_sources().unwrap_or_default();
         let tracks = self.store.lock().get_all_tracks().unwrap_or_default();
@@ -1529,29 +1588,103 @@ impl MusyncApp {
         self.covers.clear();
         self.playlist_cover_cache.clear();
         self.refresh_watched_paths();
-        self.toast("Source removed");
+        cx.notify();
+    }
+
+    fn apply_restore_source(
+        &mut self,
+        source: &Source,
+        tracks: &[Track],
+        remote_playlists: &[Playlist],
+        cx: &mut Context<Self>,
+    ) {
+        {
+            let store = self.store.lock();
+            let _ = store.save_source(source);
+            if !tracks.is_empty() {
+                let _ = store.replace_tracks_for_source(&source.id, tracks);
+            }
+            if !remote_playlists.is_empty() {
+                let _ = store.replace_remote_playlists_for_source(&source.id, remote_playlists);
+            }
+        }
+        let sources = self.store.lock().get_sources().unwrap_or_default();
+        let all_tracks = self.store.lock().get_all_tracks().unwrap_or_default();
+        let mut all_pls: Vec<Playlist> = self
+            .library
+            .source_playlists
+            .iter()
+            .filter(|p| p.source_id() != Some(source.id.as_str()))
+            .cloned()
+            .collect();
+        all_pls.extend(remote_playlists.iter().cloned());
+        self.library = LibrarySnapshot::build(sources, all_tracks, all_pls);
+        self.covers.clear();
+        self.playlist_cover_cache.clear();
+        self.refresh_watched_paths();
+        let _ = self.scanner.cmd_tx.send(ScannerCmd::ScanSource {
+            source_id: source.id.clone(),
+            incremental: !tracks.is_empty(),
+        });
+        cx.notify();
+    }
+
+    fn apply_update_source(&mut self, source: &Source, cx: &mut Context<Self>) {
+        let _ = self.store.lock().save_source(source);
+        if let Some(existing) = self.library.sources.iter_mut().find(|s| s.id == source.id) {
+            *existing = source.clone();
+        } else {
+            self.library.sources.push(source.clone());
+        }
+        self.refresh_watched_paths();
+        let _ = self.scanner.cmd_tx.send(ScannerCmd::ScanSource {
+            source_id: source.id.clone(),
+            incremental: false,
+        });
+        cx.notify();
+    }
+
+    pub fn remove_source(&mut self, source_id: &str, cx: &mut Context<Self>) {
+        let snapshot = self.find_source(source_id).map(|src| {
+            let store = self.store.lock();
+            let tracks = store.get_tracks_for_source(source_id).unwrap_or_default();
+            let remote_playlists = store
+                .get_remote_playlists_for_source(source_id)
+                .unwrap_or_default();
+            (src, tracks, remote_playlists)
+        });
+        self.apply_remove_source(source_id, cx);
+        if let Some((source, tracks, remote_playlists)) = snapshot {
+            let name = source.name.clone();
+            self.undo.push(
+                format!("Remove source {name}"),
+                UndoAction::SourceRemoved {
+                    source,
+                    tracks,
+                    remote_playlists,
+                },
+            );
+            self.toast_undoable("Source removed");
+        } else {
+            self.toast("Source removed");
+        }
         cx.notify();
     }
 
     pub fn set_stream_cache_max_mb(&mut self, mb: u64, cx: &mut Context<Self>) {
-        self.settings.stream_cache_max_mb = mb;
-        self.save_settings();
-        if mb == 0 {
-            let _ = clear_stream_cache();
-        } else {
-            crate::audio::stream::evict_lru_cache(
-                &crate::audio::stream::stream_cache_dir(),
-                mb * 1024 * 1024,
-                None,
-            );
+        if self.mutate_settings(
+            "Stream cache limit",
+            None,
+            |s| s.stream_cache_max_mb = mb,
+            cx,
+        ) {
+            self.toast(if mb == 0 {
+                "Stream cache disabled".to_string()
+            } else {
+                format!("Stream cache limit set to {mb} MB")
+            });
+            cx.notify();
         }
-        self.stream_cache_bytes = stream_cache_size_bytes();
-        self.toast(if mb == 0 {
-            "Stream cache disabled".to_string()
-        } else {
-            format!("Stream cache limit set to {mb} MB")
-        });
-        cx.notify();
     }
 
     pub fn clear_stream_cache_action(&mut self, cx: &mut Context<Self>) {
@@ -1569,12 +1702,31 @@ impl MusyncApp {
             && let Ok(text) = std::fs::read_to_string(&path)
         {
             let gains = parse_autoeq_file(&text, &EQ_FREQS);
-            self.settings.eq_freqs = EQ_FREQS.to_vec();
-            self.settings.eq_gains = gains;
-            self.settings.eq_enabled = true;
-            self.audio.update_settings(&self.settings);
-            self.save_settings();
+            self.mutate_settings(
+                "Import AutoEq curve",
+                None,
+                |s| {
+                    s.eq_freqs = EQ_FREQS.to_vec();
+                    s.eq_gains = gains;
+                    s.eq_enabled = true;
+                },
+                cx,
+            );
             self.toast("Imported AutoEq curve");
+            cx.notify();
+        }
+    }
+
+    pub fn reset_eq(&mut self, cx: &mut Context<Self>) {
+        if self.mutate_settings(
+            "Reset EQ",
+            None,
+            |s| {
+                s.eq_gains = vec![0.0; EQ_FREQS.len()];
+            },
+            cx,
+        ) {
+            self.toast_undoable("EQ reset");
             cx.notify();
         }
     }
@@ -1892,13 +2044,56 @@ impl MusyncApp {
         cx.notify();
     }
 
+    fn snapshot_queue(&self) -> QueueSnapshot {
+        QueueSnapshot {
+            queue: self.queue.clone(),
+            queue_index: self.queue_index,
+            playback_source: self.playback_source.clone(),
+            queue_active_index: self.queue_active_index,
+        }
+    }
+
+    fn apply_queue_snapshot(&mut self, snap: &QueueSnapshot, cx: &mut Context<Self>) {
+        self.queue = snap.queue.clone();
+        self.queue_index = snap.queue_index;
+        self.playback_source = snap.playback_source.clone();
+        self.queue_active_index = if self.queue.is_empty() {
+            0
+        } else {
+            snap.queue_active_index.min(self.queue.len() - 1)
+        };
+        if let Some(idx) = self.queue_index
+            && let Some(track) = self.queue.get(idx).cloned()
+            && self.current_track.as_ref().map(|t| t.id.as_str()) != Some(track.id.as_str())
+        {
+            self.load_and_play(track, self.playing, cx);
+            return;
+        }
+        cx.notify();
+    }
+
     pub fn enqueue_many(&mut self, tracks: Vec<Track>, play_next: bool, cx: &mut Context<Self>) {
         if tracks.is_empty() {
             return;
         }
         let count = tracks.len();
+        let before = self.snapshot_queue();
+        let label = if play_next {
+            if count == 1 {
+                "Play next".to_string()
+            } else {
+                format!("Queue {count} tracks next")
+            }
+        } else if count == 1 {
+            "Add to queue".to_string()
+        } else {
+            format!("Add {count} tracks to queue")
+        };
         if self.queue.is_empty() {
             self.play_queue_from(tracks, 0, None, cx);
+            let after = self.snapshot_queue();
+            self.undo
+                .push(label, UndoAction::QueueChanged { before, after });
             return;
         }
         if play_next {
@@ -1922,6 +2117,9 @@ impl MusyncApp {
                 format!("Added {count} tracks to queue")
             });
         }
+        let after = self.snapshot_queue();
+        self.undo
+            .push(label, UndoAction::QueueChanged { before, after });
         cx.notify();
     }
 
@@ -1929,6 +2127,7 @@ impl MusyncApp {
         if idx >= self.queue.len() {
             return;
         }
+        let before = self.snapshot_queue();
         self.queue.remove(idx);
         if let Some(cur) = self.queue_index {
             if idx < cur {
@@ -1951,27 +2150,508 @@ impl MusyncApp {
         if self.queue_active_index >= self.queue.len() && !self.queue.is_empty() {
             self.queue_active_index = self.queue.len() - 1;
         }
+        let after = self.snapshot_queue();
+        self.undo.push(
+            "Remove from queue",
+            UndoAction::QueueChanged { before, after },
+        );
+        self.toast_undoable("Removed from queue");
+        cx.notify();
+    }
+
+    pub fn clear_queue(&mut self, cx: &mut Context<Self>) {
+        if self.queue.is_empty() {
+            return;
+        }
+        let before = self.snapshot_queue();
+        self.queue.clear();
+        self.queue_index = None;
+        self.playback_source = None;
+        self.queue_active_index = 0;
+        let after = self.snapshot_queue();
+        self.undo
+            .push("Clear queue", UndoAction::QueueChanged { before, after });
+        self.toast_undoable("Queue cleared");
+        cx.notify();
+    }
+
+    fn apply_set_pin(&mut self, item: &PinnedItem, pinned: bool, cx: &mut Context<Self>) {
+        if pinned {
+            let _ = self.store.lock().save_pin(item);
+            if let Some(existing) = self.pinned.iter_mut().find(|p| p.id == item.id) {
+                *existing = item.clone();
+            } else {
+                self.pinned.push(item.clone());
+                self.pinned.sort_by_key(|p| p.pinned_at);
+            }
+        } else {
+            let _ = self.store.lock().delete_pin(&item.id);
+            self.pinned.retain(|p| p.id != item.id);
+        }
         cx.notify();
     }
 
     pub fn toggle_pin(&mut self, title: String, href: String, cx: &mut Context<Self>) {
-        let item = PinnedItem {
-            id: format!("pin:{href}"),
-            title,
-            href,
-            pinned_at: now_ms(),
-        };
-        let res = self.store.lock().toggle_pin(&item);
-        if let Ok(added) = res {
-            if added {
-                self.pinned.push(item);
-                self.toast("Pinned to sidebar");
-            } else {
-                self.pinned.retain(|p| p.id != item.id);
-                self.toast("Unpinned");
-            }
-            cx.notify();
+        let id = format!("pin:{href}");
+        if let Some(existing) = self.pinned.iter().find(|p| p.id == id).cloned() {
+            self.apply_set_pin(&existing, false, cx);
+            let label = format!("Unpin {}", existing.title);
+            self.undo.push(
+                label,
+                UndoAction::PinToggled {
+                    item: existing,
+                    was_pinned: true,
+                },
+            );
+            self.toast("Unpinned");
+        } else {
+            let item = PinnedItem {
+                id,
+                title: title.clone(),
+                href,
+                pinned_at: now_ms(),
+            };
+            self.apply_set_pin(&item, true, cx);
+            self.undo.push(
+                format!("Pin {title}"),
+                UndoAction::PinToggled {
+                    item,
+                    was_pinned: false,
+                },
+            );
+            self.toast("Pinned to sidebar");
         }
+        cx.notify();
+    }
+
+    fn read_playlist_raw_m3u(&self, playlist_id: &str) -> Option<String> {
+        let pl = self.find_playlist(playlist_id)?;
+        match pl.origin {
+            PlaylistOrigin::LocalFile { file_path, .. } => std::fs::read_to_string(file_path).ok(),
+            _ => None,
+        }
+    }
+
+    fn apply_restore_playlist_last_used(&mut self, playlist_id: &str, last_used: Option<i64>) {
+        match last_used {
+            Some(ts) => {
+                self.settings
+                    .playlist_last_used
+                    .insert(playlist_id.to_string(), ts);
+            }
+            None => {
+                self.settings.playlist_last_used.remove(playlist_id);
+            }
+        }
+        self.save_settings();
+    }
+
+    fn apply_playlist_tracks(
+        &mut self,
+        playlist_id: &str,
+        target_ids: &[String],
+        raw_m3u: Option<&str>,
+        last_used: Option<i64>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if let Some(pl) = self.app_playlists.iter_mut().find(|p| p.id == playlist_id) {
+            pl.track_ids = target_ids.to_vec();
+            pl.updated_at = now_ms();
+            let clone = pl.clone();
+            let _ = self.store.lock().save_playlist(&clone);
+            self.apply_restore_playlist_last_used(playlist_id, last_used);
+            self.playlist_cover_cache.remove(playlist_id);
+            cx.notify();
+            return true;
+        }
+        let Some(pos) = self
+            .library
+            .source_playlists
+            .iter()
+            .position(|p| p.id == playlist_id)
+        else {
+            return false;
+        };
+        let origin = self.library.source_playlists[pos].origin.clone();
+        match origin {
+            PlaylistOrigin::LocalFile {
+                source_id,
+                file_path,
+                dir_path,
+                ..
+            } => {
+                {
+                    let pl = &mut self.library.source_playlists[pos];
+                    pl.track_ids = target_ids.to_vec();
+                    pl.updated_at = now_ms();
+                }
+                let content = if let Some(raw) = raw_m3u {
+                    raw.to_string()
+                } else {
+                    let resolved: Vec<Track> = self.library.source_playlists[pos]
+                        .track_ids
+                        .iter()
+                        .filter_map(|id| {
+                            self.library
+                                .track_by_id
+                                .get(id)
+                                .map(|&i| self.library.tracks[i].clone())
+                        })
+                        .collect();
+                    serialize_m3u8(&dir_path, &source_id, &resolved)
+                };
+                let _ = std::fs::write(&file_path, content);
+            }
+            PlaylistOrigin::Subsonic {
+                source_id,
+                remote_id,
+                ..
+            } => {
+                let Some(source) = self.find_source(&source_id) else {
+                    return false;
+                };
+                let clone = {
+                    let pl = &mut self.library.source_playlists[pos];
+                    pl.track_ids = target_ids.to_vec();
+                    pl.updated_at = now_ms();
+                    pl.clone()
+                };
+                let _ = self.store.lock().save_remote_playlist(&clone);
+                let song_ids: Vec<String> = clone
+                    .track_ids
+                    .iter()
+                    .filter_map(|id| {
+                        self.library
+                            .track_by_id
+                            .get(id)
+                            .and_then(|&i| self.library.tracks[i].remote_id.clone())
+                    })
+                    .collect();
+                let _ = self.remote_tx.send(RemoteOp::PlaylistReplace {
+                    source,
+                    remote_id,
+                    name: clone.name,
+                    song_ids,
+                });
+            }
+            PlaylistOrigin::App => return false,
+        }
+        self.apply_restore_playlist_last_used(playlist_id, last_used);
+        self.playlist_cover_cache.remove(playlist_id);
+        cx.notify();
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_restore_playlist(
+        &mut self,
+        playlist: &Playlist,
+        raw_m3u: Option<&str>,
+        last_used: Option<i64>,
+        tab_order_pos: Option<usize>,
+        pinned: Option<&PinnedItem>,
+        is_undo_delete: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match &playlist.origin {
+            PlaylistOrigin::App => {
+                let _ = self.store.lock().save_playlist(playlist);
+                if !self.app_playlists.iter().any(|p| p.id == playlist.id) {
+                    self.app_playlists.insert(0, playlist.clone());
+                }
+            }
+            PlaylistOrigin::LocalFile {
+                source_id,
+                file_path,
+                dir_path,
+                ..
+            } => {
+                let content = if let Some(raw) = raw_m3u {
+                    raw.to_string()
+                } else {
+                    let resolved: Vec<Track> = playlist
+                        .track_ids
+                        .iter()
+                        .filter_map(|id| {
+                            self.library
+                                .track_by_id
+                                .get(id)
+                                .map(|&i| self.library.tracks[i].clone())
+                        })
+                        .collect();
+                    serialize_m3u8(dir_path, source_id, &resolved)
+                };
+                if std::fs::write(file_path, content).is_err() {
+                    return false;
+                }
+                if !self
+                    .library
+                    .source_playlists
+                    .iter()
+                    .any(|p| p.id == playlist.id)
+                {
+                    self.library.source_playlists.push(playlist.clone());
+                }
+            }
+            PlaylistOrigin::Subsonic { source_id, .. } => {
+                let Some(source) = self.find_source(source_id) else {
+                    return false;
+                };
+                let song_ids: Vec<String> = playlist
+                    .track_ids
+                    .iter()
+                    .filter_map(|id| {
+                        self.library
+                            .track_by_id
+                            .get(id)
+                            .and_then(|&i| self.library.tracks[i].remote_id.clone())
+                    })
+                    .collect();
+                let intent = if is_undo_delete {
+                    CreatePlaylistIntent::UndoDelete {
+                        old_id: playlist.id.clone(),
+                        last_used,
+                        tab_order_pos,
+                        pinned: pinned.cloned(),
+                    }
+                } else {
+                    CreatePlaylistIntent::RedoCreate {
+                        old_id: playlist.id.clone(),
+                    }
+                };
+                self.pending_remote_restore = true;
+                let _ = self.remote_tx.send(RemoteOp::CreatePlaylist {
+                    source,
+                    name: playlist.name.clone(),
+                    song_ids,
+                    track_ids: playlist.track_ids.clone(),
+                    intent,
+                });
+                cx.notify();
+                return true;
+            }
+        }
+        self.apply_restore_playlist_last_used(&playlist.id, last_used);
+        self.playlist_tab_order.retain(|id| id != &playlist.id);
+        let pos = tab_order_pos
+            .unwrap_or(0)
+            .min(self.playlist_tab_order.len());
+        self.playlist_tab_order.insert(pos, playlist.id.clone());
+        if let Some(pin) = pinned {
+            self.apply_set_pin(pin, true, cx);
+        }
+        self.playlist_cover_cache.clear();
+        cx.notify();
+        true
+    }
+
+    fn apply_delete_playlist(
+        &mut self,
+        playlist_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<DeletedPlaylistSnapshot> {
+        let last_used = self.settings.playlist_last_used.get(playlist_id).copied();
+        let tab_order_pos = self
+            .playlist_tab_order
+            .iter()
+            .position(|id| id == playlist_id);
+        let href = format!("/playlist/{playlist_id}");
+        let pinned = self.pinned.iter().find(|p| p.href == href).cloned();
+        let mut raw_m3u = None;
+
+        let (deleted, toast_msg) =
+            if let Some(pos) = self.app_playlists.iter().position(|p| p.id == playlist_id) {
+                let pl = self.app_playlists.remove(pos);
+                self.playlist_cover_cache.remove(playlist_id);
+                let _ = self.store.lock().delete_playlist(playlist_id);
+                (pl, "Playlist deleted")
+            } else {
+                let pos = self
+                    .library
+                    .source_playlists
+                    .iter()
+                    .position(|p| p.id == playlist_id)?;
+                let pl = self.library.source_playlists.remove(pos);
+                self.playlist_cover_cache.remove(playlist_id);
+                let msg = match &pl.origin {
+                    PlaylistOrigin::LocalFile { file_path, .. } => {
+                        raw_m3u = std::fs::read_to_string(file_path).ok();
+                        let _ = std::fs::remove_file(file_path);
+                        "Playlist file deleted"
+                    }
+                    PlaylistOrigin::Subsonic {
+                        source_id,
+                        remote_id,
+                        ..
+                    } => {
+                        let _ = self.store.lock().delete_remote_playlist(&pl.id);
+                        if let Some(source) = self.find_source(source_id) {
+                            let _ = self.remote_tx.send(RemoteOp::PlaylistDelete {
+                                source,
+                                remote_id: remote_id.clone(),
+                            });
+                        }
+                        "Server playlist deleted"
+                    }
+                    PlaylistOrigin::App => "Playlist deleted",
+                };
+                (pl, msg)
+            };
+
+        self.playlist_tab_order.retain(|id| id != playlist_id);
+        if self
+            .settings
+            .playlist_last_used
+            .remove(playlist_id)
+            .is_some()
+        {
+            self.save_settings();
+        }
+        if let Some(ref pin) = pinned {
+            self.apply_set_pin(pin, false, cx);
+        }
+        if self.playback_source.as_ref() == Some(&PlaybackSource::Playlist(playlist_id.to_string()))
+        {
+            self.playback_source = None;
+        }
+        if matches!(&self.route, Route::Playlist(id) if id == playlist_id) {
+            self.library_tab = LibraryTab::Playlists;
+            self.navigate(Route::Library, cx);
+        }
+        cx.notify();
+        Some(DeletedPlaylistSnapshot {
+            playlist: deleted,
+            raw_m3u,
+            last_used,
+            tab_order_pos,
+            pinned,
+            toast_msg,
+        })
+    }
+
+    fn apply_rename_playlist(
+        &mut self,
+        from_id: &str,
+        to_id: &str,
+        to_name: &str,
+        to_file: Option<&LocalFilePathInfo>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let old_href = format!("/playlist/{from_id}");
+        let new_href = format!("/playlist/{to_id}");
+        if let Some(pl) = self.app_playlists.iter_mut().find(|p| p.id == from_id) {
+            pl.name = to_name.to_string();
+            pl.updated_at = now_ms();
+            let _ = self.store.lock().save_playlist(pl);
+        } else if let Some(pos) = self
+            .library
+            .source_playlists
+            .iter()
+            .position(|p| p.id == from_id)
+        {
+            let origin = self.library.source_playlists[pos].origin.clone();
+            match origin {
+                PlaylistOrigin::LocalFile {
+                    file_path: cur_path_str,
+                    ..
+                } => {
+                    let pl = &mut self.library.source_playlists[pos];
+                    if let Some(target_file) = to_file {
+                        let cur_path = std::path::Path::new(&cur_path_str);
+                        let dst_path = std::path::Path::new(&target_file.file_path);
+                        if cur_path != dst_path && cur_path.exists() && !dst_path.exists() {
+                            let _ = std::fs::rename(cur_path, dst_path);
+                        }
+                        if let PlaylistOrigin::LocalFile {
+                            file_path,
+                            relative_path,
+                            ..
+                        } = &mut pl.origin
+                        {
+                            *file_path = target_file.file_path.clone();
+                            *relative_path = target_file.relative_path.clone();
+                        }
+                        pl.description = target_file.description.clone();
+                    }
+                    pl.id = to_id.to_string();
+                    pl.name = to_name.to_string();
+                    pl.updated_at = now_ms();
+                }
+                PlaylistOrigin::Subsonic {
+                    source_id,
+                    remote_id,
+                    ..
+                } => {
+                    let source = self.find_source(&source_id);
+                    let pl = &mut self.library.source_playlists[pos];
+                    pl.name = to_name.to_string();
+                    pl.updated_at = now_ms();
+                    let clone = pl.clone();
+                    let _ = self.store.lock().save_remote_playlist(&clone);
+                    if let Some(source) = source {
+                        let _ = self.remote_tx.send(RemoteOp::PlaylistRename {
+                            source,
+                            remote_id,
+                            name: to_name.to_string(),
+                        });
+                    }
+                }
+                PlaylistOrigin::App => return false,
+            }
+        } else {
+            return false;
+        }
+
+        if from_id != to_id {
+            for id in &mut self.playlist_tab_order {
+                if id == from_id {
+                    *id = to_id.to_string();
+                }
+            }
+            if let Some(ts) = self.settings.playlist_last_used.remove(from_id) {
+                self.settings
+                    .playlist_last_used
+                    .insert(to_id.to_string(), ts);
+                self.save_settings();
+            }
+            if let Some(PlaybackSource::Playlist(pid)) = &mut self.playback_source
+                && pid == from_id
+            {
+                *pid = to_id.to_string();
+            }
+            let remap_route = |r: &mut Route| {
+                if let Route::Playlist(pid) = r
+                    && pid == from_id
+                {
+                    *pid = to_id.to_string();
+                }
+            };
+            remap_route(&mut self.route);
+            for r in &mut self.history_back {
+                remap_route(r);
+            }
+            for r in &mut self.history_forward {
+                remap_route(r);
+            }
+            if let Some(cov) = self.playlist_cover_cache.remove(from_id) {
+                self.playlist_cover_cache.insert(to_id.to_string(), cov);
+            }
+        }
+
+        if let Some(pin) = self.pinned.iter_mut().find(|p| p.href == old_href) {
+            let old_pin_id = pin.id.clone();
+            pin.title = to_name.to_string();
+            pin.href = new_href.clone();
+            pin.id = format!("pin:{new_href}");
+            let updated_pin = pin.clone();
+            let store = self.store.lock();
+            if old_pin_id != updated_pin.id {
+                let _ = store.delete_pin(&old_pin_id);
+            }
+            let _ = store.save_pin(&updated_pin);
+        }
+        cx.notify();
+        true
     }
 
     pub fn create_playlist(
@@ -2009,6 +2689,7 @@ impl MusyncApp {
                 name: trimmed.to_string(),
                 song_ids,
                 track_ids,
+                intent: CreatePlaylistIntent::UserCreate,
             });
             if skipped > 0 {
                 self.toast(format!(
@@ -2040,11 +2721,18 @@ impl MusyncApp {
         };
         let _ = self.store.lock().save_playlist(&pl);
         let new_id = pl.id.clone();
-        self.app_playlists.insert(0, pl);
+        self.app_playlists.insert(0, pl.clone());
         self.touch_playlist_used(&new_id);
         self.playlist_tab_order.retain(|id| id != &new_id);
         self.playlist_tab_order.insert(0, new_id);
         self.playlist_cover_cache.clear();
+        self.undo.push(
+            format!("Create playlist \"{trimmed}\""),
+            UndoAction::PlaylistCreated {
+                playlist: pl,
+                raw_m3u: None,
+            },
+        );
         self.toast(format!("Created \"{trimmed}\""));
         cx.notify();
     }
@@ -2067,7 +2755,12 @@ impl MusyncApp {
         let Some(root_path) = source.local_path() else {
             return;
         };
-        let filename = sanitize_playlist_filename(trimmed);
+        let stem = sanitize_playlist_filename(trimmed);
+        let filename = if is_playlist_filename(&stem) {
+            stem
+        } else {
+            format!("{stem}.m3u8")
+        };
         let file_path = std::path::Path::new(root_path).join(&filename);
         if std::fs::write(&file_path, "#EXTM3U\n").is_ok() {
             let now = now_ms();
@@ -2086,8 +2779,15 @@ impl MusyncApp {
                 created_at: now,
                 updated_at: now,
             };
-            self.library.source_playlists.push(pl);
+            self.library.source_playlists.push(pl.clone());
             self.playlist_cover_cache.clear();
+            self.undo.push(
+                format!("Create playlist \"{trimmed}\""),
+                UndoAction::PlaylistCreated {
+                    playlist: pl,
+                    raw_m3u: Some("#EXTM3U\n".to_string()),
+                },
+            );
             self.toast(format!("Created {trimmed}.m3u8"));
             cx.notify();
         }
@@ -2102,7 +2802,9 @@ impl MusyncApp {
         if tracks.is_empty() {
             return;
         }
+        let before_last_used = self.settings.playlist_last_used.get(playlist_id).copied();
         if let Some(pl) = self.app_playlists.iter_mut().find(|p| p.id == playlist_id) {
+            let before_ids = pl.track_ids.clone();
             let mut added = 0;
             for t in tracks {
                 if !pl.track_ids.contains(&t.id) {
@@ -2110,13 +2812,30 @@ impl MusyncApp {
                     added += 1;
                 }
             }
+            if added == 0 {
+                let name = pl.name.clone();
+                self.toast(format!("Added 0 to {name}"));
+                cx.notify();
+                return;
+            }
             pl.updated_at = now_ms();
             let clone = pl.clone();
             let _ = self.store.lock().save_playlist(&clone);
-            if added > 0 {
-                self.touch_playlist_used(playlist_id);
-            }
+            self.touch_playlist_used(playlist_id);
+            let after_last_used = self.settings.playlist_last_used.get(playlist_id).copied();
             self.playlist_cover_cache.remove(playlist_id);
+            self.undo.push(
+                format!("Add {added} to {}", clone.name),
+                UndoAction::PlaylistTracksChanged {
+                    playlist_id: playlist_id.to_string(),
+                    before_ids,
+                    after_ids: clone.track_ids,
+                    before_raw_m3u: None,
+                    after_raw_m3u: None,
+                    before_last_used,
+                    after_last_used,
+                },
+            );
             self.toast(format!("Added {added} to {}", clone.name));
             cx.notify();
             return;
@@ -2137,6 +2856,8 @@ impl MusyncApp {
                 dir_path,
                 ..
             } => {
+                let before_raw_m3u = std::fs::read_to_string(&file_path).ok();
+                let before_ids = self.library.source_playlists[pos].track_ids.clone();
                 let pl = &mut self.library.source_playlists[pos];
                 let mut added = 0;
                 for t in tracks {
@@ -2145,8 +2866,15 @@ impl MusyncApp {
                         added += 1;
                     }
                 }
+                if added == 0 {
+                    let pl_name = pl.name.clone();
+                    self.toast(format!("Added 0 to {pl_name}"));
+                    cx.notify();
+                    return;
+                }
                 pl.updated_at = now_ms();
                 let pl_name = pl.name.clone();
+                let after_ids = pl.track_ids.clone();
                 let resolved: Vec<Track> = pl
                     .track_ids
                     .iter()
@@ -2158,11 +2886,22 @@ impl MusyncApp {
                     })
                     .collect();
                 let content = serialize_m3u8(&dir_path, &source_id, &resolved);
-                let _ = std::fs::write(&file_path, content);
-                if added > 0 {
-                    self.touch_playlist_used(playlist_id);
-                }
+                let _ = std::fs::write(&file_path, &content);
+                self.touch_playlist_used(playlist_id);
+                let after_last_used = self.settings.playlist_last_used.get(playlist_id).copied();
                 self.playlist_cover_cache.remove(playlist_id);
+                self.undo.push(
+                    format!("Add {added} to {pl_name}"),
+                    UndoAction::PlaylistTracksChanged {
+                        playlist_id: playlist_id.to_string(),
+                        before_ids,
+                        after_ids,
+                        before_raw_m3u,
+                        after_raw_m3u: Some(content),
+                        before_last_used,
+                        after_last_used,
+                    },
+                );
                 self.toast(format!("Added {added} to {pl_name}"));
                 cx.notify();
             }
@@ -2176,6 +2915,7 @@ impl MusyncApp {
                     cx.notify();
                     return;
                 };
+                let before_ids = self.library.source_playlists[pos].track_ids.clone();
                 let pl = &mut self.library.source_playlists[pos];
                 let mut added_remote_ids = Vec::new();
                 let mut incompatible = 0usize;
@@ -2213,7 +2953,20 @@ impl MusyncApp {
                     song_ids: added_remote_ids,
                 });
                 self.touch_playlist_used(playlist_id);
+                let after_last_used = self.settings.playlist_last_used.get(playlist_id).copied();
                 self.playlist_cover_cache.remove(playlist_id);
+                self.undo.push(
+                    format!("Add {added_count} to {}", clone.name),
+                    UndoAction::PlaylistTracksChanged {
+                        playlist_id: playlist_id.to_string(),
+                        before_ids,
+                        after_ids: clone.track_ids,
+                        before_raw_m3u: None,
+                        after_raw_m3u: None,
+                        before_last_used,
+                        after_last_used,
+                    },
+                );
                 if incompatible > 0 {
                     self.toast(format!(
                         "Added {added_count} to {} ({incompatible} from other sources skipped)",
@@ -2234,14 +2987,31 @@ impl MusyncApp {
         track_ids: &HashSet<String>,
         cx: &mut Context<Self>,
     ) {
+        let last_used = self.settings.playlist_last_used.get(playlist_id).copied();
         if let Some(pl) = self.app_playlists.iter_mut().find(|p| p.id == playlist_id) {
+            let before_ids = pl.track_ids.clone();
             pl.track_ids.retain(|id| !track_ids.contains(id));
+            if pl.track_ids.len() == before_ids.len() {
+                return;
+            }
             pl.updated_at = now_ms();
             let clone = pl.clone();
             let _ = self.store.lock().save_playlist(&clone);
             self.playlist_cover_cache.remove(playlist_id);
             self.selected_ids.clear();
-            self.toast(format!("Removed from {}", clone.name));
+            self.undo.push(
+                format!("Remove from {}", clone.name),
+                UndoAction::PlaylistTracksChanged {
+                    playlist_id: playlist_id.to_string(),
+                    before_ids,
+                    after_ids: clone.track_ids,
+                    before_raw_m3u: None,
+                    after_raw_m3u: None,
+                    before_last_used: last_used,
+                    after_last_used: last_used,
+                },
+            );
+            self.toast_undoable(format!("Removed from {}", clone.name));
             cx.notify();
             return;
         }
@@ -2261,10 +3031,16 @@ impl MusyncApp {
                 dir_path,
                 ..
             } => {
+                let before_raw_m3u = std::fs::read_to_string(&file_path).ok();
+                let before_ids = self.library.source_playlists[pos].track_ids.clone();
                 let pl = &mut self.library.source_playlists[pos];
                 pl.track_ids.retain(|id| !track_ids.contains(id));
+                if pl.track_ids.len() == before_ids.len() {
+                    return;
+                }
                 pl.updated_at = now_ms();
                 let pl_name = pl.name.clone();
+                let after_ids = pl.track_ids.clone();
                 let resolved: Vec<Track> = pl
                     .track_ids
                     .iter()
@@ -2276,10 +3052,22 @@ impl MusyncApp {
                     })
                     .collect();
                 let content = serialize_m3u8(&dir_path, &source_id, &resolved);
-                let _ = std::fs::write(&file_path, content);
+                let _ = std::fs::write(&file_path, &content);
                 self.playlist_cover_cache.remove(playlist_id);
                 self.selected_ids.clear();
-                self.toast(format!("Removed from {pl_name}"));
+                self.undo.push(
+                    format!("Remove from {pl_name}"),
+                    UndoAction::PlaylistTracksChanged {
+                        playlist_id: playlist_id.to_string(),
+                        before_ids,
+                        after_ids,
+                        before_raw_m3u,
+                        after_raw_m3u: Some(content),
+                        before_last_used: last_used,
+                        after_last_used: last_used,
+                    },
+                );
+                self.toast_undoable(format!("Removed from {pl_name}"));
                 cx.notify();
             }
             PlaylistOrigin::Subsonic {
@@ -2288,6 +3076,7 @@ impl MusyncApp {
                 ..
             } => {
                 let source = self.find_source(&source_id);
+                let before_ids = self.library.source_playlists[pos].track_ids.clone();
                 let pl = &mut self.library.source_playlists[pos];
                 let removed_indices: Vec<usize> = pl
                     .track_ids
@@ -2311,7 +3100,19 @@ impl MusyncApp {
                 }
                 self.playlist_cover_cache.remove(playlist_id);
                 self.selected_ids.clear();
-                self.toast(format!("Removed from {}", clone.name));
+                self.undo.push(
+                    format!("Remove from {}", clone.name),
+                    UndoAction::PlaylistTracksChanged {
+                        playlist_id: playlist_id.to_string(),
+                        before_ids,
+                        after_ids: clone.track_ids,
+                        before_raw_m3u: None,
+                        after_raw_m3u: None,
+                        before_last_used: last_used,
+                        after_last_used: last_used,
+                    },
+                );
+                self.toast_undoable(format!("Removed from {}", clone.name));
                 cx.notify();
             }
             PlaylistOrigin::App => {}
@@ -2335,6 +3136,7 @@ impl MusyncApp {
         };
         let name = pl.name;
         self.modal_input.focus_end(&name);
+        self.modal_text_undo.clear();
         self.modal = Some(ModalState::RenamePlaylist {
             id: playlist_id.to_string(),
             name,
@@ -2347,87 +3149,78 @@ impl MusyncApp {
         if trimmed.is_empty() {
             return;
         }
-        let href = format!("/playlist/{playlist_id}");
-        if let Some(pl) = self.app_playlists.iter_mut().find(|p| p.id == playlist_id) {
-            if pl.name == trimmed {
-                return;
-            }
-            pl.name = trimmed.to_string();
-            pl.updated_at = now_ms();
-            let _ = self.store.lock().save_playlist(pl);
-            if let Some(pin) = self.pinned.iter_mut().find(|p| p.href == href) {
-                pin.title = trimmed.to_string();
-            }
-            self.toast("Playlist renamed");
-            cx.notify();
-            return;
-        }
-        let Some(pos) = self
-            .library
-            .source_playlists
-            .iter()
-            .position(|p| p.id == playlist_id)
-        else {
+        let Some(pl) = self.find_playlist(playlist_id) else {
             return;
         };
-        if self.library.source_playlists[pos].name == trimmed {
+        if pl.name == trimmed {
             return;
         }
-        let origin = self.library.source_playlists[pos].origin.clone();
-        match origin {
+        let old_id = pl.id.clone();
+        let old_name = pl.name.clone();
+        let (new_id, old_file, new_file) = match &pl.origin {
             PlaylistOrigin::LocalFile {
-                file_path: old_path_str,
-                dir_path,
-                ..
-            } => {
-                let new_filename = sanitize_playlist_filename(trimmed);
-                let old_path = std::path::Path::new(&old_path_str);
-                let pl = &mut self.library.source_playlists[pos];
-                if let Some(parent) = old_path.parent() {
-                    let new_path = parent.join(&new_filename);
-                    if new_path != old_path && !new_path.exists() {
-                        let _ = std::fs::rename(old_path, &new_path);
-                        if let PlaylistOrigin::LocalFile {
-                            file_path,
-                            relative_path,
-                            ..
-                        } = &mut pl.origin
-                        {
-                            *file_path = new_path.to_string_lossy().to_string();
-                            if let Ok(rel) = new_path.strip_prefix(&dir_path) {
-                                *relative_path = rel.to_string_lossy().to_string();
-                            }
-                        }
-                    }
-                }
-                pl.name = trimmed.to_string();
-            }
-            PlaylistOrigin::Subsonic {
                 source_id,
-                remote_id,
-                ..
+                source_name,
+                file_path: old_path_str,
+                relative_path: old_rel,
+                dir_path,
             } => {
-                let source = self.find_source(&source_id);
-                let pl = &mut self.library.source_playlists[pos];
-                pl.name = trimmed.to_string();
-                pl.updated_at = now_ms();
-                let clone = pl.clone();
-                let _ = self.store.lock().save_remote_playlist(&clone);
-                if let Some(source) = source {
-                    let _ = self.remote_tx.send(RemoteOp::PlaylistRename {
-                        source,
-                        remote_id,
-                        name: trimmed.to_string(),
-                    });
+                let old_path = std::path::Path::new(old_path_str);
+                let ext = old_path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("m3u8");
+                let stem = sanitize_playlist_filename(trimmed);
+                let new_filename = if is_playlist_filename(&stem) {
+                    stem
+                } else {
+                    format!("{stem}.{ext}")
+                };
+                let old_info = LocalFilePathInfo {
+                    file_path: old_path_str.clone(),
+                    relative_path: old_rel.clone(),
+                    description: pl.description.clone(),
+                };
+                if let Some(parent) = old_path.parent() {
+                    let dst_path = parent.join(&new_filename);
+                    if dst_path != old_path && !dst_path.exists() {
+                        let new_rel = if dir_path.is_empty() {
+                            new_filename.clone()
+                        } else {
+                            format!("{}/{}", dir_path.trim_end_matches('/'), new_filename)
+                        };
+                        let new_id = format!("m3u:{source_id}:{new_rel}");
+                        let new_info = LocalFilePathInfo {
+                            file_path: dst_path.to_string_lossy().to_string(),
+                            relative_path: new_rel.clone(),
+                            description: format!("Saved in {source_name}/{new_rel}"),
+                        };
+                        (new_id, Some(old_info), Some(new_info))
+                    } else {
+                        (old_id.clone(), Some(old_info.clone()), Some(old_info))
+                    }
+                } else {
+                    (old_id.clone(), Some(old_info.clone()), Some(old_info))
                 }
             }
-            PlaylistOrigin::App => {}
+            PlaylistOrigin::App | PlaylistOrigin::Subsonic { .. } => (old_id.clone(), None, None),
+        };
+
+        if self.apply_rename_playlist(&old_id, &new_id, trimmed, new_file.as_ref(), cx) {
+            self.undo.push(
+                format!("Rename playlist \"{trimmed}\""),
+                UndoAction::PlaylistRenamed {
+                    old_id,
+                    new_id,
+                    old_name,
+                    new_name: trimmed.to_string(),
+                    old_file,
+                    new_file,
+                },
+            );
+            self.toast("Playlist renamed");
+            cx.notify();
         }
-        if let Some(pin) = self.pinned.iter_mut().find(|p| p.href == href) {
-            pin.title = trimmed.to_string();
-        }
-        self.toast("Playlist renamed");
-        cx.notify();
     }
 
     pub fn open_playlist_menu(
@@ -2475,19 +3268,35 @@ impl MusyncApp {
         if from_track_id == to_track_id {
             return;
         }
-        if let Some(pl) = self.app_playlists.iter_mut().find(|p| p.id == playlist_id) {
-            let Some(from_pos) = pl.track_ids.iter().position(|id| id == from_track_id) else {
-                return;
-            };
-            let Some(to_pos) = pl.track_ids.iter().position(|id| id == to_track_id) else {
-                return;
-            };
-            let moved = pl.track_ids.remove(from_pos);
-            pl.track_ids.insert(to_pos, moved);
-            pl.updated_at = now_ms();
-            let clone = pl.clone();
-            let _ = self.store.lock().save_playlist(&clone);
-            self.playlist_cover_cache.remove(playlist_id);
+        let Some(pl) = self.find_playlist(playlist_id) else {
+            return;
+        };
+        let Some(from_pos) = pl.track_ids.iter().position(|id| id == from_track_id) else {
+            return;
+        };
+        let Some(to_pos) = pl.track_ids.iter().position(|id| id == to_track_id) else {
+            return;
+        };
+        let before_ids = pl.track_ids.clone();
+        let before_raw_m3u = self.read_playlist_raw_m3u(playlist_id);
+        let last_used = self.settings.playlist_last_used.get(playlist_id).copied();
+        let mut after_ids = before_ids.clone();
+        let moved = after_ids.remove(from_pos);
+        after_ids.insert(to_pos, moved);
+        if self.apply_playlist_tracks(playlist_id, &after_ids, None, last_used, cx) {
+            let after_raw_m3u = self.read_playlist_raw_m3u(playlist_id);
+            self.undo.push(
+                format!("Reorder {}", pl.name),
+                UndoAction::PlaylistTracksChanged {
+                    playlist_id: playlist_id.to_string(),
+                    before_ids,
+                    after_ids,
+                    before_raw_m3u,
+                    after_raw_m3u,
+                    before_last_used: last_used,
+                    after_last_used: last_used,
+                },
+            );
             if let Some(vis_pos) = self
                 .current_visible_tracks()
                 .iter()
@@ -2496,151 +3305,23 @@ impl MusyncApp {
                 self.active_index = vis_pos;
             }
             cx.notify();
-            return;
         }
-        let Some(pos) = self
-            .library
-            .source_playlists
-            .iter()
-            .position(|p| p.id == playlist_id)
-        else {
-            return;
-        };
-        let origin = self.library.source_playlists[pos].origin.clone();
-        let (from_pos, to_pos) = {
-            let pl = &self.library.source_playlists[pos];
-            let Some(fp) = pl.track_ids.iter().position(|id| id == from_track_id) else {
-                return;
-            };
-            let Some(tp) = pl.track_ids.iter().position(|id| id == to_track_id) else {
-                return;
-            };
-            (fp, tp)
-        };
-        {
-            let pl = &mut self.library.source_playlists[pos];
-            let moved = pl.track_ids.remove(from_pos);
-            pl.track_ids.insert(to_pos, moved);
-            pl.updated_at = now_ms();
-        }
-        match origin {
-            PlaylistOrigin::LocalFile {
-                source_id,
-                file_path,
-                dir_path,
-                ..
-            } => {
-                let pl = &self.library.source_playlists[pos];
-                let resolved: Vec<Track> = pl
-                    .track_ids
-                    .iter()
-                    .filter_map(|id| {
-                        self.library
-                            .track_by_id
-                            .get(id)
-                            .map(|&i| self.library.tracks[i].clone())
-                    })
-                    .collect();
-                let content = serialize_m3u8(&dir_path, &source_id, &resolved);
-                let _ = std::fs::write(&file_path, content);
-            }
-            PlaylistOrigin::Subsonic {
-                source_id,
-                remote_id,
-                ..
-            } => {
-                let source = self.find_source(&source_id);
-                let pl = self.library.source_playlists[pos].clone();
-                let _ = self.store.lock().save_remote_playlist(&pl);
-                if let Some(source) = source {
-                    let song_ids: Vec<String> = pl
-                        .track_ids
-                        .iter()
-                        .filter_map(|id| {
-                            self.library
-                                .track_by_id
-                                .get(id)
-                                .and_then(|&i| self.library.tracks[i].remote_id.clone())
-                        })
-                        .collect();
-                    let _ = self.remote_tx.send(RemoteOp::PlaylistReplace {
-                        source,
-                        remote_id,
-                        name: pl.name,
-                        song_ids,
-                    });
-                }
-            }
-            PlaylistOrigin::App => {}
-        }
-        self.playlist_cover_cache.remove(playlist_id);
-        if let Some(vis_pos) = self
-            .current_visible_tracks()
-            .iter()
-            .position(|t| t.id == from_track_id)
-        {
-            self.active_index = vis_pos;
-        }
-        cx.notify();
     }
 
     pub fn delete_playlist(&mut self, playlist_id: &str, cx: &mut Context<Self>) {
-        let mut removed = false;
-        if let Some(pos) = self.app_playlists.iter().position(|p| p.id == playlist_id) {
-            self.app_playlists.remove(pos);
-            self.playlist_cover_cache.remove(playlist_id);
-            let _ = self.store.lock().delete_playlist(playlist_id);
-            self.toast("Playlist deleted");
-            removed = true;
-        } else if let Some(pos) = self
-            .library
-            .source_playlists
-            .iter()
-            .position(|p| p.id == playlist_id)
-        {
-            let pl = self.library.source_playlists.remove(pos);
-            self.playlist_cover_cache.remove(playlist_id);
-            match pl.origin {
-                PlaylistOrigin::LocalFile { file_path, .. } => {
-                    let _ = std::fs::remove_file(file_path);
-                    self.toast("Playlist file deleted");
-                }
-                PlaylistOrigin::Subsonic {
-                    source_id,
-                    remote_id,
-                    ..
-                } => {
-                    let _ = self.store.lock().delete_remote_playlist(&pl.id);
-                    if let Some(source) = self.find_source(&source_id) {
-                        let _ = self
-                            .remote_tx
-                            .send(RemoteOp::PlaylistDelete { source, remote_id });
-                    }
-                    self.toast("Server playlist deleted");
-                }
-                PlaylistOrigin::App => {}
-            }
-            removed = true;
-        }
-        if removed {
-            self.playlist_tab_order.retain(|id| id != playlist_id);
-            if self
-                .settings
-                .playlist_last_used
-                .remove(playlist_id)
-                .is_some()
-            {
-                self.save_settings();
-            }
-            if self.playback_source.as_ref()
-                == Some(&PlaybackSource::Playlist(playlist_id.to_string()))
-            {
-                self.playback_source = None;
-            }
-            if matches!(&self.route, Route::Playlist(id) if id == playlist_id) {
-                self.library_tab = LibraryTab::Playlists;
-                self.navigate(Route::Library, cx);
-            }
+        if let Some(snap) = self.apply_delete_playlist(playlist_id, cx) {
+            let name = snap.playlist.name.clone();
+            self.undo.push(
+                format!("Delete playlist \"{name}\""),
+                UndoAction::PlaylistDeleted {
+                    playlist: snap.playlist,
+                    raw_m3u: snap.raw_m3u,
+                    last_used: snap.last_used,
+                    tab_order_pos: snap.tab_order_pos,
+                    pinned: snap.pinned,
+                },
+            );
+            self.toast_undoable(snap.toast_msg);
             cx.notify();
         }
     }
@@ -2955,6 +3636,7 @@ impl MusyncApp {
             }
         } else {
             self.modal_input.reset();
+            self.modal_text_undo.clear();
             self.modal = Some(ModalState::NewPlaylist {
                 name: String::new(),
                 tracks: menu.batch_tracks,
@@ -3092,6 +3774,7 @@ impl MusyncApp {
         };
         if index == 0 {
             self.modal_input.reset();
+            self.modal_text_undo.clear();
             self.modal = Some(ModalState::NewPlaylist {
                 name: String::new(),
                 tracks: Vec::new(),
@@ -3350,28 +4033,269 @@ impl MusyncApp {
         false
     }
 
-    pub fn set_theme(&mut self, theme: AppTheme, cx: &mut Context<Self>) {
-        self.settings.theme = theme;
-        if theme == AppTheme::Gtk {
+    fn apply_settings_side_effects(&mut self, before: &SettingsSnapshot, after: &SettingsSnapshot) {
+        if before.theme != after.theme && after.theme == AppTheme::Gtk {
             self.gtk_palette = Palette::from_gtk();
             self.gtk_mtime = Palette::gtk_css_mtime();
             self.last_gtk_poll = Instant::now();
         }
+        let audio_changed = before.replay_gain_mode != after.replay_gain_mode
+            || before.replay_gain_preamp_db != after.replay_gain_preamp_db
+            || before.exponential_volume != after.exponential_volume
+            || before.speed != after.speed
+            || before.mono != after.mono
+            || before.eq_enabled != after.eq_enabled
+            || before.eq_gains != after.eq_gains
+            || before.eq_freqs != after.eq_freqs
+            || before.eq_qs != after.eq_qs
+            || before.eq_preamp_db != after.eq_preamp_db
+            || before.crossfeed_enabled != after.crossfeed_enabled;
+        if audio_changed {
+            self.audio.update_settings(&self.settings);
+            self.audio
+                .update_rg_scale(self.current_track.as_ref(), &self.settings);
+        }
+        if before.stream_cache_max_mb != after.stream_cache_max_mb {
+            if after.stream_cache_max_mb == 0 {
+                let _ = clear_stream_cache();
+            } else {
+                crate::audio::stream::evict_lru_cache(
+                    &crate::audio::stream::stream_cache_dir(),
+                    after.stream_cache_max_mb * 1024 * 1024,
+                    None,
+                );
+            }
+            self.stream_cache_bytes = stream_cache_size_bytes();
+        }
         self.save_settings();
+    }
+
+    pub fn mutate_settings(
+        &mut self,
+        label: impl Into<String>,
+        coalesce_key: Option<SettingCoalesceKey>,
+        f: impl FnOnce(&mut AppSettings),
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let before = SettingsSnapshot::from_settings(&self.settings);
+        f(&mut self.settings);
+        let after = SettingsSnapshot::from_settings(&self.settings);
+        if before == after {
+            return false;
+        }
+        self.apply_settings_side_effects(&before, &after);
+        self.undo.push(
+            label,
+            UndoAction::SettingsChanged {
+                coalesce_key,
+                before,
+                after,
+            },
+        );
         cx.notify();
+        true
+    }
+
+    pub fn set_theme(&mut self, theme: AppTheme, cx: &mut Context<Self>) {
+        self.mutate_settings(
+            format!("Theme: {}", theme.label()),
+            None,
+            |s| s.theme = theme,
+            cx,
+        );
     }
 
     pub fn set_font(&mut self, font: AppFont, cx: &mut Context<Self>) {
-        self.settings.font = font;
-        self.save_settings();
-        cx.notify();
+        self.mutate_settings(
+            format!("Font: {}", font.label()),
+            None,
+            |s| s.font = font,
+            cx,
+        );
     }
 
     pub fn set_rg_mode(&mut self, mode: ReplayGainMode, cx: &mut Context<Self>) {
-        self.settings.replay_gain_mode = mode;
-        self.audio
-            .update_rg_scale(self.current_track.as_ref(), &self.settings);
-        self.save_settings();
+        self.mutate_settings(
+            format!("ReplayGain: {}", mode.label()),
+            None,
+            |s| s.replay_gain_mode = mode,
+            cx,
+        );
+    }
+
+    pub fn undo(&mut self, cx: &mut Context<Self>) {
+        if self.pending_remote_restore {
+            self.toast("Waiting for server playlist restore…");
+            cx.notify();
+            return;
+        }
+        let Some(entry) = self.undo.pop_undo() else {
+            self.toast("Nothing to undo");
+            cx.notify();
+            return;
+        };
+        let ok = match &entry.action {
+            UndoAction::PlaylistCreated { playlist, .. } => {
+                self.apply_delete_playlist(&playlist.id, cx).is_some()
+            }
+            UndoAction::PlaylistDeleted {
+                playlist,
+                raw_m3u,
+                last_used,
+                tab_order_pos,
+                pinned,
+            } => self.apply_restore_playlist(
+                playlist,
+                raw_m3u.as_deref(),
+                *last_used,
+                *tab_order_pos,
+                pinned.as_ref(),
+                true,
+                cx,
+            ),
+            UndoAction::PlaylistRenamed {
+                old_id,
+                new_id,
+                old_name,
+                old_file,
+                ..
+            } => self.apply_rename_playlist(new_id, old_id, old_name, old_file.as_ref(), cx),
+            UndoAction::PlaylistTracksChanged {
+                playlist_id,
+                before_ids,
+                before_raw_m3u,
+                before_last_used,
+                ..
+            } => self.apply_playlist_tracks(
+                playlist_id,
+                before_ids,
+                before_raw_m3u.as_deref(),
+                *before_last_used,
+                cx,
+            ),
+            UndoAction::QueueChanged { before, .. } => {
+                self.apply_queue_snapshot(before, cx);
+                true
+            }
+            UndoAction::SourceAdded { source } => {
+                self.apply_remove_source(&source.id, cx);
+                true
+            }
+            UndoAction::SourceEdited { before, .. } => {
+                self.apply_update_source(before, cx);
+                true
+            }
+            UndoAction::SourceRemoved {
+                source,
+                tracks,
+                remote_playlists,
+            } => {
+                self.apply_restore_source(source, tracks, remote_playlists, cx);
+                true
+            }
+            UndoAction::PinToggled { item, was_pinned } => {
+                self.apply_set_pin(item, *was_pinned, cx);
+                true
+            }
+            UndoAction::SettingsChanged { before, .. } => {
+                let current = SettingsSnapshot::from_settings(&self.settings);
+                before.apply_to(&mut self.settings);
+                self.apply_settings_side_effects(&current, before);
+                cx.notify();
+                true
+            }
+        };
+
+        if ok {
+            let label = entry.label.clone();
+            self.undo.push_redo(entry);
+            self.toast(format!("Undid: {label}"));
+        } else {
+            self.toast(format!("Could not undo: {}", entry.label));
+        }
+        cx.notify();
+    }
+
+    pub fn redo(&mut self, cx: &mut Context<Self>) {
+        if self.pending_remote_restore {
+            self.toast("Waiting for server playlist restore…");
+            cx.notify();
+            return;
+        }
+        let Some(entry) = self.undo.pop_redo() else {
+            self.toast("Nothing to redo");
+            cx.notify();
+            return;
+        };
+        let ok = match &entry.action {
+            UndoAction::PlaylistCreated { playlist, raw_m3u } => self.apply_restore_playlist(
+                playlist,
+                raw_m3u.as_deref(),
+                Some(now_ms()),
+                Some(0),
+                None,
+                false,
+                cx,
+            ),
+            UndoAction::PlaylistDeleted { playlist, .. } => {
+                self.apply_delete_playlist(&playlist.id, cx).is_some()
+            }
+            UndoAction::PlaylistRenamed {
+                old_id,
+                new_id,
+                new_name,
+                new_file,
+                ..
+            } => self.apply_rename_playlist(old_id, new_id, new_name, new_file.as_ref(), cx),
+            UndoAction::PlaylistTracksChanged {
+                playlist_id,
+                after_ids,
+                after_raw_m3u,
+                after_last_used,
+                ..
+            } => self.apply_playlist_tracks(
+                playlist_id,
+                after_ids,
+                after_raw_m3u.as_deref(),
+                *after_last_used,
+                cx,
+            ),
+            UndoAction::QueueChanged { after, .. } => {
+                self.apply_queue_snapshot(after, cx);
+                true
+            }
+            UndoAction::SourceAdded { source } => {
+                self.apply_restore_source(source, &[], &[], cx);
+                true
+            }
+            UndoAction::SourceEdited { after, .. } => {
+                self.apply_update_source(after, cx);
+                true
+            }
+            UndoAction::SourceRemoved { source, .. } => {
+                self.apply_remove_source(&source.id, cx);
+                true
+            }
+            UndoAction::PinToggled { item, was_pinned } => {
+                self.apply_set_pin(item, !*was_pinned, cx);
+                true
+            }
+            UndoAction::SettingsChanged { after, .. } => {
+                let current = SettingsSnapshot::from_settings(&self.settings);
+                after.apply_to(&mut self.settings);
+                self.apply_settings_side_effects(&current, after);
+                cx.notify();
+                true
+            }
+        };
+
+        if ok {
+            let label = entry.label.clone();
+            self.undo.push_undo_from_redo(entry);
+            self.toast(format!("Redid: {label}"));
+        } else {
+            self.toast(format!("Could not redo: {}", entry.label));
+        }
         cx.notify();
     }
 
@@ -3489,9 +4413,8 @@ impl MusyncApp {
                     result,
                 } => match result {
                     Ok(info_msg) if save_on_ok => {
-                        let source = if let Some(edit_id) = editing_id
-                            && let Some(existing) = self.find_source(&edit_id)
-                        {
+                        let prev_source = editing_id.as_deref().and_then(|id| self.find_source(id));
+                        let source = if let Some(existing) = prev_source.clone() {
                             let final_name = if name.trim().is_empty() {
                                 crate::subsonic::default_source_name_from_url(&url)
                             } else {
@@ -3523,6 +4446,23 @@ impl MusyncApp {
                         }
                         self.modal = None;
                         self.modal_input.reset();
+                        self.modal_text_undo.clear();
+                        if let Some(before) = prev_source {
+                            self.undo.push(
+                                format!("Edit source {}", source.name),
+                                UndoAction::SourceEdited {
+                                    before,
+                                    after: source.clone(),
+                                },
+                            );
+                        } else {
+                            self.undo.push(
+                                format!("Add source {}", source.name),
+                                UndoAction::SourceAdded {
+                                    source: source.clone(),
+                                },
+                            );
+                        }
                         let _ = self.scanner.cmd_tx.send(ScannerCmd::ScanSource {
                             source_id: source.id,
                             incremental: false,
@@ -3547,6 +4487,7 @@ impl MusyncApp {
                     remote_id,
                     name,
                     track_ids,
+                    intent,
                 } => {
                     let now_t = now_ms();
                     let pl = Playlist {
@@ -3557,7 +4498,7 @@ impl MusyncApp {
                         origin: PlaylistOrigin::Subsonic {
                             source_id,
                             source_name,
-                            remote_id,
+                            remote_id: remote_id.clone(),
                         },
                         created_at: now_t,
                         updated_at: now_t,
@@ -3565,16 +4506,58 @@ impl MusyncApp {
                     let _ = self.store.lock().save_remote_playlist(&pl);
                     let new_id = pl.id.clone();
                     if !self.library.source_playlists.iter().any(|p| p.id == new_id) {
-                        self.library.source_playlists.push(pl);
+                        self.library.source_playlists.push(pl.clone());
                     }
-                    self.touch_playlist_used(&new_id);
-                    self.playlist_tab_order.retain(|id| id != &new_id);
-                    self.playlist_tab_order.insert(0, new_id);
+                    match intent {
+                        CreatePlaylistIntent::UserCreate => {
+                            self.touch_playlist_used(&new_id);
+                            self.playlist_tab_order.retain(|id| id != &new_id);
+                            self.playlist_tab_order.insert(0, new_id);
+                            self.undo.push(
+                                format!("Create playlist \"{name}\""),
+                                UndoAction::PlaylistCreated {
+                                    playlist: pl,
+                                    raw_m3u: None,
+                                },
+                            );
+                            self.toast(format!("Created \"{name}\" on server"));
+                        }
+                        CreatePlaylistIntent::RedoCreate { old_id } => {
+                            self.pending_remote_restore = false;
+                            self.touch_playlist_used(&new_id);
+                            self.playlist_tab_order.retain(|id| id != &new_id);
+                            self.playlist_tab_order.insert(0, new_id.clone());
+                            self.undo
+                                .remap_playlist_id(&old_id, &new_id, Some(&remote_id));
+                        }
+                        CreatePlaylistIntent::UndoDelete {
+                            old_id,
+                            last_used,
+                            tab_order_pos,
+                            pinned,
+                        } => {
+                            self.pending_remote_restore = false;
+                            self.apply_restore_playlist_last_used(&new_id, last_used);
+                            self.playlist_tab_order.retain(|id| id != &new_id);
+                            let pos = tab_order_pos
+                                .unwrap_or(0)
+                                .min(self.playlist_tab_order.len());
+                            self.playlist_tab_order.insert(pos, new_id.clone());
+                            if let Some(mut pin) = pinned {
+                                let new_href = format!("/playlist/{new_id}");
+                                pin.href = new_href.clone();
+                                pin.id = format!("pin:{new_href}");
+                                self.apply_set_pin(&pin, true, cx);
+                            }
+                            self.undo
+                                .remap_playlist_id(&old_id, &new_id, Some(&remote_id));
+                        }
+                    }
                     self.playlist_cover_cache.clear();
-                    self.toast(format!("Created \"{name}\" on server"));
                     dirty = true;
                 }
                 RemoteOpResult::OpFailed { source_id, message } => {
+                    self.pending_remote_restore = false;
                     self.toast(message);
                     if let Some(sid) = source_id {
                         let _ = self.scanner.cmd_tx.send(ScannerCmd::ScanSource {
@@ -3880,6 +4863,7 @@ impl MusyncApp {
         if let Some(modal) = self.modal.take() {
             if key == "escape" {
                 self.modal_input.reset();
+                self.modal_text_undo.clear();
                 cx.notify();
                 return;
             }
@@ -3891,10 +4875,17 @@ impl MusyncApp {
                 } => {
                     if key == "enter" {
                         self.modal_input.reset();
+                        self.modal_text_undo.clear();
                         self.create_playlist(name, tracks, target_source_id, cx);
                         return;
                     }
-                    apply_text_input_key(&mut name, &mut self.modal_input, ev, cx);
+                    apply_text_input_key(
+                        &mut name,
+                        &mut self.modal_input,
+                        &mut self.modal_text_undo,
+                        ev,
+                        cx,
+                    );
                     self.modal = Some(ModalState::NewPlaylist {
                         name,
                         tracks,
@@ -3906,10 +4897,17 @@ impl MusyncApp {
                 ModalState::RenamePlaylist { id, mut name } => {
                     if key == "enter" {
                         self.modal_input.reset();
+                        self.modal_text_undo.clear();
                         self.rename_playlist(&id, name, cx);
                         return;
                     }
-                    apply_text_input_key(&mut name, &mut self.modal_input, ev, cx);
+                    apply_text_input_key(
+                        &mut name,
+                        &mut self.modal_input,
+                        &mut self.modal_text_undo,
+                        ev,
+                        cx,
+                    );
                     self.modal = Some(ModalState::RenamePlaylist { id, name });
                     cx.notify();
                     return;
@@ -3921,11 +4919,18 @@ impl MusyncApp {
                     if key == "enter" {
                         if !new_name.trim().is_empty() {
                             self.modal_input.reset();
+                            self.modal_text_undo.clear();
                             self.create_playlist(new_name, tracks, None, cx);
                             return;
                         }
                     } else {
-                        apply_text_input_key(&mut new_name, &mut self.modal_input, ev, cx);
+                        apply_text_input_key(
+                            &mut new_name,
+                            &mut self.modal_input,
+                            &mut self.modal_text_undo,
+                            ev,
+                            cx,
+                        );
                     }
                     self.modal = Some(ModalState::AddToPlaylist { tracks, new_name });
                     cx.notify();
@@ -3971,6 +4976,7 @@ impl MusyncApp {
                             _ => password.as_str(),
                         };
                         self.modal_input.focus_end(val);
+                        self.modal_text_undo.clear();
                         self.modal = Some(ModalState::SubsonicSource {
                             editing_id,
                             name,
@@ -4006,7 +5012,13 @@ impl MusyncApp {
                         2 => &mut username,
                         _ => &mut password,
                     };
-                    if apply_text_input_key(target, &mut self.modal_input, ev, cx) {
+                    if apply_text_input_key(
+                        target,
+                        &mut self.modal_input,
+                        &mut self.modal_text_undo,
+                        ev,
+                        cx,
+                    ) {
                         status = None;
                     }
                     self.modal = Some(ModalState::SubsonicSource {
@@ -4078,8 +5090,13 @@ impl MusyncApp {
                     cx.notify();
                 }
                 _ => {
-                    if apply_text_input_key(&mut self.search_query, &mut self.search_input, ev, cx)
-                    {
+                    if apply_text_input_key(
+                        &mut self.search_query,
+                        &mut self.search_input,
+                        &mut self.search_text_undo,
+                        ev,
+                        cx,
+                    ) {
                         self.run_search();
                     }
                     cx.notify();
@@ -4195,6 +5212,18 @@ impl MusyncApp {
                 }
                 "r" => {
                     self.rescan_all(true, cx);
+                    return;
+                }
+                "z" => {
+                    if mods.shift {
+                        self.redo(cx);
+                    } else {
+                        self.undo(cx);
+                    }
+                    return;
+                }
+                "y" if !mods.shift => {
+                    self.redo(cx);
                     return;
                 }
                 "," => {
@@ -4840,6 +5869,7 @@ fn next_word_pos(text: &str, pos: usize) -> usize {
 fn apply_text_input_key(
     text: &mut String,
     state: &mut InputCursor,
+    undo: &mut TextUndoStack,
     ev: &KeyDownEvent,
     cx: &mut Context<MusyncApp>,
 ) -> bool {
@@ -4847,6 +5877,29 @@ fn apply_text_input_key(
     let mods = ev.keystroke.modifiers;
 
     if mods.control && !mods.alt {
+        if key.eq_ignore_ascii_case("z") {
+            let snap = if mods.shift {
+                undo.redo(text, state.clamped_cursor(text))
+            } else {
+                undo.undo(text, state.clamped_cursor(text))
+            };
+            if let Some(snap) = snap {
+                *text = snap.text;
+                state.cursor = clamp_char_boundary(text, snap.cursor);
+                state.anchor = None;
+                return true;
+            }
+            return false;
+        }
+        if key.eq_ignore_ascii_case("y") && !mods.shift {
+            if let Some(snap) = undo.redo(text, state.clamped_cursor(text)) {
+                *text = snap.text;
+                state.cursor = clamp_char_boundary(text, snap.cursor);
+                state.anchor = None;
+                return true;
+            }
+            return false;
+        }
         if key.eq_ignore_ascii_case("a") {
             if !text.is_empty() {
                 state.anchor = Some(0);
@@ -4863,6 +5916,12 @@ fn apply_text_input_key(
         if key.eq_ignore_ascii_case("x") {
             if let Some((lo, hi)) = state.selection(text) {
                 cx.write_to_clipboard(ClipboardItem::new_string(text[lo..hi].to_string()));
+                undo.record_before(
+                    text,
+                    state.clamped_cursor(text),
+                    TextEditKind::Atomic,
+                    false,
+                );
                 return state.delete_selection(text);
             }
             return false;
@@ -4881,6 +5940,12 @@ fn apply_text_input_key(
                     .filter(|c| !c.is_control())
                     .collect();
                 if !clean.is_empty() {
+                    undo.record_before(
+                        text,
+                        state.clamped_cursor(text),
+                        TextEditKind::Atomic,
+                        false,
+                    );
                     state.replace_selection_or_insert(text, &clean);
                     return true;
                 }
@@ -4889,12 +5954,19 @@ fn apply_text_input_key(
         }
         match key {
             "backspace" => {
-                if state.delete_selection(text) {
-                    return true;
+                if state.selection(text).is_some() {
+                    undo.record_before(
+                        text,
+                        state.clamped_cursor(text),
+                        TextEditKind::Atomic,
+                        false,
+                    );
+                    return state.delete_selection(text);
                 }
                 let hi = state.clamped_cursor(text);
                 let lo = prev_word_pos(text, hi);
                 if lo < hi {
+                    undo.record_before(text, hi, TextEditKind::Atomic, false);
                     text.replace_range(lo..hi, "");
                     state.cursor = lo;
                     state.anchor = None;
@@ -4903,12 +5975,19 @@ fn apply_text_input_key(
                 return false;
             }
             "delete" => {
-                if state.delete_selection(text) {
-                    return true;
+                if state.selection(text).is_some() {
+                    undo.record_before(
+                        text,
+                        state.clamped_cursor(text),
+                        TextEditKind::Atomic,
+                        false,
+                    );
+                    return state.delete_selection(text);
                 }
                 let lo = state.clamped_cursor(text);
                 let hi = next_word_pos(text, lo);
                 if lo < hi {
+                    undo.record_before(text, lo, TextEditKind::Atomic, false);
                     text.replace_range(lo..hi, "");
                     state.cursor = lo;
                     state.anchor = None;
@@ -4932,12 +6011,20 @@ fn apply_text_input_key(
 
     match key {
         "backspace" => {
-            if state.delete_selection(text) {
-                return true;
+            if state.selection(text).is_some() {
+                undo.record_before(
+                    text,
+                    state.clamped_cursor(text),
+                    TextEditKind::Atomic,
+                    false,
+                );
+                return state.delete_selection(text);
             }
             let hi = state.clamped_cursor(text);
             let lo = prev_char_pos(text, hi);
             if lo < hi {
+                let is_ws = text[lo..hi].chars().all(char::is_whitespace);
+                undo.record_before(text, hi, TextEditKind::Delete, is_ws);
                 text.replace_range(lo..hi, "");
                 state.cursor = lo;
                 state.anchor = None;
@@ -4947,12 +6034,20 @@ fn apply_text_input_key(
             }
         }
         "delete" => {
-            if state.delete_selection(text) {
-                return true;
+            if state.selection(text).is_some() {
+                undo.record_before(
+                    text,
+                    state.clamped_cursor(text),
+                    TextEditKind::Atomic,
+                    false,
+                );
+                return state.delete_selection(text);
             }
             let lo = state.clamped_cursor(text);
             let hi = next_char_pos(text, lo);
             if lo < hi {
+                let is_ws = text[lo..hi].chars().all(char::is_whitespace);
+                undo.record_before(text, lo, TextEditKind::Delete, is_ws);
                 text.replace_range(lo..hi, "");
                 state.cursor = lo;
                 state.anchor = None;
@@ -4997,6 +6092,14 @@ fn apply_text_input_key(
                 && !mods.alt
                 && ch.chars().all(|c| !c.is_control())
             {
+                let has_sel = state.selection(text).is_some();
+                let is_ws = ch.chars().all(char::is_whitespace);
+                let kind = if has_sel || ch.chars().count() > 1 {
+                    TextEditKind::Atomic
+                } else {
+                    TextEditKind::Insert
+                };
+                undo.record_before(text, state.clamped_cursor(text), kind, is_ws);
                 state.replace_selection_or_insert(text, ch);
                 true
             } else {
