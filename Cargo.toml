@@ -2,6 +2,7 @@
 name = "musync"
 version = "0.4.0"
 edition = "2024"
+description = "Minimal music player for local files, OpenSubsonic, and Discord bot streaming written in Rust with GPUI"
 license = "Unlicense"
 
 [features]

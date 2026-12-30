@@ -2,7 +2,7 @@
 pkgname=musync
 pkgver=0.4
 pkgrel=1
-pkgdesc="Minimal desktop music player for local files and OpenSubsonic (Rust + GPUI)"
+pkgdesc="Minimal music player for local files, OpenSubsonic & Discord bot streaming"
 arch=('x86_64')
 url="https://github.com/dodiz/musync"
 license=('Unlicense')

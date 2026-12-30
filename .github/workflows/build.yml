@@ -76,7 +76,7 @@ jobs:
           pkgname = ${PKGNAME}
           pkgbase = ${PKGNAME}
           pkgver = ${PKGVER}-${PKGREL}
-          pkgdesc = Minimal desktop music player for local files and OpenSubsonic (Rust + GPUI)
+          pkgdesc = Minimal music player for local files, OpenSubsonic & Discord bot streaming
           url = https://github.com/dodiz/musync
           builddate = ${BUILDDATE}
           packager = GitHub Actions <actions@github.com>
@@ -116,7 +116,7 @@ jobs:
           Installed-Size: ${DEB_SIZE}
           Maintainer: dodiz <donato.dizenzo96@gmail.com>
           Depends: libasound2t64 | libasound2, libdbus-1-3, libfontconfig1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libvulkan1, libwayland-client0
-          Description: Minimal desktop music player for local files and OpenSubsonic (Rust + GPUI)
+          Description: Minimal music player for local files, OpenSubsonic & Discord bot streaming
           EOF
           dpkg-deb --root-owner-group --build "$DEB_STAGE" "$DEB_OUT"
           rm -rf "$DEB_STAGE"
@@ -128,12 +128,12 @@ jobs:
           Name:           ${PKGNAME}
           Version:        ${PKGVER}
           Release:        ${PKGREL}
-          Summary:        Minimal desktop music player for local files and OpenSubsonic (Rust + GPUI)
+          Summary:        Minimal music player for local files, OpenSubsonic & Discord bot streaming
           License:        Unlicense
           Requires:       alsa-lib, dbus-libs, fontconfig, libxcb, libxkbcommon, libxkbcommon-x11, vulkan-loader, wayland-client
 
           %description
-          Minimal desktop music player for local files and OpenSubsonic written in Rust with GPUI.
+          Minimal music player for local files, OpenSubsonic, and Discord bot streaming written in Rust with GPUI.
 
           %install
           install -Dm755 ${GITHUB_WORKSPACE}/target/release/musync %{buildroot}/usr/bin/musync

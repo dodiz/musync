@@ -1,6 +1,6 @@
 [Desktop Entry]
 Name=Musync
-Comment=Minimal desktop music player
+Comment=Minimal music player for local files, OpenSubsonic & Discord bot streaming
 Exec=musync
 Icon=musync
 Terminal=false
