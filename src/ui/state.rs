@@ -4204,6 +4204,16 @@ impl MusyncApp {
                 _ => {}
             }
         }
+        if key == "backspace"
+            && !mods.control
+            && !mods.alt
+            && !mods.shift
+            && !mods.platform
+            && !self.fullscreen
+        {
+            self.go_back(cx);
+            return;
+        }
         if mods.alt {
             match key {
                 "left" => {
