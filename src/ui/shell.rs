@@ -1801,6 +1801,7 @@ fn render_playlist_menu(
                     ("Play", Icon::PlayFilled)
                 }
             }
+            PlaylistMenuAction::Shuffle => (label, Icon::Shuffle),
             PlaylistMenuAction::Rename => (label, Icon::Ellipsis),
             PlaylistMenuAction::Delete => (label, Icon::X),
         };

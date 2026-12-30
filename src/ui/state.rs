@@ -205,6 +205,7 @@ impl ContextMenuState {
 #[derive(Clone, Copy, Debug)]
 pub enum PlaylistMenuAction {
     Play,
+    Shuffle,
     Rename,
     Delete,
 }
@@ -218,9 +219,15 @@ pub struct PlaylistMenuState {
 }
 
 impl PlaylistMenuState {
-    pub fn items(&self) -> [(&'static str, &'static str, bool, PlaylistMenuAction); 3] {
+    pub fn items(&self) -> [(&'static str, &'static str, bool, PlaylistMenuAction); 4] {
         [
             ("pctx-play", "Play", false, PlaylistMenuAction::Play),
+            (
+                "pctx-shuffle",
+                "Shuffle",
+                false,
+                PlaylistMenuAction::Shuffle,
+            ),
             ("pctx-rename", "Rename…", false, PlaylistMenuAction::Rename),
             ("pctx-delete", "Delete", true, PlaylistMenuAction::Delete),
         ]
@@ -1608,6 +1615,41 @@ impl MusyncApp {
         } else if !tracks.is_empty() {
             self.play_queue_from(tracks, 0, Some(source), cx);
         }
+    }
+
+    pub fn shuffle_play_source(
+        &mut self,
+        source: PlaybackSource,
+        mut tracks: Vec<Track>,
+        cx: &mut Context<Self>,
+    ) {
+        if tracks.is_empty() {
+            return;
+        }
+        let mut seed =
+            u128::from_le_bytes(*uuid::Uuid::new_v4().as_bytes()) as u64 ^ (now_ms() as u64);
+        let mut next_u64 = || {
+            seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = seed;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        };
+        for i in (1..tracks.len()).rev() {
+            let j = (next_u64() as usize) % (i + 1);
+            tracks.swap(i, j);
+        }
+        if tracks.len() > 1
+            && let Some(cur_id) = self.current_track.as_ref().map(|t| t.id.as_str())
+            && tracks[0].id == cur_id
+        {
+            tracks.swap(0, 1);
+        }
+        if !self.settings.shuffle {
+            self.settings.shuffle = true;
+            self.save_settings();
+        }
+        self.play_queue_from(tracks, 0, Some(source), cx);
     }
 
     pub fn play_queue_from(
@@ -3022,6 +3064,15 @@ impl MusyncApp {
                 let src = PlaybackSource::Playlist(menu.playlist_id);
                 if self.is_source_active(&src) || !tracks.is_empty() {
                     self.toggle_or_play_source(src, tracks, cx);
+                } else {
+                    cx.notify();
+                }
+            }
+            PlaylistMenuAction::Shuffle => {
+                let tracks = self.playlist_tracks(&menu.playlist_id);
+                let src = PlaybackSource::Playlist(menu.playlist_id);
+                if !tracks.is_empty() {
+                    self.shuffle_play_source(src, tracks, cx);
                 } else {
                     cx.notify();
                 }

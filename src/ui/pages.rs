@@ -991,9 +991,11 @@ fn render_playlist_grid(
         let e = entity.clone();
         let e_ctx = entity.clone();
         let e_play = entity.clone();
+        let e_shuf = entity.clone();
         let pid = pl.id.clone();
         let pid_ctx = pl.id.clone();
         let pid_play = pl.id.clone();
+        let pid_shuf = pl.id.clone();
         let group_name = format!("pl-card-grp-{i}");
         let bg = if is_focused {
             Palette::alpha(pal.fg, 0.14)
@@ -1067,7 +1069,7 @@ fn render_playlist_grid(
                             .items_center()
                             .justify_center()
                             .opacity(if is_playing_pl { 1.0 } else { 0.0 })
-                            .group_hover(group_name, |s| s.opacity(1.0))
+                            .group_hover(group_name.clone(), |s| s.opacity(1.0))
                             .cursor_pointer()
                             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                 cx.stop_propagation();
@@ -1107,7 +1109,6 @@ fn render_playlist_grid(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .pr(px(14.0))
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
@@ -1125,6 +1126,36 @@ fn render_playlist_grid(
                             .text_color(pal.muted)
                             .child(count_label),
                     ),
+            )
+            .child(
+                div()
+                    .id(format!("pl-shuf-{i}"))
+                    .mr(px(12.0))
+                    .w(px(32.0))
+                    .h(px(32.0))
+                    .flex_shrink_0()
+                    .rounded(px(16.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .opacity(if is_focused { 1.0 } else { 0.0 })
+                    .group_hover(group_name, |s| s.opacity(1.0))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(Palette::alpha(pal.primary, 0.18)))
+                    .tooltip_show_delay(Duration::from_millis(240))
+                    .tooltip(make_tooltip("Shuffle play", None, pal))
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        cx.stop_propagation();
+                        e_shuf.update(cx, |a, cx| {
+                            let tracks = a.playlist_tracks(&pid_shuf);
+                            a.shuffle_play_source(
+                                PlaybackSource::Playlist(pid_shuf.clone()),
+                                tracks,
+                                cx,
+                            );
+                        });
+                    })
+                    .child(render_icon(Icon::Shuffle, 15.0, pal.muted)),
             )
             .into_any_element()
     };
@@ -1390,15 +1421,18 @@ fn render_playlist_detail(
     let tracks = app.current_visible_tracks();
     let entity = cx.entity().clone();
     let play_e = entity.clone();
+    let shuf_e = entity.clone();
     let ren_e = entity.clone();
     let pin_e = entity.clone();
     let del_e = entity;
     let tracks_play = tracks.clone();
+    let tracks_shuf = tracks.clone();
     let href = format!("/playlist/{id}");
     let is_pinned = app.pinned.iter().any(|p| p.href == href);
     let pid_ren = pl.id.clone();
     let pid_del = pl.id.clone();
     let pl_source = PlaybackSource::Playlist(pl.id.clone());
+    let pl_source_shuf = pl_source.clone();
     let play_label = if app.is_source_playing(&pl_source) {
         "Pause"
     } else if app.is_source_active(&pl_source) {
@@ -1435,6 +1469,21 @@ fn render_playlist_detail(
                                 a.toggle_or_play_source(pl_source.clone(), tracks_play.clone(), cx);
                             });
                         }))
+                        .child(pill_btn(
+                            "pl-shuffle",
+                            "Shuffle",
+                            false,
+                            pal,
+                            move |_, cx| {
+                                shuf_e.update(cx, |a, cx| {
+                                    a.shuffle_play_source(
+                                        pl_source_shuf.clone(),
+                                        tracks_shuf.clone(),
+                                        cx,
+                                    );
+                                });
+                            },
+                        ))
                         .child(pill_btn("pl-rename", "Rename", false, pal, move |_, cx| {
                             ren_e.update(cx, |a, cx| a.open_rename_playlist(&pid_ren, cx));
                         }))
