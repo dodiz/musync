@@ -54,9 +54,21 @@ Requires Rust/Cargo plus standard Linux Wayland/audio development libraries (`al
 # Run in dev mode
 cargo run
 
+# Run with live UI hot-reload (official GPUI 0.3 hot-reload feature)
+cargo binstall dioxus-cli # or: cargo install dioxus-cli
+dx serve --hot-patch --features hot-reload
+
 # Build release binary
 cargo build --release
 ./target/release/musync
+```
+
+For faster incremental Linux linking in dev mode, you can also configure `lld` in `~/.cargo/config.toml`:
+
+```toml
+[target.x86_64-unknown-linux-gnu]
+linker = "clang"
+rustflags = ["-C", "link-arg=-fuse-ld=lld"]
 ```
 
 ### Build & Install on Arch Linux (`pacman`)
