@@ -57,6 +57,7 @@ pub struct CastUiState {
     pub transport_mode: String,
     pub volume: f32,
     pub muted: bool,
+    pub blocked_port: Option<u16>,
 }
 
 #[cfg_attr(not(feature = "cast"), allow(dead_code))]
@@ -108,6 +109,7 @@ pub enum CastEvent {
         muted: Option<bool>,
     },
     TrackEnded,
+    BlockedPort(Option<u16>),
     Error(String),
 }
 
@@ -292,7 +294,21 @@ fn run_cast_worker(cmd_rx: Receiver<CastCommand>, event_tx: Sender<CastEvent>) {
             cmds.push(c);
         }
 
-        for cmd in cmds {
+        // Coalesce bursty slider commands (keep only the latest SetVolume/Seek per batch)
+        let last_vol_idx = cmds
+            .iter()
+            .rposition(|c| matches!(c, CastCommand::SetVolume(_)));
+        let last_seek_idx = cmds.iter().rposition(|c| matches!(c, CastCommand::Seek(_)));
+        let mut filtered = Vec::with_capacity(cmds.len());
+        for (idx, cmd) in cmds.into_iter().enumerate() {
+            match cmd {
+                CastCommand::SetVolume(_) if Some(idx) != last_vol_idx => continue,
+                CastCommand::Seek(_) if Some(idx) != last_seek_idx => continue,
+                other => filtered.push(other),
+            }
+        }
+
+        for cmd in filtered {
             match cmd {
                 CastCommand::Discover(saved) => {
                     let tx = event_tx.clone();
@@ -496,18 +512,24 @@ fn run_cast_worker(cmd_rx: Receiver<CastCommand>, event_tx: Sender<CastEvent>) {
         }
 
         if let Some(sess) = session.as_mut() {
-            if let Some(sent_at) = sess.load_sent_at
+            if sess.warned_no_hits && sess.http.has_client_hits() {
+                sess.warned_no_hits = false;
+                sess.load_sent_at = None;
+                let _ = event_tx.send(CastEvent::BlockedPort(None));
+            } else if let Some(sent_at) = sess.load_sent_at
                 && !sess.warned_no_hits
-                && sent_at.elapsed() >= Duration::from_secs(4)
+                && sent_at.elapsed() >= Duration::from_secs(3)
             {
                 if sess.http.has_client_hits() {
                     sess.load_sent_at = None;
+                    let _ = event_tx.send(CastEvent::BlockedPort(None));
                 } else {
                     sess.warned_no_hits = true;
+                    let port = sess.http.port();
+                    let _ = event_tx.send(CastEvent::BlockedPort(Some(port)));
                     let _ = event_tx.send(CastEvent::Error(format!(
-                        "{} could not reach Musync on TCP port {} — allow it in firewall (e.g. sudo ufw allow from 192.168.0.0/16 to any port 47830:47839 proto tcp)",
+                        "{} cannot reach Musync on TCP port {port} — click the banner to copy the ufw allow command",
                         sess.device.name,
-                        sess.http.port()
                     )));
                 }
             }

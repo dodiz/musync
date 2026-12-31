@@ -658,6 +658,9 @@ pub struct MusyncApp {
     pub position_sec: f64,
     pub duration_sec: f64,
     pub seek_scrub: Option<(f64, bool)>,
+    pub volume_dragging: bool,
+    pub cast_vol_hold_until: Option<Instant>,
+    pub last_cast_vol_sent: Option<Instant>,
     pub muted: bool,
     pub prev_volume: f32,
     pub lyrics: ParsedLyrics,
@@ -891,6 +894,9 @@ impl MusyncApp {
             position_sec: 0.0,
             duration_sec: 0.0,
             seek_scrub: None,
+            volume_dragging: false,
+            cast_vol_hold_until: None,
+            last_cast_vol_sent: None,
             muted: false,
             lyrics: ParsedLyrics::default(),
             dynamic_accent: None,
@@ -2327,7 +2333,12 @@ impl MusyncApp {
     }
 
     pub fn set_volume(&mut self, vol: f32, cx: &mut Context<Self>) {
+        self.update_volume_slider(vol, false, cx);
+    }
+
+    pub fn update_volume_slider(&mut self, vol: f32, dragging: bool, cx: &mut Context<Self>) {
         let v = vol.clamp(0.0, 1.0);
+        self.volume_dragging = dragging;
         if let Some(dev) = &self.cast_ui.active_device
             && dev.volume_supported
         {
@@ -2336,8 +2347,18 @@ impl MusyncApp {
                 self.cast.set_muted(false);
             }
             self.cast_ui.volume = v;
-            self.cast.set_volume(v);
-            self.mpris.set_volume(v);
+            self.cast_vol_hold_until = Some(Instant::now() + Duration::from_millis(900));
+            let should_send = !dragging
+                || self
+                    .last_cast_vol_sent
+                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(90));
+            if should_send {
+                self.cast.set_volume(v);
+                self.last_cast_vol_sent = Some(Instant::now());
+            }
+            if !dragging {
+                self.mpris.set_volume(v);
+            }
             cx.notify();
             return;
         }
@@ -2347,8 +2368,30 @@ impl MusyncApp {
         }
         self.settings.volume = v;
         self.audio.update_settings(&self.settings);
-        self.mpris.set_volume(v);
-        self.save_settings();
+        if !dragging {
+            self.mpris.set_volume(v);
+            self.save_settings();
+        }
+        cx.notify();
+    }
+
+    pub fn commit_volume_drag(&mut self, cx: &mut Context<Self>) {
+        if !self.volume_dragging {
+            return;
+        }
+        self.volume_dragging = false;
+        if let Some(dev) = &self.cast_ui.active_device
+            && dev.volume_supported
+        {
+            let v = self.cast_ui.volume;
+            self.cast_vol_hold_until = Some(Instant::now() + Duration::from_millis(900));
+            self.cast.set_volume(v);
+            self.last_cast_vol_sent = Some(Instant::now());
+            self.mpris.set_volume(v);
+        } else {
+            self.mpris.set_volume(self.settings.volume);
+            self.save_settings();
+        }
         cx.notify();
     }
 
@@ -2358,6 +2401,7 @@ impl MusyncApp {
         {
             let next = !self.cast_ui.muted;
             self.cast_ui.muted = next;
+            self.cast_vol_hold_until = Some(Instant::now() + Duration::from_millis(900));
             self.cast.set_muted(next);
             self.mpris
                 .set_volume(if next { 0.0 } else { self.cast_ui.volume });
@@ -5902,12 +5946,14 @@ impl MusyncApp {
                     self.cast_ui.status = CastConnStatus::Connected;
                     self.cast_ui.active_device = Some(device);
                     self.cast_ui.transport_mode = transport_mode;
+                    self.cast_ui.blocked_port = None;
                     dirty = true;
                 }
                 CastEvent::Disconnected(reason) => {
                     if self.cast_ui.active_device.take().is_some() {
                         self.cast_ui.status = CastConnStatus::Idle;
                         self.cast_ui.transport_mode.clear();
+                        self.cast_ui.blocked_port = None;
                         self.playing = false;
                         self.buffering = false;
                         dirty = true;
@@ -5942,18 +5988,32 @@ impl MusyncApp {
                         self.buffering = buffering;
                         dirty = true;
                     }
-                    if let Some(v) = volume {
-                        self.cast_ui.volume = v;
-                        dirty = true;
-                    }
-                    if let Some(m) = muted {
-                        self.cast_ui.muted = m;
-                        dirty = true;
+                    let vol_locked = self.volume_dragging
+                        || self.cast_vol_hold_until.is_some_and(|until| now < until);
+                    if !vol_locked {
+                        if let Some(v) = volume
+                            && (v - self.cast_ui.volume).abs() > 0.005
+                        {
+                            self.cast_ui.volume = v;
+                            dirty = true;
+                        }
+                        if let Some(m) = muted
+                            && self.cast_ui.muted != m
+                        {
+                            self.cast_ui.muted = m;
+                            dirty = true;
+                        }
                     }
                 }
                 CastEvent::TrackEnded => {
                     self.play_next(cx);
                     dirty = true;
+                }
+                CastEvent::BlockedPort(port) => {
+                    if self.cast_ui.blocked_port != port {
+                        self.cast_ui.blocked_port = port;
+                        dirty = true;
+                    }
                 }
                 CastEvent::Error(msg) => {
                     self.buffering = false;

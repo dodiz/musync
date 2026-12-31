@@ -91,6 +91,7 @@ pub fn render_root(
             move |_, _, cx| {
                 e.update(cx, |a, cx| {
                     a.commit_seek_scrub(cx);
+                    a.commit_volume_drag(cx);
                 });
             }
         })
@@ -99,6 +100,7 @@ pub fn render_root(
             move |_, _, cx| {
                 e.update(cx, |a, cx| {
                     a.commit_seek_scrub(cx);
+                    a.commit_volume_drag(cx);
                 });
             }
         })
@@ -1349,13 +1351,14 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
             },
         ))
         .when(show_vol_slider, |d| {
-            d.child(div().w(px(80.0)).flex_shrink_0().child(seek_bar(
+            d.child(div().w(px(80.0)).flex_shrink_0().child(scrub_bar(
                 "pb-vol",
                 app.active_volume(),
                 pal,
                 18.0,
-                move |rel, _, cx| {
-                    vol_e.update(cx, |a, cx| a.set_volume(rel, cx));
+                app.volume_dragging,
+                move |rel, dragging, _, cx| {
+                    vol_e.update(cx, |a, cx| a.update_volume_slider(rel, dragging, cx));
                 },
             )))
         });
@@ -2789,6 +2792,7 @@ fn render_casting_banner(
     let entity = cx.entity().clone();
     let switch_e = entity.clone();
     let stop_e = entity.clone();
+    let fw_e = entity.clone();
     let vol_e = entity;
 
     let mode_suffix = if app.cast_ui.transport_mode.is_empty() {
@@ -2806,9 +2810,17 @@ fn render_casting_banner(
         .h(px(34.0))
         .flex_shrink_0()
         .px(px(16.0))
-        .bg(Palette::alpha(pal.primary, 0.16))
+        .bg(if app.cast_ui.blocked_port.is_some() {
+            Palette::alpha(pal.danger, 0.16)
+        } else {
+            Palette::alpha(pal.primary, 0.16)
+        })
         .border_t_1()
-        .border_color(Palette::alpha(pal.primary, 0.36))
+        .border_color(if app.cast_ui.blocked_port.is_some() {
+            Palette::alpha(pal.danger, 0.42)
+        } else {
+            Palette::alpha(pal.primary, 0.36)
+        })
         .flex()
         .items_center()
         .justify_between()
@@ -2820,7 +2832,15 @@ fn render_casting_banner(
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(render_icon(Icon::Cast, 14.0, pal.primary))
+                .child(render_icon(
+                    Icon::Cast,
+                    14.0,
+                    if app.cast_ui.blocked_port.is_some() {
+                        pal.danger
+                    } else {
+                        pal.primary
+                    },
+                ))
                 .child(
                     div()
                         .text_size(px(FS_META))
@@ -2835,6 +2855,34 @@ fn render_casting_banner(
                 .flex()
                 .items_center()
                 .gap(px(8.0))
+                .when_some(app.cast_ui.blocked_port, |d, port| {
+                    d.child(
+                        div()
+                            .id("cast-banner-fw")
+                            .px(px(9.0))
+                            .py(px(3.0))
+                            .rounded(px(999.0))
+                            .bg(Palette::alpha(pal.danger, 0.24))
+                            .border_1()
+                            .border_color(Palette::alpha(pal.danger, 0.5))
+                            .text_size(px(FS_EYEBROW))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(pal.fg)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(Palette::alpha(pal.danger, 0.36)))
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    "sudo ufw allow from 192.168.0.0/16 to any port 47830:47839 proto tcp comment \"Musync Cast\"".into(),
+                                ));
+                                fw_e.update(cx, |a, cx| {
+                                    a.toast("Copied ufw command — run in terminal & reconnect");
+                                    cx.notify();
+                                });
+                            })
+                            .child(format!("Firewall blocked TCP {port} · Copy ufw cmd")),
+                    )
+                })
                 .when(dev.volume_supported && app.viewport_w >= 640.0, |d| {
                     d.child(
                         div()
@@ -3293,13 +3341,16 @@ fn render_cast_menu(
                                     .child(dev.name.clone())
                                     .child(format!("{:.0}%", app.cast_ui.volume * 100.0)),
                             )
-                            .child(seek_bar(
+                            .child(scrub_bar(
                                 "cast-pop-vol",
                                 app.cast_ui.volume,
                                 pal,
                                 16.0,
-                                move |rel, _, cx| {
-                                    vol_e.update(cx, |a, cx| a.set_volume(rel, cx));
+                                app.volume_dragging,
+                                move |rel, dragging, _, cx| {
+                                    vol_e.update(cx, |a, cx| {
+                                        a.update_volume_slider(rel, dragging, cx)
+                                    });
                                 },
                             )),
                     )
