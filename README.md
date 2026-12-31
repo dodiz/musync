@@ -31,18 +31,18 @@ A fast, minimal desktop music player written in **Rust** with **GPUI**, built fo
 | `Space`                              | Play / Pause                                            |
 | `←` / `→`                            | Seek ±5s                                                |
 | `Shift+←` / `Shift+→`                | Previous / Next track                                   |
-| `Shift+↑` / `Shift+↓` or `-`/`=`     | Volume ±5%                                              |
+| `↑` / `↓` (or `Shift+↑`/`↓`, `-`/`=`)| Volume ±5%                                              |
 | `M`                                  | Mute / Unmute                                           |
 | `S` / `R`                            | Toggle Shuffle / Cycle Repeat                           |
 | `Shift+L` / `Q`                      | Toggle Lyrics / Queue panel                             |
 | `F`                                  | Toggle fullscreen player                                |
-| `↑` / `↓` or `k` / `j`               | Move list / navigate open context menu                  |
+| `h` / `j` / `k` / `l` (`Tab`)        | Navigate lists, grids, sidebar, tabs & focus zones      |
 | `gg` / `G`                           | Jump to top / bottom item                               |
 | `Ctrl+D` / `Ctrl+U`                  | Jump half-page down / up                                |
 | `Enter`                              | Play focused track / activate context menu item         |
-| `→` / `l` / `o` (or `Shift+F10`)     | Open focused track context menu (`←` / `h` / `Esc` closes) |
+| `l` / `o` (or `Shift+F10`)           | Open focused track context menu (`h` / `Esc` closes)    |
 | `p` (or `a`)                         | Toggle focused/selected track(s) in playlist            |
-| `x` / `Shift+↑↓` `Shift+JK` / `Ctrl+A` | Toggle / range / select all tracks (`Esc` clears)       |
+| `x` / `Shift+J` `Shift+K` / `Ctrl+A` | Toggle / range / select all tracks (`Esc` clears)       |
 | `d` / `Delete`                       | Remove focused queue item                               |
 | `/` or `Ctrl+K`                      | Search library (or filter inside open playlist)         |
 | `Ctrl+B` / `gp`                      | Toggle / focus Playlists sidebar                        |

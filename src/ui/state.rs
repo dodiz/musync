@@ -6149,27 +6149,11 @@ impl MusyncApp {
                     return;
                 }
                 "up" => {
-                    if !self.fullscreen
-                        && self.focus_zone == FocusZone::Content
-                        && self.is_track_list_view()
-                    {
-                        let next = self.active_index.saturating_sub(1);
-                        self.move_active(next, true, window, cx);
-                    } else {
-                        self.set_volume(self.settings.volume + 0.05, cx);
-                    }
+                    self.set_volume(self.settings.volume + 0.05, cx);
                     return;
                 }
                 "down" => {
-                    if !self.fullscreen
-                        && self.focus_zone == FocusZone::Content
-                        && self.is_track_list_view()
-                    {
-                        let next = self.active_index.saturating_add(1);
-                        self.move_active(next, true, window, cx);
-                    } else {
-                        self.set_volume(self.settings.volume - 0.05, cx);
-                    }
+                    self.set_volume(self.settings.volume - 0.05, cx);
                     return;
                 }
                 "j" => {
@@ -6216,21 +6200,21 @@ impl MusyncApp {
             }
         }
 
-        // 7b. Focus-zone specific arrow & enter navigation
+        // 7b. Focus-zone specific hjkl & enter navigation (arrow keys stay reserved for playback)
         if !self.fullscreen && !mods.control && !mods.alt && !mods.shift {
             match self.focus_zone {
                 FocusZone::Topbar => match key {
-                    "left" => {
+                    "h" => {
                         self.topbar_index = (self.topbar_index + 6) % 7;
                         cx.notify();
                         return;
                     }
-                    "right" => {
+                    "l" => {
                         self.topbar_index = (self.topbar_index + 1) % 7;
                         cx.notify();
                         return;
                     }
-                    "down" | "j" => {
+                    "j" => {
                         self.focus_zone = if self.route == Route::Library {
                             FocusZone::Tabs
                         } else if self.route != Route::Settings {
@@ -6250,7 +6234,7 @@ impl MusyncApp {
                 FocusZone::Sidebar if self.is_playlists_sidebar_visible() => {
                     let count = self.visible_playlists().len();
                     match key {
-                        "up" | "k" => {
+                        "k" => {
                             if self.sidebar_active_index == 0 {
                                 self.focus_zone = FocusZone::Topbar;
                             } else {
@@ -6259,7 +6243,7 @@ impl MusyncApp {
                             cx.notify();
                             return;
                         }
-                        "down" | "j" => {
+                        "j" => {
                             if count > 0 {
                                 self.sidebar_active_index =
                                     (self.sidebar_active_index + 1).min(count - 1);
@@ -6267,7 +6251,7 @@ impl MusyncApp {
                             cx.notify();
                             return;
                         }
-                        "right" | "l" => {
+                        "l" => {
                             self.focus_zone = if self.route == Route::Library {
                                 FocusZone::Tabs
                             } else {
@@ -6288,7 +6272,7 @@ impl MusyncApp {
                     }
                 }
                 FocusZone::Tabs if self.route == Route::Library => match key {
-                    "left" => {
+                    "h" => {
                         let cur = LibraryTab::ALL
                             .iter()
                             .position(|&t| t == self.library_tab)
@@ -6297,7 +6281,7 @@ impl MusyncApp {
                         self.switch_library_tab(LibraryTab::ALL[prev], cx);
                         return;
                     }
-                    "right" => {
+                    "l" => {
                         let cur = LibraryTab::ALL
                             .iter()
                             .position(|&t| t == self.library_tab)
@@ -6306,12 +6290,12 @@ impl MusyncApp {
                         self.switch_library_tab(LibraryTab::ALL[next], cx);
                         return;
                     }
-                    "up" | "k" => {
+                    "k" => {
                         self.focus_zone = FocusZone::Topbar;
                         cx.notify();
                         return;
                     }
-                    "down" | "j" | "enter" => {
+                    "j" | "enter" => {
                         self.focus_zone = FocusZone::Content;
                         self.active_index = 0;
                         cx.notify();
@@ -6320,12 +6304,12 @@ impl MusyncApp {
                     _ => {}
                 },
                 FocusZone::Queue if self.side_panel == SidePanel::Queue => match key {
-                    "up" | "k" => {
+                    "k" => {
                         self.queue_active_index = self.queue_active_index.saturating_sub(1);
                         cx.notify();
                         return;
                     }
-                    "down" | "j" => {
+                    "j" => {
                         if !self.queue.is_empty() {
                             self.queue_active_index =
                                 (self.queue_active_index + 1).min(self.queue.len() - 1);
@@ -6333,12 +6317,12 @@ impl MusyncApp {
                         }
                         return;
                     }
-                    "left" | "h" => {
+                    "h" => {
                         self.focus_zone = FocusZone::Content;
                         cx.notify();
                         return;
                     }
-                    "right" | "l" => {
+                    "l" => {
                         if self.open_focused_song_context_menu(cx) {
                             return;
                         }
@@ -6360,7 +6344,7 @@ impl MusyncApp {
 
                     if is_grid || is_sources {
                         match key {
-                            "left" if is_grid => {
+                            "h" if is_grid => {
                                 if count > 0 {
                                     self.active_index = self.active_index.saturating_sub(1);
                                     self.scroll_grid_item_into_view(window, cx);
@@ -6368,7 +6352,7 @@ impl MusyncApp {
                                 }
                                 return;
                             }
-                            "right" if is_grid => {
+                            "l" if is_grid => {
                                 if count > 0 {
                                     self.active_index = (self.active_index + 1).min(count - 1);
                                     self.scroll_grid_item_into_view(window, cx);
@@ -6376,7 +6360,7 @@ impl MusyncApp {
                                 }
                                 return;
                             }
-                            "up" | "k" => {
+                            "k" => {
                                 if self.active_index < cols {
                                     self.focus_zone = FocusZone::Tabs;
                                 } else {
@@ -6386,7 +6370,7 @@ impl MusyncApp {
                                 cx.notify();
                                 return;
                             }
-                            "down" | "j" => {
+                            "j" => {
                                 if count > 0 {
                                     self.active_index = (self.active_index + cols).min(count - 1);
                                     self.scroll_grid_item_into_view(window, cx);
@@ -6402,12 +6386,12 @@ impl MusyncApp {
                         }
                     } else if self.is_track_list_view() {
                         match key {
-                            "right" | "l" => {
+                            "l" => {
                                 if self.open_focused_song_context_menu(cx) {
                                     return;
                                 }
                             }
-                            "up" | "k" => {
+                            "k" => {
                                 if self.active_index == 0 {
                                     self.focus_zone = if self.route == Route::Library {
                                         FocusZone::Tabs
@@ -6420,7 +6404,7 @@ impl MusyncApp {
                                 }
                                 return;
                             }
-                            "down" | "j" => {
+                            "j" => {
                                 let next = self.active_index.saturating_add(1);
                                 self.move_active(next, false, window, cx);
                                 return;
@@ -6438,6 +6422,8 @@ impl MusyncApp {
             "space" => self.toggle_play(cx),
             "left" => self.seek_to(self.position_sec - 5.0, cx),
             "right" => self.seek_to(self.position_sec + 5.0, cx),
+            "up" => self.set_volume(self.settings.volume + 0.05, cx),
+            "down" => self.set_volume(self.settings.volume - 0.05, cx),
             "-" => self.set_volume(self.settings.volume - 0.05, cx),
             "=" | "+" => self.set_volume(self.settings.volume + 0.05, cx),
             "m" => self.toggle_mute(cx),
@@ -6495,11 +6481,11 @@ impl MusyncApp {
             "1" => self.navigate(Route::Library, cx),
             "2" => self.navigate(Route::Settings, cx),
             "f5" => self.rescan_all(true, cx),
-            "j" | "down" => {
+            "j" => {
                 let next = self.active_index.saturating_add(1);
                 self.move_active(next, false, window, cx);
             }
-            "k" | "up" => {
+            "k" => {
                 let next = self.active_index.saturating_sub(1);
                 self.move_active(next, false, window, cx);
             }
