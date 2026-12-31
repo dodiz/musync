@@ -12,6 +12,7 @@ use parking_lot::Mutex;
 use crate::audio::dsp::parse_autoeq_file;
 use crate::audio::stream::{clear_stream_cache, stream_cache_size_bytes};
 use crate::audio::{AudioEngine, AudioEvent, AudioSource};
+use crate::cast::{CastConnStatus, CastDevice, CastEvent, CastManager, CastUiState};
 use crate::cover_cache::CoverCache;
 use crate::db::{Store, now_ms};
 use crate::discord::{
@@ -24,9 +25,9 @@ use crate::library::{
 };
 use crate::lyrics::ParsedLyrics;
 use crate::models::{
-    AppFont, AppSettings, AppTheme, DiscordOutputMode, EQ_FREQS, NowPlayingPostMode, PinnedItem,
-    Playlist, PlaylistOrigin, RepeatMode, ReplayGainMode, SlashAccessMode, Source, SourceKind,
-    Track, format_time, sort_playlists_mru,
+    AppFont, AppSettings, AppTheme, CastProtocol, DiscordOutputMode, EQ_FREQS, NowPlayingPostMode,
+    PinnedItem, Playlist, PlaylistOrigin, RepeatMode, ReplayGainMode, SavedCastDevice,
+    SlashAccessMode, Source, SourceKind, Track, format_time, sort_playlists_mru,
 };
 use crate::mpris::{MprisCommand, MprisHandle};
 use crate::playlist::{is_playlist_filename, sanitize_playlist_filename, serialize_m3u8};
@@ -258,6 +259,29 @@ pub struct DiscordMenuState {
 }
 
 #[derive(Clone, Debug)]
+pub struct CastMenuState {
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CastProbeHint {
+    Auto,
+    GoogleCast,
+    Dlna,
+}
+
+impl CastProbeHint {
+    pub fn as_protocol(self) -> Option<CastProtocol> {
+        match self {
+            Self::Auto => None,
+            Self::GoogleCast => Some(CastProtocol::GoogleCast),
+            Self::Dlna => Some(CastProtocol::Dlna),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 #[allow(clippy::enum_variant_names)]
 pub enum ModalState {
     NewPlaylist {
@@ -300,6 +324,14 @@ pub enum ModalState {
         active_field: usize,
         testing: bool,
         status: Option<Result<String, String>>,
+    },
+    CastManualDevice {
+        query: String,
+        hint: CastProbeHint,
+        save_device: bool,
+        probing: bool,
+        connect_on_success: bool,
+        status: Option<Result<CastDevice, String>>,
     },
 }
 
@@ -661,6 +693,8 @@ pub struct MusyncApp {
     pub discord_scroll: ScrollHandle,
     pub discord_spring: super::scroll::SpringScroll,
     pub discord_collapsed_guilds: HashSet<u64>,
+    pub cast_scroll: ScrollHandle,
+    pub cast_spring: super::scroll::SpringScroll,
     pub queue_active_index: usize,
 
     // Overlays
@@ -669,8 +703,11 @@ pub struct MusyncApp {
     pub tab_menu: Option<TabMenuState>,
     pub add_source_menu: Option<AddSourceMenuState>,
     pub discord_menu: Option<DiscordMenuState>,
+    pub cast_menu: Option<CastMenuState>,
     pub discord: DiscordManager,
     pub discord_ui: DiscordUiState,
+    pub cast: CastManager,
+    pub cast_ui: CastUiState,
     pub modal: Option<ModalState>,
     pub toast: Option<Toast>,
     pub last_mpris_sync: Instant,
@@ -720,6 +757,12 @@ impl MusyncApp {
         let covers = CoverCache::new(Arc::clone(&store));
         let stream_cache_bytes = stream_cache_size_bytes();
         let discord = DiscordManager::new(audio.discord_tap(), &settings.discord);
+        let cast_auto_scanning =
+            settings.cast.auto_reconnect && settings.cast.last_device_id.is_some();
+        let cast = CastManager::start(Arc::clone(&store));
+        if cast_auto_scanning {
+            cast.discover(settings.cast.manual_devices.clone());
+        }
 
         let (tray_tx, tray_rx) = unbounded();
         let tray = TrayHandle::spawn(tray_tx);
@@ -880,14 +923,23 @@ impl MusyncApp {
             discord_scroll: ScrollHandle::new(),
             discord_spring: super::scroll::SpringScroll::default(),
             discord_collapsed_guilds: HashSet::new(),
+            cast_scroll: ScrollHandle::new(),
+            cast_spring: super::scroll::SpringScroll::default(),
             queue_active_index: 0,
             context_menu: None,
             playlist_menu: None,
             tab_menu: None,
             add_source_menu: None,
             discord_menu: None,
+            cast_menu: None,
             discord,
             discord_ui: DiscordUiState::default(),
+            cast,
+            cast_ui: CastUiState {
+                scanning: cast_auto_scanning,
+                volume: 0.7,
+                ..CastUiState::default()
+            },
             modal: None,
             toast: None,
             last_mpris_sync: Instant::now(),
@@ -1083,6 +1135,7 @@ impl MusyncApp {
             self.tab_menu = None;
             self.add_source_menu = None;
             self.discord_menu = None;
+            self.cast_menu = None;
             self.reset_content_scroll();
             cx.notify();
         }
@@ -1100,6 +1153,7 @@ impl MusyncApp {
             self.tab_menu = None;
             self.add_source_menu = None;
             self.discord_menu = None;
+            self.cast_menu = None;
             cx.notify();
         }
     }
@@ -1116,6 +1170,7 @@ impl MusyncApp {
             self.tab_menu = None;
             self.add_source_menu = None;
             self.discord_menu = None;
+            self.cast_menu = None;
             cx.notify();
         }
     }
@@ -1983,20 +2038,25 @@ impl MusyncApp {
         self.load_and_play(t, true, cx);
     }
 
-    pub fn load_and_play(&mut self, track: Track, autoplay: bool, cx: &mut Context<Self>) {
-        let audio_source = if let Some(remote_id) = &track.remote_id {
+    fn resolve_track_audio_source(
+        &mut self,
+        track: &Track,
+        scrobble_now_playing: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AudioSource> {
+        if let Some(remote_id) = &track.remote_id {
             let Some(source) = self.find_source(&track.source_id) else {
                 self.toast("Source for this track is no longer configured");
                 cx.notify();
-                return;
+                return None;
             };
             let Ok(client) = SubsonicClient::from_source(&source) else {
                 self.toast("Invalid OpenSubsonic source configuration");
                 cx.notify();
-                return;
+                return None;
             };
             let url = client.stream_url(remote_id);
-            if autoplay {
+            if scrobble_now_playing {
                 let _ = self.remote_tx.send(RemoteOp::Scrobble {
                     source,
                     song_id: remote_id.clone(),
@@ -2004,25 +2064,69 @@ impl MusyncApp {
                     time_ms: now_ms(),
                 });
             }
-            AudioSource::RemoteStream {
+            Some(AudioSource::RemoteStream {
                 cache_key: format!("{}_{}", track.source_id, remote_id),
                 url,
                 ext: track.content_ext.clone(),
                 cache_max_bytes: self.settings.stream_cache_max_mb * 1024 * 1024,
-            }
+            })
         } else {
-            AudioSource::LocalFile {
+            Some(AudioSource::LocalFile {
                 path: track.file_path.clone(),
+            })
+        }
+    }
+
+    fn load_cast_cover_bytes(&self, track: &Track) -> Option<(String, Vec<u8>)> {
+        if let Some(key) = track.cover_cache_key() {
+            let store = self.store.lock();
+            if let Some((mime, bytes)) = store
+                .get_cover(&key, false)
+                .or_else(|| store.get_cover(&key, true))
+            {
+                return Some((mime, bytes));
             }
+        }
+        if let Some(path) = track.sibling_cover_path.as_deref()
+            && let Ok(bytes) = std::fs::read(path)
+        {
+            let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+                "image/png"
+            } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+                "image/webp"
+            } else {
+                "image/jpeg"
+            };
+            return Some((mime.to_string(), bytes));
+        }
+        None
+    }
+
+    pub fn load_and_play(&mut self, track: Track, autoplay: bool, cx: &mut Context<Self>) {
+        let Some(audio_source) = self.resolve_track_audio_source(&track, autoplay, cx) else {
+            return;
         };
 
-        self.audio
-            .load(audio_source, &track, &self.settings, autoplay);
+        if self.cast_ui.active_device.is_some() {
+            let cover = self.load_cast_cover_bytes(&track);
+            self.cast.load(
+                track.clone(),
+                audio_source,
+                cover,
+                0.0,
+                autoplay,
+                self.settings.cast.clone(),
+            );
+            self.buffering = true;
+        } else {
+            self.audio
+                .load(audio_source, &track, &self.settings, autoplay);
+            self.buffering = track.is_remote();
+        }
         self.duration_sec = track.duration;
         self.position_sec = 0.0;
         self.seek_scrub = None;
         self.playing = autoplay;
-        self.buffering = track.is_remote();
         self.audio_failed = false;
         self.scrobble_submitted = false;
         self.scrobble_play_sec = 0.0;
@@ -2054,7 +2158,11 @@ impl MusyncApp {
 
     pub fn pause_if_playing(&mut self, cx: &mut Context<Self>) {
         if self.playing {
-            self.audio.pause();
+            if self.cast_ui.active_device.is_some() {
+                self.cast.pause();
+            } else {
+                self.audio.pause();
+            }
             self.playing = false;
             self.sync_desktop_meta(false);
             cx.notify();
@@ -2071,7 +2179,11 @@ impl MusyncApp {
             return;
         }
         if self.playing {
-            self.audio.pause();
+            if self.cast_ui.active_device.is_some() {
+                self.cast.pause();
+            } else {
+                self.audio.pause();
+            }
             self.playing = false;
         } else if self.audio_failed
             && let Some(cur) = self.current_track.clone()
@@ -2079,7 +2191,11 @@ impl MusyncApp {
             self.load_and_play(cur, true, cx);
             return;
         } else {
-            self.audio.play();
+            if self.cast_ui.active_device.is_some() {
+                self.cast.play();
+            } else {
+                self.audio.play();
+            }
             self.playing = true;
         }
         self.sync_desktop_meta(false);
@@ -2105,7 +2221,11 @@ impl MusyncApp {
             } else if self.settings.repeat == RepeatMode::All {
                 0
             } else {
-                self.audio.pause();
+                if self.cast_ui.active_device.is_some() {
+                    self.cast.pause();
+                } else {
+                    self.audio.pause();
+                }
                 self.playing = false;
                 self.sync_desktop_meta(false);
                 cx.notify();
@@ -2160,7 +2280,11 @@ impl MusyncApp {
 
     pub fn seek_to(&mut self, sec: f64, cx: &mut Context<Self>) {
         let target = sec.clamp(0.0, self.duration_sec.max(sec));
-        self.audio.seek(target);
+        if self.cast_ui.active_device.is_some() {
+            self.cast.seek(target);
+        } else {
+            self.audio.seek(target);
+        }
         self.position_sec = target;
         self.sync_desktop_meta(false);
         cx.notify();
@@ -2182,8 +2306,41 @@ impl MusyncApp {
         }
     }
 
+    pub fn active_volume(&self) -> f32 {
+        if let Some(dev) = &self.cast_ui.active_device
+            && dev.volume_supported
+        {
+            self.cast_ui.volume
+        } else {
+            self.settings.volume
+        }
+    }
+
+    pub fn active_muted(&self) -> bool {
+        if let Some(dev) = &self.cast_ui.active_device
+            && dev.volume_supported
+        {
+            self.cast_ui.muted || self.cast_ui.volume <= 0.001
+        } else {
+            self.muted || self.settings.volume <= 0.001
+        }
+    }
+
     pub fn set_volume(&mut self, vol: f32, cx: &mut Context<Self>) {
         let v = vol.clamp(0.0, 1.0);
+        if let Some(dev) = &self.cast_ui.active_device
+            && dev.volume_supported
+        {
+            if self.cast_ui.muted && v > 0.001 {
+                self.cast_ui.muted = false;
+                self.cast.set_muted(false);
+            }
+            self.cast_ui.volume = v;
+            self.cast.set_volume(v);
+            self.mpris.set_volume(v);
+            cx.notify();
+            return;
+        }
         if v > 0.001 {
             self.prev_volume = v;
             self.muted = false;
@@ -2196,6 +2353,17 @@ impl MusyncApp {
     }
 
     pub fn toggle_mute(&mut self, cx: &mut Context<Self>) {
+        if let Some(dev) = &self.cast_ui.active_device
+            && dev.volume_supported
+        {
+            let next = !self.cast_ui.muted;
+            self.cast_ui.muted = next;
+            self.cast.set_muted(next);
+            self.mpris
+                .set_volume(if next { 0.0 } else { self.cast_ui.volume });
+            cx.notify();
+            return;
+        }
         if self.muted || self.settings.volume <= 0.001 {
             self.muted = false;
             let v = self.prev_volume.max(0.2);
@@ -3420,6 +3588,7 @@ impl MusyncApp {
         self.tab_menu = None;
         self.add_source_menu = None;
         self.discord_menu = None;
+        self.cast_menu = None;
         self.playlist_menu = Some(PlaylistMenuState {
             x,
             y,
@@ -3436,6 +3605,7 @@ impl MusyncApp {
         self.playlist_menu = None;
         self.add_source_menu = None;
         self.discord_menu = None;
+        self.cast_menu = None;
         self.tab_menu = Some(TabMenuState {
             x,
             y,
@@ -4510,12 +4680,206 @@ impl MusyncApp {
         self.playlist_menu = None;
         self.tab_menu = None;
         self.add_source_menu = None;
+        self.cast_menu = None;
         if self.discord_menu.is_some() {
             self.discord_menu = None;
         } else {
             self.discord_spring.reset();
             self.discord_menu = Some(DiscordMenuState { x, y });
         }
+        cx.notify();
+    }
+
+    pub fn toggle_cast_menu(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
+        self.search_focused = false;
+        self.search_input.clear_selection(&self.search_query);
+        self.context_menu = None;
+        self.playlist_menu = None;
+        self.tab_menu = None;
+        self.add_source_menu = None;
+        self.discord_menu = None;
+        if self.cast_menu.is_some() {
+            self.cast_menu = None;
+        } else {
+            self.cast_spring.reset();
+            self.cast_menu = Some(CastMenuState { x, y });
+            self.refresh_cast_devices(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn refresh_cast_devices(&mut self, cx: &mut Context<Self>) {
+        self.cast_ui.scanning = true;
+        self.cast
+            .discover(self.settings.cast.manual_devices.clone());
+        cx.notify();
+    }
+
+    pub fn connect_cast_device(&mut self, device: CastDevice, cx: &mut Context<Self>) {
+        let left_discord = if self.discord_ui.active_voice.is_some() {
+            self.leave_discord_voice(cx);
+            true
+        } else {
+            false
+        };
+
+        let resume_pos = self.position_sec;
+        let was_playing = self.playing;
+        self.audio.stop();
+
+        self.cast_ui.status = CastConnStatus::Connecting;
+        self.cast_ui.active_device = Some(device.clone());
+        self.cast_ui.transport_mode = "Connecting…".into();
+        self.cast_menu = None;
+        self.buffering = self.current_track.is_some();
+
+        let track_payload = if let Some(track) = self.current_track.clone() {
+            let src = self.resolve_track_audio_source(&track, false, cx);
+            let cover = self.load_cast_cover_bytes(&track);
+            src.map(|s| ((track, s), cover))
+        } else {
+            None
+        };
+        let (track_and_src, cover) = match track_payload {
+            Some((ts, c)) => (Some(ts), c),
+            None => (None, None),
+        };
+
+        self.settings.cast.last_device_id = Some(device.id.clone());
+        self.save_settings();
+
+        self.cast.connect(
+            device.clone(),
+            track_and_src,
+            cover,
+            resume_pos,
+            was_playing,
+            self.settings.cast.clone(),
+        );
+        if left_discord {
+            self.toast(format!("Casting to {} (left Discord voice)", device.name));
+        }
+        cx.notify();
+    }
+
+    pub fn disconnect_cast_device(&mut self, resume_local: bool, cx: &mut Context<Self>) {
+        let resume_pos = self.position_sec;
+        let was_playing = self.playing;
+        let cur = self.current_track.clone();
+        let prev_name = self.cast_ui.active_device.as_ref().map(|d| d.name.clone());
+
+        self.cast_ui.active_device = None;
+        self.cast_ui.status = CastConnStatus::Idle;
+        self.cast_ui.transport_mode.clear();
+        self.cast_menu = None;
+        self.cast.disconnect();
+
+        if resume_local && let Some(track) = cur {
+            self.load_and_play(track, was_playing, cx);
+            if resume_pos > 0.5 {
+                self.seek_to(resume_pos, cx);
+            }
+            if let Some(name) = prev_name {
+                self.toast(format!("Switched back to This Computer from {name}"));
+            }
+        } else {
+            self.playing = false;
+            self.buffering = false;
+            if let Some(name) = prev_name {
+                self.toast(format!("Stopped casting to {name}"));
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn open_cast_manual_modal(&mut self, cx: &mut Context<Self>) {
+        self.cast_menu = None;
+        self.modal_input.focus_end("");
+        self.modal_text_undo.clear();
+        self.modal = Some(ModalState::CastManualDevice {
+            query: String::new(),
+            hint: CastProbeHint::Auto,
+            save_device: true,
+            probing: false,
+            connect_on_success: false,
+            status: None,
+        });
+        cx.notify();
+    }
+
+    pub fn probe_cast_manual_device(&mut self, connect_after: bool, cx: &mut Context<Self>) {
+        if let Some(ModalState::CastManualDevice {
+            query,
+            hint,
+            save_device,
+            ..
+        }) = self.modal.clone()
+        {
+            self.modal = Some(ModalState::CastManualDevice {
+                query: query.clone(),
+                hint,
+                save_device,
+                probing: true,
+                connect_on_success: connect_after,
+                status: None,
+            });
+            self.cast.probe_manual(query, hint.as_protocol());
+            cx.notify();
+        }
+    }
+
+    pub fn save_manual_cast_device(
+        &mut self,
+        device: &CastDevice,
+        endpoint_override: Option<&str>,
+    ) {
+        let endpoint = endpoint_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| {
+                device
+                    .dlna
+                    .as_ref()
+                    .map(|d| d.location.clone())
+                    .unwrap_or_else(|| device.host.clone())
+            });
+        let saved = SavedCastDevice {
+            id: device.id.clone(),
+            name: device.name.clone(),
+            protocol: device.protocol,
+            endpoint,
+            port: device.port,
+        };
+        self.settings
+            .cast
+            .manual_devices
+            .retain(|d| d.id != saved.id && d.endpoint != saved.endpoint);
+        self.settings.cast.manual_devices.push(saved);
+        self.save_settings();
+    }
+
+    pub fn remove_saved_cast_device(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.settings.cast.manual_devices.retain(|d| d.id != id);
+        self.save_settings();
+        cx.notify();
+    }
+
+    pub fn set_cast_auto_reconnect(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.settings.cast.auto_reconnect = enabled;
+        self.save_settings();
+        cx.notify();
+    }
+
+    pub fn set_cast_transcode(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.settings.cast.transcode_unsupported = enabled;
+        self.save_settings();
+        cx.notify();
+    }
+
+    pub fn set_cast_send_cover(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.settings.cast.send_cover_art = enabled;
+        self.save_settings();
         cx.notify();
     }
 
@@ -5455,25 +5819,169 @@ impl MusyncApp {
             dirty = true;
         }
 
+        // Poll Cast events
+        while let Ok(ev) = self.cast.event_rx.try_recv() {
+            match ev {
+                CastEvent::DevicesUpdated(devs) => {
+                    let auto_target = if self.settings.cast.auto_reconnect
+                        && self.cast_ui.active_device.is_none()
+                    {
+                        self.settings
+                            .cast
+                            .last_device_id
+                            .as_ref()
+                            .and_then(|id| devs.iter().find(|d| &d.id == id).cloned())
+                    } else {
+                        None
+                    };
+                    self.cast_ui.devices = devs;
+                    if let Some(dev) = auto_target {
+                        self.connect_cast_device(dev, cx);
+                    }
+                    dirty = true;
+                }
+                CastEvent::DiscoveryFinished => {
+                    self.cast_ui.scanning = false;
+                    dirty = true;
+                }
+                CastEvent::ManualProbeResult(res) => {
+                    let mut connect_now: Option<CastDevice> = None;
+                    if let Some(ModalState::CastManualDevice {
+                        query,
+                        hint,
+                        save_device,
+                        connect_on_success,
+                        ..
+                    }) = self.modal.clone()
+                    {
+                        match res {
+                            Ok(dev) => {
+                                if !self.cast_ui.devices.iter().any(|d| d.id == dev.id) {
+                                    self.cast_ui.devices.push(dev.clone());
+                                }
+                                if save_device {
+                                    self.save_manual_cast_device(&dev, Some(&query));
+                                }
+                                if connect_on_success {
+                                    connect_now = Some(dev);
+                                    self.modal = None;
+                                    self.modal_input.reset();
+                                    self.modal_text_undo.clear();
+                                } else {
+                                    self.modal = Some(ModalState::CastManualDevice {
+                                        query,
+                                        hint,
+                                        save_device,
+                                        probing: false,
+                                        connect_on_success: false,
+                                        status: Some(Ok(dev)),
+                                    });
+                                }
+                            }
+                            Err(err) => {
+                                self.modal = Some(ModalState::CastManualDevice {
+                                    query,
+                                    hint,
+                                    save_device,
+                                    probing: false,
+                                    connect_on_success: false,
+                                    status: Some(Err(err)),
+                                });
+                            }
+                        }
+                        dirty = true;
+                    }
+                    if let Some(dev) = connect_now {
+                        self.connect_cast_device(dev, cx);
+                    }
+                }
+                CastEvent::Connected {
+                    device,
+                    transport_mode,
+                } => {
+                    self.cast_ui.status = CastConnStatus::Connected;
+                    self.cast_ui.active_device = Some(device);
+                    self.cast_ui.transport_mode = transport_mode;
+                    dirty = true;
+                }
+                CastEvent::Disconnected(reason) => {
+                    if self.cast_ui.active_device.take().is_some() {
+                        self.cast_ui.status = CastConnStatus::Idle;
+                        self.cast_ui.transport_mode.clear();
+                        self.playing = false;
+                        self.buffering = false;
+                        dirty = true;
+                    }
+                    if let Some(msg) = reason {
+                        self.toast(msg);
+                        dirty = true;
+                    }
+                }
+                CastEvent::PlaybackSync {
+                    position_sec,
+                    duration_sec,
+                    playing,
+                    buffering,
+                    volume,
+                    muted,
+                } => {
+                    if self.seek_scrub.is_none() && (position_sec - self.position_sec).abs() > 0.08
+                    {
+                        self.position_sec = position_sec;
+                        dirty = true;
+                    }
+                    if duration_sec > 0.0 && (duration_sec - self.duration_sec).abs() > 0.5 {
+                        self.duration_sec = duration_sec;
+                        dirty = true;
+                    }
+                    if self.playing != playing {
+                        self.playing = playing;
+                        dirty = true;
+                    }
+                    if self.buffering != buffering {
+                        self.buffering = buffering;
+                        dirty = true;
+                    }
+                    if let Some(v) = volume {
+                        self.cast_ui.volume = v;
+                        dirty = true;
+                    }
+                    if let Some(m) = muted {
+                        self.cast_ui.muted = m;
+                        dirty = true;
+                    }
+                }
+                CastEvent::TrackEnded => {
+                    self.play_next(cx);
+                    dirty = true;
+                }
+                CastEvent::Error(msg) => {
+                    self.buffering = false;
+                    self.toast(format!("Cast error: {msg}"));
+                    dirty = true;
+                }
+            }
+        }
+
         // Sleep timer
         if let Some(deadline) = self.sleep_deadline
             && now >= deadline
         {
             self.sleep_deadline = None;
             if self.playing {
-                self.audio.pause();
-                self.playing = false;
-                self.sync_desktop_meta(false);
+                self.pause_if_playing(cx);
             }
             self.toast("Sleep timer paused playback");
             dirty = true;
         }
 
         // Update playback clock & scrobble threshold
-        let pos = self.audio.position_sec();
-        if (pos - self.position_sec).abs() > 0.08 {
-            self.position_sec = pos;
-            dirty = true;
+        if self.cast_ui.active_device.is_none() {
+            let pos = self.audio.position_sec();
+            if (pos - self.position_sec).abs() > 0.08 {
+                self.position_sec = pos;
+                dirty = true;
+            }
         }
         if self.playing
             && !self.buffering
@@ -5827,6 +6335,46 @@ impl MusyncApp {
                     cx.notify();
                     return;
                 }
+                ModalState::CastManualDevice {
+                    mut query,
+                    hint,
+                    save_device,
+                    probing,
+                    connect_on_success,
+                    mut status,
+                } => {
+                    if key == "enter" {
+                        self.modal = Some(ModalState::CastManualDevice {
+                            query,
+                            hint,
+                            save_device,
+                            probing,
+                            connect_on_success,
+                            status,
+                        });
+                        self.probe_cast_manual_device(true, cx);
+                        return;
+                    }
+                    if apply_text_input_key(
+                        &mut query,
+                        &mut self.modal_input,
+                        &mut self.modal_text_undo,
+                        ev,
+                        cx,
+                    ) {
+                        status = None;
+                    }
+                    self.modal = Some(ModalState::CastManualDevice {
+                        query,
+                        hint,
+                        save_device,
+                        probing,
+                        connect_on_success,
+                        status,
+                    });
+                    cx.notify();
+                    return;
+                }
             }
         }
 
@@ -5978,6 +6526,7 @@ impl MusyncApp {
                 || self.tab_menu.take().is_some()
                 || self.add_source_menu.take().is_some()
                 || self.discord_menu.take().is_some()
+                || self.cast_menu.take().is_some()
             {
                 cx.notify();
                 return;
@@ -6433,11 +6982,16 @@ impl MusyncApp {
             "space" => self.toggle_play(cx),
             "left" => self.seek_to(self.position_sec - 5.0, cx),
             "right" => self.seek_to(self.position_sec + 5.0, cx),
-            "up" => self.set_volume(self.settings.volume + 0.05, cx),
-            "down" => self.set_volume(self.settings.volume - 0.05, cx),
-            "-" => self.set_volume(self.settings.volume - 0.05, cx),
-            "=" | "+" => self.set_volume(self.settings.volume + 0.05, cx),
+            "up" => self.set_volume(self.active_volume() + 0.05, cx),
+            "down" => self.set_volume(self.active_volume() - 0.05, cx),
+            "-" => self.set_volume(self.active_volume() - 0.05, cx),
+            "=" | "+" => self.set_volume(self.active_volume() + 0.05, cx),
             "m" => self.toggle_mute(cx),
+            "c" => {
+                let x = (self.viewport_w - 140.0).max(24.0);
+                let y = (self.viewport_h - 68.0).max(120.0);
+                self.toggle_cast_menu(x, y, cx);
+            }
             "s" => {
                 self.settings.shuffle = !self.settings.shuffle;
                 self.save_settings();

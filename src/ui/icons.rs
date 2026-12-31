@@ -37,6 +37,10 @@ pub enum Icon {
     WindowRestore,
     Volume,
     VolumeMuted,
+    Cast,
+    Tv,
+    Speaker,
+    Laptop,
 }
 
 impl Icon {
@@ -76,6 +80,10 @@ impl Icon {
             Self::WindowRestore => include_bytes!("../../assets/icons/copy.svg"),
             Self::Volume => include_bytes!("../../assets/icons/volume-2.svg"),
             Self::VolumeMuted => include_bytes!("../../assets/icons/volume-x.svg"),
+            Self::Cast => include_bytes!("../../assets/icons/cast.svg"),
+            Self::Tv => include_bytes!("../../assets/icons/tv.svg"),
+            Self::Speaker => include_bytes!("../../assets/icons/speaker.svg"),
+            Self::Laptop => include_bytes!("../../assets/icons/laptop.svg"),
         }
     }
 }

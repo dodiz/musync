@@ -133,7 +133,27 @@ pub fn render_fullscreen(
                                         })
                                         .unwrap_or_default(),
                                 ),
-                        ),
+                        )
+                        .children(app.cast_ui.active_device.as_ref().map(|dev| {
+                            div()
+                                .mt(px(4.0))
+                                .px(px(10.0))
+                                .py(px(4.0))
+                                .rounded(px(999.0))
+                                .bg(Palette::alpha(pal.primary, 0.16))
+                                .border_1()
+                                .border_color(Palette::alpha(pal.primary, 0.35))
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(render_icon(Icon::Cast, 13.0, pal.primary))
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(pal.fg)
+                                        .child(format!("Casting to {}", dev.name)),
+                                )
+                        })),
                 ),
         )
         // Bottom controls

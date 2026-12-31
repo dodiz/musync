@@ -6,9 +6,10 @@ description = "Minimal music player for local files, OpenSubsonic, and Discord b
 license = "Unlicense"
 
 [features]
-default = ["discord"]
+default = ["discord", "cast"]
 hot-reload = ["gpui/hot-reload"]
 discord = ["dep:serenity", "dep:songbird", "dep:opus2", "dep:tokio", "dep:rustls", "dep:symphonia-v05"]
+cast = ["dep:rustls", "dep:roxmltree"]
 
 [dependencies]
 anyhow = "1"
@@ -26,6 +27,7 @@ nucleo-matcher = "0.3"
 opus2 = { version = "0.4", features = ["bundled"], optional = true }
 parking_lot = "0.12"
 rfd = "0.18"
+roxmltree = { version = "0.21", optional = true }
 rusqlite = { version = "0.44", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"], optional = true }
 serde = { version = "1", features = ["derive"] }

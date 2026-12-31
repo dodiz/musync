@@ -2377,6 +2377,108 @@ fn render_settings(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -
             ));
     }
 
+    let cast_recon_e = entity.clone();
+    let cast_trans_e = entity.clone();
+    let cast_cover_e = entity.clone();
+    let cast_add_e = entity.clone();
+
+    let mut cast_saved_box = div().flex().flex_wrap().gap(px(6.0));
+    if app.settings.cast.manual_devices.is_empty() {
+        cast_saved_box = cast_saved_box.child(
+            div()
+                .text_size(px(FS_EYEBROW))
+                .text_color(pal.muted)
+                .child("No saved manual devices"),
+        );
+    } else {
+        for dev in &app.settings.cast.manual_devices {
+            let rm_id = dev.id.clone();
+            let e = entity.clone();
+            cast_saved_box = cast_saved_box.child(pill_btn(
+                format!("cast-rm-{}", dev.id),
+                format!("{} ×", dev.name),
+                false,
+                pal,
+                move |_, cx| {
+                    let id_c = rm_id.clone();
+                    e.update(cx, |a, cx| a.remove_saved_cast_device(&id_c, cx));
+                },
+            ));
+        }
+    }
+
+    let cast_body = div()
+        .flex()
+        .flex_col()
+        .child(settings_row(
+            "Auto-Reconnect Last Device",
+            "Reconnect to your last cast target on launch (off preserves zero startup LAN traffic)",
+            pal,
+            toggle_switch(
+                "st-cast-recon",
+                app.settings.cast.auto_reconnect,
+                pal,
+                move |_, cx| {
+                    cast_recon_e.update(cx, |a, cx| {
+                        let next = !a.settings.cast.auto_reconnect;
+                        a.set_cast_auto_reconnect(next, cx);
+                    });
+                },
+            ),
+        ))
+        .child(settings_row(
+            "Transcode Unsupported Codecs",
+            "Stream 16-bit WAV PCM via Symphonia for formats receivers reject (ALAC, APE, WV, AIFF)",
+            pal,
+            toggle_switch(
+                "st-cast-trans",
+                app.settings.cast.transcode_unsupported,
+                pal,
+                move |_, cx| {
+                    cast_trans_e.update(cx, |a, cx| {
+                        let next = !a.settings.cast.transcode_unsupported;
+                        a.set_cast_transcode(next, cx);
+                    });
+                },
+            ),
+        ))
+        .child(settings_row(
+            "Share Album Art on LAN",
+            "Serve cover artwork to Chromecast & DLNA receivers",
+            pal,
+            toggle_switch(
+                "st-cast-cover",
+                app.settings.cast.send_cover_art,
+                pal,
+                move |_, cx| {
+                    cast_cover_e.update(cx, |a, cx| {
+                        let next = !a.settings.cast.send_cover_art;
+                        a.set_cast_send_cover(next, cx);
+                    });
+                },
+            ),
+        ))
+        .child(settings_row(
+            "Manual Cast Devices",
+            "Click a saved device pill to remove it, or add an IP / description URL",
+            pal,
+            div()
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap(px(6.0))
+                .child(pill_btn(
+                    "st-cast-add",
+                    "Add Device…",
+                    false,
+                    pal,
+                    move |_, cx| {
+                        cast_add_e.update(cx, |a, cx| a.open_cast_manual_modal(cx));
+                    },
+                ))
+                .child(cast_saved_box),
+        ));
+
     let pad_x = if app.viewport_w < 700.0 { 16.0 } else { 28.0 };
     let scroll_e = cx.entity().clone();
     let content = div()
@@ -2423,7 +2525,8 @@ fn render_settings(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -
                 .child(settings_card("Audio & Playback", pal, audio_body))
                 .child(settings_card("Streaming & Cache", pal, streaming_body))
                 .child(settings_card("Equalizer & DSP", pal, dsp_body))
-                .child(settings_card("Discord", pal, discord_body)),
+                .child(settings_card("Discord", pal, discord_body))
+                .child(settings_card("Cast & Output", pal, cast_body)),
         );
 
     smooth_scroll_container(

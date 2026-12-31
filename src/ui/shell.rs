@@ -7,10 +7,11 @@ use gpui::{
     Transformation, Window, WindowControlArea, div, ease_out_quint, px,
 };
 
+use crate::cast::{CastConnStatus, CastDevice};
 use crate::discord::{
     DISCORD_DEV_PORTAL_URL, DiscordBotStatus, bot_invite_url, extract_app_id_from_token,
 };
-use crate::models::{DiscordOutputMode, RepeatMode, format_time};
+use crate::models::{CastProtocol, DiscordOutputMode, RepeatMode, format_time};
 use crate::theme::{
     FS_BODY, FS_EYEBROW, FS_HEADING, FS_META, PANEL_W, PLAYER_H, Palette, TOPBAR_H,
 };
@@ -20,8 +21,9 @@ use crate::ui::pages;
 use crate::ui::scroll::smooth_scroll_container;
 use crate::ui::sidebar;
 use crate::ui::state::{
-    ContextMenuAction, DiscordMenuState, FocusZone, InputCursor, ModalState, MusyncApp,
-    PlaybackSource, PlaylistMenuAction, PlaylistSubmenuState, Route, SidePanel,
+    CastMenuState, CastProbeHint, ContextMenuAction, DiscordMenuState, FocusZone, InputCursor,
+    ModalState, MusyncApp, PlaybackSource, PlaylistMenuAction, PlaylistSubmenuState, Route,
+    SidePanel,
 };
 use crate::ui::widgets::{
     cover_tile, icon_btn, icon_btn_tip, make_tooltip, pill_btn, playing_wave, scrub_bar, seek_bar,
@@ -66,6 +68,7 @@ pub fn render_root(
                         || a.tab_menu.take().is_some()
                         || a.add_source_menu.take().is_some()
                         || a.discord_menu.take().is_some()
+                        || a.cast_menu.take().is_some()
                     {
                         cx.notify();
                     }
@@ -108,6 +111,7 @@ pub fn render_root(
                         || a.tab_menu.take().is_some()
                         || a.add_source_menu.take().is_some()
                         || a.discord_menu.take().is_some()
+                        || a.cast_menu.take().is_some()
                     {
                         cx.notify();
                     }
@@ -183,6 +187,9 @@ pub fn render_root(
                     )
                 }),
         )
+        .when_some(app.cast_ui.active_device.clone(), |d, dev| {
+            d.child(render_casting_banner(app, pal, &dev, cx))
+        })
         .child(player_bar);
 
     if let Some(menu) = app.context_menu.clone() {
@@ -205,6 +212,9 @@ pub fn render_root(
     if let Some(dmenu) = app.discord_menu.clone() {
         root = root.child(render_discord_menu(app, pal, dmenu, cx));
     }
+    if let Some(cmenu) = app.cast_menu.clone() {
+        root = root.child(render_cast_menu(app, pal, cmenu, cx));
+    }
     if let Some(modal) = app.modal.clone() {
         root = root.child(render_modal(app, pal, modal, cx));
     }
@@ -214,10 +224,16 @@ pub fn render_root(
     if let Some(toast) = app.toast.clone() {
         let show_undo = toast.can_undo && app.undo.can_undo();
         let undo_e = cx.entity().clone();
+        let toast_bottom = PLAYER_H
+            + if app.cast_ui.active_device.is_some() {
+                50.0
+            } else {
+                16.0
+            };
         root = root.child(
             div()
                 .absolute()
-                .bottom(px(PLAYER_H + 16.0))
+                .bottom(px(toast_bottom))
                 .right(px(24.0))
                 .px(px(14.0))
                 .py(px(9.0))
@@ -1201,6 +1217,60 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                 )
             },
         )
+        .child({
+            let cast_e = entity.clone();
+            let cast_r_e = entity.clone();
+            let active_dev = app.cast_ui.active_device.as_ref();
+            let active = active_dev.is_some();
+            let fg = if active { pal.primary } else { pal.muted };
+            let bg = if active {
+                Palette::alpha(pal.primary, 0.14)
+            } else {
+                Palette::alpha(pal.card, 0.0)
+            };
+            let hover_bg = if active {
+                Palette::alpha(pal.primary, 0.22)
+            } else {
+                Palette::alpha(pal.card_hover, 0.9)
+            };
+            let (tip_title, tip_sub) = if let Some(dev) = active_dev {
+                (
+                    format!("Casting to {}", dev.name),
+                    Some("Right-click: stop"),
+                )
+            } else {
+                ("Connect to a device".to_string(), Some("C"))
+            };
+            div()
+                .id("pb-cast")
+                .w(px(30.0))
+                .h(px(30.0))
+                .flex_shrink_0()
+                .rounded(px(8.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(bg)
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .tooltip_show_delay(Duration::from_millis(240))
+                .tooltip(make_tooltip(tip_title, tip_sub, pal))
+                .on_mouse_down(MouseButton::Left, move |ev, _, cx| {
+                    cx.stop_propagation();
+                    let x: f32 = ev.position.x.into();
+                    let y: f32 = ev.position.y.into();
+                    cast_e.update(cx, |a, cx| a.toggle_cast_menu(x, y, cx));
+                })
+                .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                    cx.stop_propagation();
+                    cast_r_e.update(cx, |a, cx| {
+                        if a.cast_ui.active_device.is_some() {
+                            a.disconnect_cast_device(true, cx);
+                        }
+                    });
+                })
+                .child(render_icon(Icon::Cast, 16.0, fg))
+        })
         .when(show_extra_right, |d| {
             d.child(icon_btn_tip(
                 "pb-lyrics",
@@ -1263,16 +1333,16 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
         })
         .child(icon_btn_tip(
             "pb-mute",
-            if app.muted || app.settings.volume <= 0.001 {
+            if app.active_muted() {
                 Icon::VolumeMuted
             } else {
                 Icon::Volume
             },
-            app.muted,
+            app.active_muted(),
             pal,
             30.0,
             16.0,
-            if app.muted { "Unmute" } else { "Mute" },
+            if app.active_muted() { "Unmute" } else { "Mute" },
             Some("M"),
             move |_, cx| {
                 mute_e.update(cx, |a, cx| a.toggle_mute(cx));
@@ -1281,7 +1351,7 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
         .when(show_vol_slider, |d| {
             d.child(div().w(px(80.0)).flex_shrink_0().child(seek_bar(
                 "pb-vol",
-                app.settings.volume,
+                app.active_volume(),
                 pal,
                 18.0,
                 move |rel, _, cx| {
@@ -2710,6 +2780,562 @@ fn render_discord_menu(
     .into_any_element()
 }
 
+fn render_casting_banner(
+    app: &MusyncApp,
+    pal: Palette,
+    dev: &CastDevice,
+    cx: &mut Context<MusyncApp>,
+) -> AnyElement {
+    let entity = cx.entity().clone();
+    let switch_e = entity.clone();
+    let stop_e = entity.clone();
+    let vol_e = entity;
+
+    let mode_suffix = if app.cast_ui.transport_mode.is_empty() {
+        String::new()
+    } else {
+        format!(" · {}", app.cast_ui.transport_mode)
+    };
+    let status_verb = match app.cast_ui.status {
+        CastConnStatus::Connecting => format!("Connecting to {}…", dev.name),
+        _ => format!("Casting to {}{mode_suffix}", dev.name),
+    };
+
+    div()
+        .w_full()
+        .h(px(34.0))
+        .flex_shrink_0()
+        .px(px(16.0))
+        .bg(Palette::alpha(pal.primary, 0.16))
+        .border_t_1()
+        .border_color(Palette::alpha(pal.primary, 0.36))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(10.0))
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(render_icon(Icon::Cast, 14.0, pal.primary))
+                .child(
+                    div()
+                        .text_size(px(FS_META))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(pal.fg)
+                        .truncate()
+                        .child(status_verb),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .when(dev.volume_supported && app.viewport_w >= 640.0, |d| {
+                    d.child(
+                        div()
+                            .px(px(8.0))
+                            .py(px(3.0))
+                            .rounded(px(999.0))
+                            .bg(Palette::alpha(pal.bg, 0.45))
+                            .text_size(px(FS_EYEBROW))
+                            .text_color(pal.muted)
+                            .child(format!("Vol {:.0}%", app.cast_ui.volume * 100.0)),
+                    )
+                })
+                .child(
+                    div()
+                        .id("cast-banner-switch")
+                        .px(px(9.0))
+                        .py(px(3.0))
+                        .rounded(px(999.0))
+                        .bg(Palette::alpha(pal.bg, 0.55))
+                        .border_1()
+                        .border_color(Palette::alpha(pal.border, 0.85))
+                        .text_size(px(FS_EYEBROW))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(pal.fg)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(pal.card_hover))
+                        .on_mouse_down(MouseButton::Left, move |ev, _, cx| {
+                            cx.stop_propagation();
+                            let x: f32 = ev.position.x.into();
+                            let y: f32 = ev.position.y.into();
+                            switch_e.update(cx, |a, cx| a.toggle_cast_menu(x, y, cx));
+                        })
+                        .child("Switch Device"),
+                )
+                .child(
+                    div()
+                        .id("cast-banner-stop")
+                        .px(px(9.0))
+                        .py(px(3.0))
+                        .rounded(px(999.0))
+                        .bg(Palette::alpha(pal.primary, 0.24))
+                        .text_size(px(FS_EYEBROW))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(pal.fg)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(Palette::alpha(pal.primary, 0.36)))
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            cx.stop_propagation();
+                            stop_e.update(cx, |a, cx| a.disconnect_cast_device(true, cx));
+                        })
+                        .child("Disconnect"),
+                ),
+        )
+        .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+            cx.stop_propagation();
+            vol_e.update(cx, |a, cx| a.toggle_mute(cx));
+        })
+        .into_any_element()
+}
+
+fn render_cast_menu(
+    app: &MusyncApp,
+    pal: Palette,
+    menu: CastMenuState,
+    cx: &mut Context<MusyncApp>,
+) -> AnyElement {
+    let entity = cx.entity().clone();
+    let card_w = 316.0;
+    let max_x = (app.viewport_w - card_w - 12.0).max(12.0);
+    let left_x = (menu.x - card_w + 28.0).clamp(12.0, max_x);
+    let bottom_offset = if app.cast_ui.active_device.is_some() {
+        PLAYER_H + 44.0
+    } else {
+        PLAYER_H + 10.0
+    };
+    let bottom_y = (app.viewport_h - menu.y + 10.0).max(bottom_offset);
+
+    let mut card = div()
+        .absolute()
+        .left(px(left_x))
+        .bottom(px(bottom_y))
+        .w(px(card_w))
+        .max_h(px((app.viewport_h - bottom_offset - 24.0).max(220.0)))
+        .p(px(14.0))
+        .rounded(px(12.0))
+        .bg(pal.card)
+        .border_1()
+        .border_color(Palette::alpha(pal.border, 0.9))
+        .shadow_lg()
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .overflow_hidden()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
+
+    let refresh_e = entity.clone();
+    let manual_e = entity.clone();
+    card = card.child(
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0))
+                    .child(
+                        div()
+                            .text_size(px(FS_META))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(pal.fg)
+                            .child("Connect to a device"),
+                    )
+                    .child(div().text_size(px(FS_EYEBROW)).text_color(pal.muted).child(
+                        if app.cast_ui.scanning {
+                            "Scanning LAN for Google Cast & DLNA…"
+                        } else if let Some(dev) = &app.cast_ui.active_device {
+                            match app.cast_ui.status {
+                                CastConnStatus::Connecting => "Connecting to receiver…",
+                                _ => {
+                                    let _ = dev;
+                                    "Synced remote control active"
+                                }
+                            }
+                        } else {
+                            "Google Cast · DLNA / UPnP"
+                        },
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(icon_btn_tip(
+                        "cast-pop-refresh",
+                        Icon::Refresh,
+                        app.cast_ui.scanning,
+                        pal,
+                        28.0,
+                        15.0,
+                        "Rescan LAN",
+                        None,
+                        move |_, cx| {
+                            refresh_e.update(cx, |a, cx| a.refresh_cast_devices(cx));
+                        },
+                    ))
+                    .child(icon_btn_tip(
+                        "cast-pop-manual",
+                        Icon::Plus,
+                        false,
+                        pal,
+                        28.0,
+                        15.0,
+                        "Add device by IP",
+                        None,
+                        move |_, cx| {
+                            manual_e.update(cx, |a, cx| a.open_cast_manual_modal(cx));
+                        },
+                    )),
+            ),
+    );
+
+    let local_selected = app.cast_ui.active_device.is_none();
+    let local_e = entity.clone();
+    let mut dev_list = div().flex().flex_col().gap(px(4.0)).child(
+        div()
+            .id("cast-dev-local")
+            .px(px(10.0))
+            .py(px(8.0))
+            .rounded(px(8.0))
+            .bg(if local_selected {
+                Palette::alpha(pal.primary, 0.14)
+            } else {
+                Palette::alpha(pal.bg, 0.5)
+            })
+            .border_1()
+            .border_color(if local_selected {
+                Palette::alpha(pal.primary, 0.45)
+            } else {
+                Palette::alpha(pal.border, 0.0)
+            })
+            .hover(move |s| {
+                s.bg(if local_selected {
+                    Palette::alpha(pal.primary, 0.2)
+                } else {
+                    Palette::alpha(pal.fg, 0.08)
+                })
+            })
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                cx.stop_propagation();
+                local_e.update(cx, |a, cx| {
+                    if a.cast_ui.active_device.is_some() {
+                        a.disconnect_cast_device(true, cx);
+                    } else {
+                        a.cast_menu = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .min_w_0()
+                    .child(render_icon(
+                        Icon::Laptop,
+                        16.0,
+                        if local_selected {
+                            pal.primary
+                        } else {
+                            pal.muted
+                        },
+                    ))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(px(FS_META))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(pal.fg)
+                                    .child("This Computer"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(FS_EYEBROW))
+                                    .text_color(pal.muted)
+                                    .child("Local Speakers"),
+                            ),
+                    ),
+            )
+            .when(local_selected, |d| {
+                d.child(render_icon(Icon::Check, 14.0, pal.primary))
+            }),
+    );
+
+    let cast_devs: Vec<CastDevice> = app
+        .cast_ui
+        .devices
+        .iter()
+        .filter(|d| d.protocol == CastProtocol::GoogleCast)
+        .cloned()
+        .collect();
+    let dlna_devs: Vec<CastDevice> = app
+        .cast_ui
+        .devices
+        .iter()
+        .filter(|d| d.protocol == CastProtocol::Dlna)
+        .cloned()
+        .collect();
+
+    let mut row_count = 1usize;
+    let active_id = app.cast_ui.active_device.as_ref().map(|d| d.id.clone());
+
+    for (hdr_title, group) in [("GOOGLE CAST", cast_devs), ("DLNA / UPNP", dlna_devs)] {
+        if group.is_empty() {
+            continue;
+        }
+        row_count += 1 + group.len();
+        dev_list = dev_list.child(
+            div()
+                .pt(px(6.0))
+                .pb(px(2.0))
+                .text_size(px(10.0))
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(pal.muted)
+                .child(hdr_title),
+        );
+        for dev in group {
+            let is_active = active_id.as_deref() == Some(dev.id.as_str());
+            let ce = entity.clone();
+            let dev_click = dev.clone();
+            let dev_icon = if dev.model.to_ascii_lowercase().contains("tv") {
+                Icon::Tv
+            } else {
+                Icon::Speaker
+            };
+            let sub_text = if is_active {
+                format!(
+                    "{} · {}",
+                    if app.cast_ui.status == CastConnStatus::Connecting {
+                        "Connecting"
+                    } else {
+                        "Casting"
+                    },
+                    dev.model
+                )
+            } else {
+                format!("{} · {}", dev.model, dev.host)
+            };
+            dev_list = dev_list.child(
+                div()
+                    .id(format!("cast-dev-{}", dev.id))
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .rounded(px(8.0))
+                    .bg(if is_active {
+                        Palette::alpha(pal.primary, 0.14)
+                    } else {
+                        Palette::alpha(pal.bg, 0.5)
+                    })
+                    .border_1()
+                    .border_color(if is_active {
+                        Palette::alpha(pal.primary, 0.45)
+                    } else {
+                        Palette::alpha(pal.border, 0.0)
+                    })
+                    .hover(move |s| {
+                        s.bg(if is_active {
+                            Palette::alpha(pal.primary, 0.2)
+                        } else {
+                            Palette::alpha(pal.fg, 0.08)
+                        })
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        cx.stop_propagation();
+                        ce.update(cx, |a, cx| {
+                            if is_active {
+                                a.cast_menu = None;
+                                cx.notify();
+                            } else {
+                                a.connect_cast_device(dev_click.clone(), cx);
+                            }
+                        });
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .min_w_0()
+                            .child(render_icon(
+                                dev_icon,
+                                16.0,
+                                if is_active { pal.primary } else { pal.muted },
+                            ))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_size(px(FS_META))
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(if is_active {
+                                                pal.primary
+                                            } else {
+                                                pal.fg
+                                            })
+                                            .truncate()
+                                            .child(dev.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(FS_EYEBROW))
+                                            .text_color(pal.muted)
+                                            .truncate()
+                                            .child(sub_text),
+                                    ),
+                            ),
+                    )
+                    .when(is_active, |d| {
+                        d.child(
+                            div()
+                                .w(px(7.0))
+                                .h(px(7.0))
+                                .rounded(px(99.0))
+                                .bg(pal.primary),
+                        )
+                    }),
+            );
+        }
+    }
+
+    if app.cast_ui.devices.is_empty() && !app.cast_ui.scanning {
+        dev_list = dev_list.child(
+            div()
+                .pt(px(6.0))
+                .px(px(6.0))
+                .text_size(px(FS_EYEBROW))
+                .text_color(pal.muted)
+                .child("No devices found yet. Try Rescan LAN or + to enter an IP manually."),
+        );
+    }
+
+    let max_list_h = (app.viewport_h - bottom_offset - 220.0).clamp(110.0, 260.0);
+    let est_h = (row_count as f32) * 38.0;
+    let list_box: AnyElement = if est_h > max_list_h {
+        let se = entity.clone();
+        div()
+            .w_full()
+            .h(px(max_list_h))
+            .child(smooth_scroll_container(
+                "cast-dev-scroll",
+                app.cast_scroll.clone(),
+                app.cast_spring.overscroll_y(),
+                dev_list,
+                move |ev, window, cx| {
+                    cx.stop_propagation();
+                    se.update(cx, |a, cx| {
+                        a.cast_spring.on_wheel(&a.cast_scroll, ev, window);
+                        cx.notify();
+                    });
+                },
+            ))
+            .into_any_element()
+    } else {
+        dev_list.into_any_element()
+    };
+    card = card.child(list_box);
+
+    if let Some(dev) = &app.cast_ui.active_device {
+        let vol_e = entity.clone();
+        let stop_e = entity;
+        card = card.child(
+            div()
+                .pt(px(6.0))
+                .border_t_1()
+                .border_color(Palette::alpha(pal.border, 0.7))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .when(dev.volume_supported, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .text_size(px(FS_EYEBROW))
+                                    .text_color(pal.muted)
+                                    .child(dev.name.clone())
+                                    .child(format!("{:.0}%", app.cast_ui.volume * 100.0)),
+                            )
+                            .child(seek_bar(
+                                "cast-pop-vol",
+                                app.cast_ui.volume,
+                                pal,
+                                16.0,
+                                move |rel, _, cx| {
+                                    vol_e.update(cx, |a, cx| a.set_volume(rel, cx));
+                                },
+                            )),
+                    )
+                })
+                .child(
+                    div()
+                        .id("cast-pop-stop")
+                        .w_full()
+                        .py(px(6.0))
+                        .rounded(px(8.0))
+                        .bg(Palette::alpha(pal.fg, 0.08))
+                        .hover(|s| s.bg(Palette::alpha(pal.fg, 0.14)))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(FS_META))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(pal.fg)
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            cx.stop_propagation();
+                            stop_e.update(cx, |a, cx| a.disconnect_cast_device(true, cx));
+                        })
+                        .child("Stop casting"),
+                ),
+        );
+    }
+
+    card.with_animation(
+        "cast-menu-in",
+        Animation::new(Duration::from_millis(140)).with_easing(ease_out_quint()),
+        move |d, t| d.opacity(t).mb(px((1.0 - t) * -6.0)),
+    )
+    .into_any_element()
+}
+
 fn render_modal(
     app: &MusyncApp,
     pal: Palette,
@@ -3731,6 +4357,217 @@ fn render_modal(
                             .child(pill_btn("dc-save", "Save", true, pal, move |_, cx| {
                                 save_e.update(cx, |a, cx| a.save_discord_modal(cx));
                             })),
+                    ),
+            )
+        }
+        ModalState::CastManualDevice {
+            query,
+            hint,
+            save_device,
+            probing,
+            status,
+            ..
+        } => {
+            let mut hint_row = div().flex().gap(px(6.0));
+            for (h, lbl) in [
+                (CastProbeHint::Auto, "Auto-detect"),
+                (CastProbeHint::GoogleCast, "Google Cast"),
+                (CastProbeHint::Dlna, "DLNA / UPnP"),
+            ] {
+                let he = entity.clone();
+                let q = query.clone();
+                hint_row = hint_row.child(pill_btn(
+                    format!("cm-hint-{lbl}"),
+                    lbl,
+                    hint == h,
+                    pal,
+                    move |_, cx| {
+                        let q_c = q.clone();
+                        he.update(cx, |a, cx| {
+                            a.modal = Some(ModalState::CastManualDevice {
+                                query: q_c,
+                                hint: h,
+                                save_device,
+                                probing: false,
+                                connect_on_success: false,
+                                status: None,
+                            });
+                            cx.notify();
+                        });
+                    },
+                ));
+            }
+
+            let save_tog_e = entity.clone();
+            let q_tog = query.clone();
+            let st_tog = status.clone();
+            let probe_e = entity.clone();
+            let cancel_e = entity.clone();
+            let conn_e = entity;
+
+            let mut form = div()
+                .w(px(460.0))
+                .p(px(22.0))
+                .rounded(px(14.0))
+                .bg(pal.card)
+                .border_1()
+                .border_color(pal.border)
+                .shadow_lg()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .text_size(px(FS_HEADING))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(pal.fg)
+                        .child("Add Cast Device Manually"),
+                )
+                .child(hint_row)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .text_size(px(FS_EYEBROW))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(pal.muted)
+                                .child("Host / IP Address or DLNA Description URL"),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(38.0))
+                                .px(px(12.0))
+                                .rounded(px(8.0))
+                                .bg(pal.bg)
+                                .border_1()
+                                .border_color(pal.primary)
+                                .flex()
+                                .items_center()
+                                .child(render_input_text(
+                                    &query,
+                                    "192.168.1.50 or http://192.168.1.42:1400/xml/device_description.xml",
+                                    app.modal_input,
+                                    true,
+                                    FS_BODY,
+                                    pal,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(pal.muted)
+                                .child("Musync discovers Google Cast (mDNS :8009) and DLNA MediaRenderers automatically on your LAN. Use this to reach devices across subnets or VLANs."),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(FS_META))
+                                .text_color(pal.fg)
+                                .child("Save device in Settings"),
+                        )
+                        .child(toggle_switch("cm-save-dev", save_device, pal, move |_, cx| {
+                            let q_c = q_tog.clone();
+                            let st_c = st_tog.clone();
+                            save_tog_e.update(cx, |a, cx| {
+                                a.modal = Some(ModalState::CastManualDevice {
+                                    query: q_c,
+                                    hint,
+                                    save_device: !save_device,
+                                    probing: false,
+                                    connect_on_success: false,
+                                    status: st_c,
+                                });
+                                cx.notify();
+                            });
+                        })),
+                );
+
+            if let Some(res) = &status {
+                let (bg, fg, text) = match res {
+                    Ok(dev) => (
+                        Palette::alpha(pal.primary, 0.14),
+                        pal.fg,
+                        format!("Found {} ({})", dev.name, dev.protocol.label()),
+                    ),
+                    Err(err) => (Palette::alpha(pal.danger, 0.16), pal.danger, err.clone()),
+                };
+                form = form.child(
+                    div()
+                        .px(px(10.0))
+                        .py(px(7.0))
+                        .rounded(px(8.0))
+                        .bg(bg)
+                        .text_size(px(FS_META))
+                        .text_color(fg)
+                        .child(text),
+                );
+            }
+
+            form.child(
+                div()
+                    .pt(px(4.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(pill_btn(
+                        "cm-probe",
+                        if probing { "Probing…" } else { "Test" },
+                        false,
+                        pal,
+                        move |_, cx| {
+                            probe_e.update(cx, |a, cx| a.probe_cast_manual_device(false, cx));
+                        },
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.0))
+                            .child(pill_btn("cm-cancel", "Cancel", false, pal, move |_, cx| {
+                                cancel_e.update(cx, |a, cx| {
+                                    a.modal_input.reset();
+                                    a.modal_text_undo.clear();
+                                    a.modal = None;
+                                    cx.notify();
+                                });
+                            }))
+                            .child(pill_btn(
+                                "cm-connect",
+                                "Connect",
+                                true,
+                                pal,
+                                move |_, cx| {
+                                    conn_e.update(cx, |a, cx| {
+                                        if let Some(ModalState::CastManualDevice {
+                                            status: Some(Ok(dev)),
+                                            save_device,
+                                            query,
+                                            ..
+                                        }) = a.modal.clone()
+                                        {
+                                            if save_device {
+                                                a.save_manual_cast_device(&dev, Some(&query));
+                                            }
+                                            a.modal_input.reset();
+                                            a.modal_text_undo.clear();
+                                            a.modal = None;
+                                            a.connect_cast_device(dev, cx);
+                                        } else {
+                                            a.probe_cast_manual_device(true, cx);
+                                        }
+                                    });
+                                },
+                            )),
                     ),
             )
         }
