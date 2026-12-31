@@ -24,8 +24,8 @@ use crate::ui::state::{
 };
 use crate::ui::undo::SettingCoalesceKey;
 use crate::ui::widgets::{
-    DragGhost, cover_tile, empty_state, icon_btn, make_tooltip, pill_btn, playing_wave,
-    primary_icon_btn_tip, seek_bar, toggle_switch,
+    DragGhost, cover_tile, empty_state, icon_btn, icon_btn_tip, make_tooltip, pill_btn,
+    playing_wave, primary_icon_btn_tip, seek_bar, toggle_switch,
 };
 
 #[derive(Clone, Debug)]
@@ -1124,7 +1124,8 @@ fn render_playlist_detail(
     let pid_del = pl.id.clone();
     let pl_source = PlaybackSource::Playlist(pl.id.clone());
     let pl_source_shuf = pl_source.clone();
-    let play_label = if app.is_source_playing(&pl_source) {
+    let is_playing_pl = app.is_source_playing(&pl_source);
+    let play_label = if is_playing_pl {
         "Pause"
     } else if app.is_source_active(&pl_source) {
         "Resume"
@@ -1161,12 +1162,13 @@ fn render_playlist_detail(
         )
     };
     let sel_bar = render_selection_bar(app, pal, cx);
-    let compact_toolbar = app.viewport_w < 980.0;
 
     let filter_box = div()
         .id("pl-filter-box")
-        .w(px(if compact_toolbar { 180.0 } else { 220.0 }))
-        .h(px(32.0))
+        .flex_1()
+        .min_w(px(140.0))
+        .max_w(px(220.0))
+        .h(px(34.0))
         .px(px(10.0))
         .rounded(px(8.0))
         .bg(pal.bg)
@@ -1284,24 +1286,54 @@ fn render_playlist_detail(
                         .gap(px(8.0))
                         .child(
                             div()
+                                .flex_shrink_0()
                                 .flex()
-                                .flex_wrap()
                                 .items_center()
-                                .gap(px(8.0))
-                                .child(pill_btn("pl-play", play_label, true, pal, move |_, cx| {
-                                    play_e.update(cx, |a, cx| {
-                                        a.toggle_or_play_source(
-                                            pl_source.clone(),
-                                            tracks_play.clone(),
-                                            cx,
-                                        );
-                                    });
-                                }))
-                                .child(pill_btn(
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .id("pl-play")
+                                        .w(px(38.0))
+                                        .h(px(38.0))
+                                        .flex_shrink_0()
+                                        .rounded(px(19.0))
+                                        .bg(pal.primary)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .when(!is_playing_pl, |d| d.pl(px(2.0)))
+                                        .cursor_pointer()
+                                        .hover(|s| s.opacity(0.88))
+                                        .tooltip_show_delay(Duration::from_millis(240))
+                                        .tooltip(make_tooltip(play_label, None, pal))
+                                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                            play_e.update(cx, |a, cx| {
+                                                a.toggle_or_play_source(
+                                                    pl_source.clone(),
+                                                    tracks_play.clone(),
+                                                    cx,
+                                                );
+                                            });
+                                        })
+                                        .child(render_icon(
+                                            if is_playing_pl {
+                                                Icon::PauseFilled
+                                            } else {
+                                                Icon::PlayFilled
+                                            },
+                                            16.0,
+                                            pal.primary_fg,
+                                        )),
+                                )
+                                .child(icon_btn_tip(
                                     "pl-shuffle",
-                                    "Shuffle",
+                                    Icon::Shuffle,
                                     false,
                                     pal,
+                                    34.0,
+                                    16.0,
+                                    "Shuffle",
+                                    None,
                                     move |_, cx| {
                                         shuf_e.update(cx, |a, cx| {
                                             a.shuffle_play_source(
@@ -1312,23 +1344,49 @@ fn render_playlist_detail(
                                         });
                                     },
                                 ))
-                                .child(pill_btn("pl-rename", "Rename", false, pal, move |_, cx| {
-                                    ren_e.update(cx, |a, cx| a.open_rename_playlist(&pid_ren, cx));
-                                }))
-                                .child(pill_btn(
+                                .child(icon_btn_tip(
                                     "pl-pin",
-                                    if is_pinned { "Unpin" } else { "Pin" },
-                                    false,
+                                    Icon::Pin,
+                                    is_pinned,
                                     pal,
+                                    34.0,
+                                    16.0,
+                                    if is_pinned { "Unpin" } else { "Pin" },
+                                    None,
                                     move |_, cx| {
                                         pin_e.update(cx, |a, cx| {
                                             a.toggle_pin(pl_name.clone(), href.clone(), cx)
                                         });
                                     },
                                 ))
-                                .child(pill_btn("pl-del", "Delete", false, pal, move |_, cx| {
-                                    del_e.update(cx, |a, cx| a.delete_playlist(&pid_del, cx));
-                                })),
+                                .child(icon_btn_tip(
+                                    "pl-rename",
+                                    Icon::Pencil,
+                                    false,
+                                    pal,
+                                    34.0,
+                                    15.0,
+                                    "Rename",
+                                    None,
+                                    move |_, cx| {
+                                        ren_e.update(cx, |a, cx| {
+                                            a.open_rename_playlist(&pid_ren, cx)
+                                        });
+                                    },
+                                ))
+                                .child(icon_btn_tip(
+                                    "pl-del",
+                                    Icon::Trash,
+                                    false,
+                                    pal,
+                                    34.0,
+                                    15.0,
+                                    "Delete",
+                                    None,
+                                    move |_, cx| {
+                                        del_e.update(cx, |a, cx| a.delete_playlist(&pid_del, cx));
+                                    },
+                                )),
                         )
                         .child(filter_box),
                 ),
