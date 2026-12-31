@@ -1,6 +1,6 @@
 pkgbase = musync-bin
 	pkgdesc = Minimal music player for local files, OpenSubsonic & Discord bot streaming (prebuilt binary)
-	pkgver = 1.0
+	pkgver = 1.1
 	pkgrel = 1
 	url = https://github.com/dodiz/musync
 	arch = x86_64
@@ -20,8 +20,8 @@ pkgbase = musync-bin
 	conflicts = musync
 	options = !strip
 	options = !debug
-	source = https://github.com/dodiz/musync/releases/download/v1.0/musync-1.0-1-x86_64.pkg.tar.zst
-	source = musync-1.0-LICENSE::https://raw.githubusercontent.com/dodiz/musync/v1.0/license
+	source = https://github.com/dodiz/musync/releases/download/v1.1/musync-1.1-1-x86_64.pkg.tar.zst
+	source = musync-1.1-LICENSE::https://raw.githubusercontent.com/dodiz/musync/v1.1/license
 	sha256sums = eedff1e1722605816d7a942850a2b26c93a50d7a6b7b512b097cf8686f8be033
 	sha256sums = 6b0382b16279f26ff69014300541967a356a666eb0b91b422f6862f6b7dad17e
 

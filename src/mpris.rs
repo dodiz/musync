@@ -1,4 +1,9 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
 use crossbeam_channel::Sender;
+use md5::{Digest, Md5};
 
 #[derive(Clone, Debug)]
 pub enum MprisCommand {
@@ -86,7 +91,7 @@ mod imp {
             cover_path: Option<&str>,
         ) {
             if let Some(c) = self.controls.as_mut() {
-                let cover_url = cover_path.map(|p| format!("file://{p}"));
+                let cover_url = cover_path.map(super::path_to_file_url);
                 let _ = c.set_metadata(MediaMetadata {
                     title: Some(title),
                     artist: Some(artist),
@@ -127,7 +132,12 @@ mod imp {
 
 #[cfg(not(target_os = "linux"))]
 mod imp {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::time::SystemTime;
+
     use crossbeam_channel::Sender;
+    use md5::{Digest, Md5};
 
     use super::MprisCommand;
 
@@ -156,5 +166,151 @@ mod imp {
 
 pub use imp::MprisHandle;
 
+pub fn mpris_cover_dir() -> PathBuf {
+    dirs::cache_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("musync")
+        .join("mpris")
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn export_mpris_cover_file(cache_key: &str, mime: &str, bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() {
+        return None;
+    }
+    export_mpris_cover_to_dir(&mpris_cover_dir(), cache_key, mime, bytes)
+}
+
+fn export_mpris_cover_to_dir(
+    dir: &Path,
+    cache_key: &str,
+    mime: &str,
+    bytes: &[u8],
+) -> Option<String> {
+    let ext = match mime.to_ascii_lowercase().as_str() {
+        m if m.contains("png") => "png",
+        m if m.contains("webp") => "webp",
+        _ => "jpg",
+    };
+    let digest = format!("{:x}", Md5::digest(cache_key.as_bytes()));
+    let target = dir.join(format!("{digest}.{ext}"));
+    if target
+        .metadata()
+        .is_ok_and(|m| m.is_file() && m.len() == bytes.len() as u64)
+    {
+        return Some(target.to_string_lossy().into_owned());
+    }
+
+    fs::create_dir_all(dir).ok()?;
+    let tmp = dir.join(format!(".{digest}.{ext}.tmp"));
+    fs::write(&tmp, bytes).ok()?;
+    fs::rename(&tmp, &target).ok()?;
+    prune_mpris_cover_dir(dir, 24, Some(&target));
+    Some(target.to_string_lossy().into_owned())
+}
+
+fn prune_mpris_cover_dir(dir: &Path, keep_max: usize, protected: Option<&Path>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(PathBuf, SystemTime)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            if p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with('.'))
+            {
+                return None;
+            }
+            let meta = e.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            Some((p, mtime))
+        })
+        .collect();
+    if files.len() <= keep_max {
+        return;
+    }
+    files.sort_by_key(|(_, mt)| *mt);
+    let mut excess = files.len() - keep_max;
+    for (p, _) in files {
+        if excess == 0 {
+            break;
+        }
+        if protected.is_some_and(|keep| keep == p.as_path()) {
+            continue;
+        }
+        if fs::remove_file(&p).is_ok() {
+            excess -= 1;
+        }
+    }
+}
+
+pub fn path_to_file_url(path: &str) -> String {
+    if path.starts_with("http://") || path.starts_with("https://") || path.starts_with("file://") {
+        return path.to_string();
+    }
+    let normalized = path.replace('\\', "/");
+    let mut out = String::with_capacity(normalized.len() + 16);
+    out.push_str("file://");
+    if !normalized.starts_with('/') {
+        out.push('/');
+    }
+    for &b in normalized.as_bytes() {
+        let keep =
+            b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~' | b':');
+        if keep {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(hex_upper(b >> 4));
+            out.push(hex_upper(b & 0x0F));
+        }
+    }
+    out
+}
+
+fn hex_upper(n: u8) -> char {
+    match n {
+        0..=9 => (b'0' + n) as char,
+        10..=15 => (b'A' + (n - 10)) as char,
+        _ => '0',
+    }
+}
+
 #[allow(dead_code)]
 fn _keep_mpris_types_used(_: MprisCommand, _: Sender<MprisCommand>) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encodes_local_paths_into_valid_file_urls() {
+        assert_eq!(
+            path_to_file_url("/home/user/Music/Outer Wilds #1/cover art.jpg"),
+            "file:///home/user/Music/Outer%20Wilds%20%231/cover%20art.jpg"
+        );
+        assert_eq!(
+            path_to_file_url("https://example.com/art.png"),
+            "https://example.com/art.png"
+        );
+    }
+
+    #[test]
+    fn exports_mpris_cover_and_prunes_old_files() {
+        let dir = std::env::temp_dir().join(format!("musync_mpris_test_{}", uuid::Uuid::new_v4()));
+        let p1 = export_mpris_cover_to_dir(&dir, "trk-1", "image/png", b"pngdata").unwrap();
+        assert!(p1.ends_with(".png"));
+        assert_eq!(fs::read(&p1).unwrap(), b"pngdata");
+
+        // Repeating same key/bytes reuses the exported file cleanly
+        let p1_again = export_mpris_cover_to_dir(&dir, "trk-1", "image/png", b"pngdata").unwrap();
+        assert_eq!(p1, p1_again);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

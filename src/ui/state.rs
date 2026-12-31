@@ -29,7 +29,7 @@ use crate::models::{
     PinnedItem, Playlist, PlaylistOrigin, RepeatMode, ReplayGainMode, SavedCastDevice,
     SlashAccessMode, Source, SourceKind, Track, format_time, sort_playlists_mru,
 };
-use crate::mpris::{MprisCommand, MprisHandle};
+use crate::mpris::{MprisCommand, MprisHandle, export_mpris_cover_file};
 use crate::playlist::{is_playlist_filename, sanitize_playlist_filename, serialize_m3u8};
 use crate::subsonic::{SubsonicClient, normalize_base_url};
 use crate::theme::Palette;
@@ -2083,7 +2083,7 @@ impl MusyncApp {
         }
     }
 
-    fn load_cast_cover_bytes(&self, track: &Track) -> Option<(String, Vec<u8>)> {
+    fn load_track_cover_bytes(&self, track: &Track) -> Option<(String, Vec<u8>)> {
         if let Some(key) = track.cover_cache_key() {
             let store = self.store.lock();
             if let Some((mime, bytes)) = store
@@ -2114,7 +2114,7 @@ impl MusyncApp {
         };
 
         if self.cast_ui.active_device.is_some() {
-            let cover = self.load_cast_cover_bytes(&track);
+            let cover = self.load_track_cover_bytes(&track);
             self.cast.load(
                 track.clone(),
                 audio_source,
@@ -4779,7 +4779,7 @@ impl MusyncApp {
 
         let track_payload = if let Some(track) = self.current_track.clone() {
             let src = self.resolve_track_audio_source(&track, false, cx);
-            let cover = self.load_cast_cover_bytes(&track);
+            let cover = self.load_track_cover_bytes(&track);
             src.map(|s| ((track, s), cover))
         } else {
             None
@@ -5356,20 +5356,43 @@ impl MusyncApp {
         }
     }
 
+    fn mpris_cover_path_for_track(&self, track: &Track) -> Option<String> {
+        if !cfg!(target_os = "linux") {
+            return None;
+        }
+        if let Some(sib) = track.sibling_cover_path.as_deref()
+            && std::path::Path::new(sib).is_file()
+        {
+            return Some(sib.to_string());
+        }
+        let key = track.cover_cache_key()?;
+        let (mime, bytes) = self.load_track_cover_bytes(track)?;
+        export_mpris_cover_file(&key, &mime, &bytes)
+    }
+
     fn sync_desktop_meta(&mut self, force_meta: bool) {
-        let (title, artist, album, dur, cover_path) = match &self.current_track {
+        let mpris_cover = if force_meta
+            || self.last_mpris_track.as_deref()
+                != self.current_track.as_ref().map(|t| t.id.as_str())
+        {
+            self.current_track
+                .as_ref()
+                .and_then(|t| self.mpris_cover_path_for_track(t))
+        } else {
+            None
+        };
+        let (title, artist, album, dur) = match &self.current_track {
             Some(t) => (
-                t.title.as_str(),
-                t.artist.as_str(),
-                t.album_title.as_str(),
+                t.title.clone(),
+                t.display_artists(),
+                t.album_title.clone(),
                 self.duration_sec,
-                t.sibling_cover_path.as_deref(),
             ),
-            None => ("", "", "", 0.0, None),
+            None => (String::new(), String::new(), String::new(), 0.0),
         };
         self.tray.update(TrayState {
-            title: title.to_string(),
-            artist: artist.to_string(),
+            title: title.clone(),
+            artist: artist.clone(),
             playing: self.playing,
         });
         if force_meta
@@ -5378,7 +5401,7 @@ impl MusyncApp {
         {
             self.last_mpris_track = self.current_track.as_ref().map(|t| t.id.clone());
             self.mpris
-                .set_metadata(title, artist, album, dur, cover_path);
+                .set_metadata(&title, &artist, &album, dur, mpris_cover.as_deref());
         }
         self.mpris.set_playback(
             self.playing,
@@ -5400,7 +5423,11 @@ impl MusyncApp {
             match ev {
                 AudioEvent::Duration(d) => {
                     if d > 0.0 {
+                        let changed = (d - self.duration_sec).abs() > 0.5;
                         self.duration_sec = d;
+                        if changed {
+                            self.sync_desktop_meta(true);
+                        }
                         dirty = true;
                     }
                 }
@@ -5447,6 +5474,7 @@ impl MusyncApp {
                     cur.sibling_cover_path.as_deref(),
                     &self.store,
                 );
+                self.sync_desktop_meta(true);
             }
             dirty = true;
         }
