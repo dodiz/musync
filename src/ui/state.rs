@@ -643,6 +643,8 @@ pub struct MusyncApp {
     pub pending_chord: Option<(PendingChord, Instant)>,
     pub list_scroll: UniformListScrollHandle,
     pub list_spring: super::scroll::SpringScroll,
+    pub grid_scroll: UniformListScrollHandle,
+    pub grid_spring: super::scroll::SpringScroll,
     pub page_scroll: ScrollHandle,
     pub page_spring: super::scroll::SpringScroll,
     pub queue_scroll: ScrollHandle,
@@ -860,6 +862,8 @@ impl MusyncApp {
             pending_chord: None,
             list_scroll: UniformListScrollHandle::new(),
             list_spring: super::scroll::SpringScroll::default(),
+            grid_scroll: UniformListScrollHandle::new(),
+            grid_spring: super::scroll::SpringScroll::default(),
             page_scroll: ScrollHandle::new(),
             page_spring: super::scroll::SpringScroll::default(),
             queue_scroll: ScrollHandle::new(),
@@ -1043,6 +1047,24 @@ impl MusyncApp {
         }
     }
 
+    fn reset_content_scroll(&mut self) {
+        self.page_scroll
+            .set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
+        self.list_scroll
+            .0
+            .borrow()
+            .base_handle
+            .set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
+        self.grid_scroll
+            .0
+            .borrow()
+            .base_handle
+            .set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
+        self.page_spring.reset();
+        self.list_spring.reset();
+        self.grid_spring.reset();
+    }
+
     pub fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
         if self.route != route {
             self.history_back.push(self.route.clone());
@@ -1061,15 +1083,7 @@ impl MusyncApp {
             self.tab_menu = None;
             self.add_source_menu = None;
             self.discord_menu = None;
-            self.page_scroll
-                .set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
-            self.list_scroll
-                .0
-                .borrow()
-                .base_handle
-                .set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
-            self.page_spring.reset();
-            self.list_spring.reset();
+            self.reset_content_scroll();
             cx.notify();
         }
     }
@@ -1124,7 +1138,7 @@ impl MusyncApp {
                 continue;
             }
             let cover_key = t.cover_cache_key();
-            if let Some(im) = self.covers.get_thumb(
+            if let Some(im) = self.covers.get_thumb_sync(
                 cover_key.as_deref(),
                 t.sibling_cover_path.as_deref(),
                 &self.store,
@@ -1237,15 +1251,7 @@ impl MusyncApp {
             self.active_index = 0;
             self.selected_ids.clear();
             self.selection_anchor = None;
-            self.page_scroll
-                .set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
-            self.list_scroll
-                .0
-                .borrow()
-                .base_handle
-                .set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
-            self.page_spring.reset();
-            self.list_spring.reset();
+            self.reset_content_scroll();
             cx.notify();
         }
     }
@@ -1337,7 +1343,7 @@ impl MusyncApp {
         self.library.sources.iter().find(|s| s.id == id).cloned()
     }
 
-    fn grid_columns(&self) -> usize {
+    pub(super) fn grid_columns(&self) -> usize {
         if self.route != Route::Library {
             return 1;
         }
@@ -1499,6 +1505,7 @@ impl MusyncApp {
         self.search_artist_hits = ar;
         self.active_index = 0;
         self.selected_ids.clear();
+        self.reset_content_scroll();
     }
 
     pub fn open_add_source_menu(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
@@ -5016,6 +5023,10 @@ impl MusyncApp {
             dirty = true;
         }
 
+        if self.covers.drain_decoded() {
+            dirty = true;
+        }
+
         // Poll lazily fetched remote cover art
         while let Ok(cover_key) = self.covers.ready_rx.try_recv() {
             self.covers.on_remote_ready(&cover_key);
@@ -6585,20 +6596,30 @@ impl MusyncApp {
     fn scroll_grid_item_into_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let cols = self.grid_columns().max(1);
         let row = self.active_index / cols;
-        let (row_h, card_h) = match self.library_tab {
-            LibraryTab::Albums => (238.0, 222.0),
-            LibraryTab::Artists => (232.0, 216.0),
-            LibraryTab::Sources => (92.0, 80.0),
+        let (use_grid, row_h, card_h) = match self.library_tab {
+            LibraryTab::Albums => (true, 238.0, 222.0),
+            LibraryTab::Artists => (true, 232.0, 216.0),
+            LibraryTab::Sources => (false, 92.0, 80.0),
             LibraryTab::Tracks => return,
+        };
+        let handle = if use_grid {
+            self.grid_scroll.0.borrow().base_handle.clone()
+        } else {
+            self.page_scroll.clone()
+        };
+        let spring = if use_grid {
+            &mut self.grid_spring
+        } else {
+            &mut self.page_spring
         };
         let item_top = row as f32 * row_h;
         let item_bottom = item_top + card_h;
-        let max_y: f32 = f32::from(self.page_scroll.max_offset().y).max(0.0);
+        let max_y: f32 = f32::from(handle.max_offset().y).max(0.0);
         if max_y <= 0.5 {
             return;
         }
-        let view_h: f32 = f32::from(self.page_scroll.bounds().size.height).max(200.0);
-        let cur_scroll = (-f32::from(self.page_scroll.offset().y)).clamp(0.0, max_y);
+        let view_h: f32 = f32::from(handle.bounds().size.height).max(200.0);
+        let cur_scroll = (-spring.effective_offset_y(&handle)).clamp(0.0, max_y);
         let pad = 16.0;
         let new_scroll = if item_top < cur_scroll + pad {
             (item_top - pad).clamp(0.0, max_y)
@@ -6607,8 +6628,7 @@ impl MusyncApp {
         } else {
             return;
         };
-        self.page_spring
-            .scroll_to(&self.page_scroll, -new_scroll, cx.entity_id(), window);
+        spring.scroll_to(&handle, -new_scroll, cx.entity_id(), window);
     }
 }
 
@@ -7033,8 +7053,10 @@ impl Render for MusyncApp {
         self.viewport_w = vp.width.into();
         self.viewport_h = vp.height.into();
         let list_base = self.list_scroll.0.borrow().base_handle.clone();
+        let grid_base = self.grid_scroll.0.borrow().base_handle.clone();
         let entity_id = cx.entity_id();
         self.list_spring.step(&list_base, entity_id, window);
+        self.grid_spring.step(&grid_base, entity_id, window);
         self.page_spring.step(&self.page_scroll, entity_id, window);
         self.queue_spring
             .step(&self.queue_scroll, entity_id, window);

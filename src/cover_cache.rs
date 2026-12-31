@@ -1,22 +1,36 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use gpui::{RenderImage, Rgba, rgb};
 use image::Frame;
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 
 use crate::db::Store;
 use crate::library::make_thumbnail;
 use crate::models::parse_remote_cover_key;
 use crate::subsonic::SubsonicClient;
 
+struct ThumbJob {
+    key: String,
+    track_id: Option<String>,
+    sibling_path: Option<String>,
+}
+
+struct DecodeQueue {
+    jobs: Mutex<VecDeque<ThumbJob>>,
+    cv: Condvar,
+}
+
 pub struct CoverCache {
     thumbs: HashMap<String, Option<Arc<RenderImage>>>,
     full: HashMap<String, Option<Arc<RenderImage>>>,
     accents: HashMap<String, Option<Rgba>>,
     pending_remote: HashSet<String>,
+    pending_decode: HashSet<String>,
     remote_tx: Sender<String>,
+    decode_queue: Arc<DecodeQueue>,
+    decode_ready_rx: Receiver<(String, Option<Arc<RenderImage>>, Option<String>)>,
     pub ready_rx: Receiver<String>,
 }
 
@@ -24,6 +38,42 @@ impl CoverCache {
     pub fn new(store: Arc<Mutex<Store>>) -> Self {
         let (remote_tx, remote_rx) = unbounded::<String>();
         let (ready_tx, ready_rx) = unbounded::<String>();
+        let (decode_ready_tx, decode_ready_rx) =
+            unbounded::<(String, Option<Arc<RenderImage>>, Option<String>)>();
+        let decode_queue = Arc::new(DecodeQueue {
+            jobs: Mutex::new(VecDeque::new()),
+            cv: Condvar::new(),
+        });
+
+        let decode_q_worker = Arc::clone(&decode_queue);
+        let decode_store = Arc::clone(&store);
+        std::thread::Builder::new()
+            .name("musync-cover-decode".into())
+            .spawn(move || {
+                loop {
+                    let job = {
+                        let mut q = decode_q_worker.jobs.lock();
+                        while q.is_empty() {
+                            decode_q_worker.cv.wait(&mut q);
+                        }
+                        // Pop most recently visible viewport rows first (LIFO)
+                        q.pop_back()
+                    };
+                    let Some(job) = job else {
+                        continue;
+                    };
+                    let img = load_cover_bytes(
+                        job.track_id.as_deref(),
+                        job.sibling_path.as_deref(),
+                        true,
+                        &decode_store,
+                    )
+                    .and_then(|bytes| decode_render_image(&bytes, Some(128)));
+                    let remote_missing = if img.is_none() { job.track_id } else { None };
+                    let _ = decode_ready_tx.send((job.key, img, remote_missing));
+                }
+            })
+            .ok();
 
         std::thread::spawn(move || {
             while let Ok(cover_key) = remote_rx.recv() {
@@ -65,7 +115,10 @@ impl CoverCache {
             full: HashMap::new(),
             accents: HashMap::new(),
             pending_remote: HashSet::new(),
+            pending_decode: HashSet::new(),
             remote_tx,
+            decode_queue,
+            decode_ready_rx,
             ready_rx,
         }
     }
@@ -75,6 +128,8 @@ impl CoverCache {
         self.full.clear();
         self.accents.clear();
         self.pending_remote.clear();
+        self.pending_decode.clear();
+        self.decode_queue.jobs.lock().clear();
     }
 
     pub fn retry_missing(&mut self) {
@@ -82,6 +137,7 @@ impl CoverCache {
         self.full.retain(|_, v| v.is_some());
         self.accents.retain(|_, v| v.is_some());
         self.pending_remote.clear();
+        self.pending_decode.clear();
     }
 
     pub fn on_remote_ready(&mut self, cover_key: &str) {
@@ -90,6 +146,21 @@ impl CoverCache {
         self.full.remove(&map_key);
         self.accents.remove(&map_key);
         self.pending_remote.remove(cover_key);
+        self.pending_decode.remove(&map_key);
+    }
+
+    /// Drains thumbnails decoded in the background without blocking scrolling.
+    pub fn drain_decoded(&mut self) -> bool {
+        let mut any = false;
+        while let Ok((key, img, remote_missing)) = self.decode_ready_rx.try_recv() {
+            self.pending_decode.remove(&key);
+            if img.is_none() {
+                self.maybe_request_remote(remote_missing.as_deref());
+            }
+            self.thumbs.insert(key, img);
+            any = true;
+        }
+        any
     }
 
     fn maybe_request_remote(&mut self, track_id: Option<&str>) {
@@ -101,7 +172,33 @@ impl CoverCache {
         }
     }
 
+    /// Non-blocking thumbnail lookup safe to call inside virtualized scroll loops.
     pub fn get_thumb(
+        &mut self,
+        track_id: Option<&str>,
+        sibling_path: Option<&str>,
+    ) -> Option<Arc<RenderImage>> {
+        let key = make_key(track_id, sibling_path)?;
+        if let Some(cached) = self.thumbs.get(&key) {
+            return cached.clone();
+        }
+        if self.pending_decode.insert(key.clone()) {
+            let mut q = self.decode_queue.jobs.lock();
+            if q.len() > 256 {
+                q.pop_front();
+            }
+            q.push_back(ThumbJob {
+                key,
+                track_id: track_id.map(str::to_string),
+                sibling_path: sibling_path.map(str::to_string),
+            });
+            self.decode_queue.cv.notify_one();
+        }
+        None
+    }
+
+    /// Synchronous thumbnail lookup for small cached UI surfaces (e.g. sidebar playlist collages).
+    pub fn get_thumb_sync(
         &mut self,
         track_id: Option<&str>,
         sibling_path: Option<&str>,

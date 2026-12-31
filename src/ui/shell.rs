@@ -822,7 +822,7 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
     let track = app.current_track.clone();
     let cover = track.as_ref().and_then(|t| {
         let cover_key = t.cover_cache_key();
-        app.covers.get_thumb(
+        app.covers.get_thumb_sync(
             cover_key.as_deref(),
             t.sibling_cover_path.as_deref(),
             &app.store,

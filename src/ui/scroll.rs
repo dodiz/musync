@@ -5,7 +5,7 @@ use gpui::{
     ScrollHandle, StatefulInteractiveElement, Styled, Window, div, point, px,
 };
 
-const LINE_HEIGHT_PX: f32 = 38.0;
+const LINE_HEIGHT_PX: f32 = 84.0;
 const STIFFNESS: f32 = 260.0;
 const DAMPING: f32 = 31.0;
 const EDGE_STIFFNESS: f32 = 320.0;

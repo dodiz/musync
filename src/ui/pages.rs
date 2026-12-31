@@ -149,8 +149,12 @@ fn render_library(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>
     let has_query = !app.search_query.trim().is_empty();
     let body = match app.library_tab {
         LibraryTab::Tracks => {
-            let tracks = app.current_visible_tracks();
-            if tracks.is_empty() {
+            let has_tracks = if has_query {
+                !app.search_track_hits.is_empty()
+            } else {
+                !app.library.tracks.is_empty()
+            };
+            if !has_tracks {
                 empty_state(
                     if has_query {
                         "No matching tracks"
@@ -166,7 +170,12 @@ fn render_library(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>
                 )
                 .into_any_element()
             } else {
-                render_virtual_track_list(app, pal, tracks, cx)
+                let backing = if has_query {
+                    TrackListBacking::LibraryHits(app.search_track_hits.clone())
+                } else {
+                    TrackListBacking::LibraryAll(app.library.tracks.len())
+                };
+                render_virtual_track_list_backing(app, pal, backing, cx)
             }
         }
         LibraryTab::Albums => {
@@ -326,6 +335,22 @@ fn render_selection_bar(
 
 pub const TRACK_ROW_H: f32 = 56.0;
 
+enum TrackListBacking {
+    LibraryAll(usize),
+    LibraryHits(Vec<usize>),
+    Owned(Vec<Track>),
+}
+
+impl TrackListBacking {
+    fn len(&self) -> usize {
+        match self {
+            Self::LibraryAll(n) => *n,
+            Self::LibraryHits(h) => h.len(),
+            Self::Owned(v) => v.len(),
+        }
+    }
+}
+
 /// Virtualized track list with NO track numbers, matching user preference.
 fn render_virtual_track_list(
     app: &mut MusyncApp,
@@ -333,9 +358,18 @@ fn render_virtual_track_list(
     tracks: Vec<Track>,
     cx: &mut Context<MusyncApp>,
 ) -> AnyElement {
+    render_virtual_track_list_backing(app, pal, TrackListBacking::Owned(tracks), cx)
+}
+
+fn render_virtual_track_list_backing(
+    app: &mut MusyncApp,
+    pal: Palette,
+    backing: TrackListBacking,
+    cx: &mut Context<MusyncApp>,
+) -> AnyElement {
     let show_album = app.viewport_w >= 860.0;
     let entity = cx.entity().clone();
-    let count = tracks.len();
+    let count = backing.len();
     let current_id = app.current_track.as_ref().map(|t| t.id.clone());
     let playback_active = app.playing;
     let content_focused = app.focus_zone == FocusZone::Content;
@@ -347,35 +381,58 @@ fn render_virtual_track_list(
         Route::Playlist(id) if app.playlist_filter_query.trim().is_empty() => Some(id.clone()),
         _ => None,
     };
-    let mut track_playlists: std::collections::HashMap<String, Vec<String>> =
-        std::collections::HashMap::new();
-    for pl in app.all_playlists() {
-        for tid in pl.track_ids {
-            track_playlists
-                .entry(tid)
-                .or_default()
-                .push(pl.name.clone());
-        }
-    }
 
-    // Pre-fetch thumbnails for currently visible window quickly via entity update inside list
+    // Resolve ONLY the visible uniform_list rows, thumbnails, and playlist memberships
     let list_el = uniform_list("track-list", count, move |range, _window, cx| {
-        range
-            .map(|i| {
-                let t = tracks[i].clone();
+        let mut row_tracks = Vec::with_capacity(range.len());
+        let mut row_covers = Vec::with_capacity(range.len());
+        let mut row_pl_names: Vec<Vec<String>> = vec![Vec::new(); range.len()];
+        entity.update(cx, |a, _| {
+            for i in range.clone() {
+                let track_opt = match &backing {
+                    TrackListBacking::LibraryAll(_) => a.library.tracks.get(i).cloned(),
+                    TrackListBacking::LibraryHits(hits) => hits
+                        .get(i)
+                        .and_then(|&idx| a.library.tracks.get(idx).cloned()),
+                    TrackListBacking::Owned(v) => v.get(i).cloned(),
+                };
+                if let Some(t) = track_opt {
+                    let cover_key = t.cover_cache_key();
+                    row_covers.push(
+                        a.covers
+                            .get_thumb(cover_key.as_deref(), t.sibling_cover_path.as_deref()),
+                    );
+                    row_tracks.push(t);
+                }
+            }
+            let mut visible_id_to_local =
+                std::collections::HashMap::<&str, usize>::with_capacity(row_tracks.len());
+            for (local_i, t) in row_tracks.iter().enumerate() {
+                visible_id_to_local.insert(t.id.as_str(), local_i);
+            }
+            for pl in a
+                .app_playlists
+                .iter()
+                .chain(a.library.source_playlists.iter())
+            {
+                for tid in &pl.track_ids {
+                    if let Some(&local_i) = visible_id_to_local.get(tid.as_str()) {
+                        row_pl_names[local_i].push(pl.name.clone());
+                    }
+                }
+            }
+        });
+        row_tracks
+            .into_iter()
+            .enumerate()
+            .map(|(local_i, t)| {
+                let i = range.start + local_i;
                 let is_playing = current_id.as_deref() == Some(t.id.as_str());
                 let is_active = content_focused && i == active_idx;
                 let is_selected = selected.contains(&t.id);
-                let pl_names = track_playlists.get(&t.id);
-                let is_in_playlist = pl_names.is_some_and(|v| !v.is_empty());
-                let cover = entity.update(cx, |a, _| {
-                    let cover_key = t.cover_cache_key();
-                    a.covers.get_thumb(
-                        cover_key.as_deref(),
-                        t.sibling_cover_path.as_deref(),
-                        &a.store,
-                    )
-                });
+                let pl_names = &row_pl_names[local_i];
+                let is_in_playlist = !pl_names.is_empty();
+                let cover = row_covers[local_i].clone();
                 let row_e = entity.clone();
                 let row_t = t.clone();
                 let menu_e = entity.clone();
@@ -582,16 +639,19 @@ fn render_virtual_track_list(
                 .child({
                     let pl_e = entity.clone();
                     let pl_t = t.clone();
-                    let tip_label: gpui::SharedString = match pl_names {
-                        Some(names) if !names.is_empty() => {
-                            if names.len() <= 2 {
-                                format!("In {}", names.join(", ")).into()
-                            } else {
-                                format!("In {}, +{} more", names[..2].join(", "), names.len() - 2)
-                                    .into()
-                            }
+                    let tip_label: gpui::SharedString = if !pl_names.is_empty() {
+                        if pl_names.len() <= 2 {
+                            format!("In {}", pl_names.join(", ")).into()
+                        } else {
+                            format!(
+                                "In {}, +{} more",
+                                pl_names[..2].join(", "),
+                                pl_names.len() - 2
+                            )
+                            .into()
                         }
-                        _ => "Add to playlist".into(),
+                    } else {
+                        "Add to playlist".into()
                     };
                     let base = div()
                         .id(format!("trk-pl-{i}"))
@@ -690,104 +750,238 @@ fn render_virtual_track_list(
         .into_any_element()
 }
 
+#[derive(Clone, Copy)]
+enum GridKind {
+    Album,
+    Artist,
+}
+
+#[derive(Clone)]
+struct GridCardData {
+    idx: usize,
+    id: String,
+    title: String,
+    subtitle: String,
+    cover: Option<std::sync::Arc<gpui::RenderImage>>,
+}
+
+fn render_virtual_grid(
+    app: &mut MusyncApp,
+    pal: Palette,
+    indices: Vec<usize>,
+    kind: GridKind,
+    cx: &mut Context<MusyncApp>,
+) -> AnyElement {
+    let entity = cx.entity().clone();
+    if indices.is_empty() {
+        let has_query = !app.search_query.trim().is_empty();
+        let (empty_match, empty_all, empty_hint) = match kind {
+            GridKind::Album => (
+                "No matching albums",
+                "No albums yet",
+                "Add a local folder or OpenSubsonic server in Sources to index albums.",
+            ),
+            GridKind::Artist => (
+                "No matching artists",
+                "No artists yet",
+                "Add a local folder or OpenSubsonic server in Sources to index artists.",
+            ),
+        };
+        return empty_state(
+            if has_query { empty_match } else { empty_all },
+            if has_query {
+                "Try another search query."
+            } else {
+                empty_hint
+            },
+            pal,
+        )
+        .into_any_element();
+    }
+
+    let cols = app.grid_columns().max(1);
+    let row_count = indices.len().div_ceil(cols);
+    let (list_id, row_h, card_h) = match kind {
+        GridKind::Album => ("album-grid", 238.0, 222.0),
+        GridKind::Artist => ("artist-grid", 232.0, 216.0),
+    };
+    let content_focused = app.focus_zone == FocusZone::Content;
+    let active_idx = app.active_index;
+    let scroll_handle = app.grid_scroll.clone();
+
+    let list_el = uniform_list(list_id, row_count, move |range, _window, cx| {
+        let vis_start = (range.start * cols).min(indices.len());
+        let vis_end = (range.end * cols).min(indices.len());
+        let mut items: Vec<Option<GridCardData>> =
+            Vec::with_capacity(vis_end.saturating_sub(vis_start));
+        entity.update(cx, |a, _| {
+            for &idx in &indices[vis_start..vis_end] {
+                let card = match kind {
+                    GridKind::Album => a.library.albums.get(idx).map(|alb| {
+                        let cover = a.covers.get_thumb(
+                            alb.cover_track_id.as_deref(),
+                            alb.sibling_cover_path.as_deref(),
+                        );
+                        GridCardData {
+                            idx,
+                            id: alb.id.clone(),
+                            title: alb.title.clone(),
+                            subtitle: alb.artist.clone(),
+                            cover,
+                        }
+                    }),
+                    GridKind::Artist => a.library.artists.get(idx).map(|art| {
+                        let cover = a.covers.get_thumb(
+                            art.cover_track_id.as_deref(),
+                            art.sibling_cover_path.as_deref(),
+                        );
+                        GridCardData {
+                            idx,
+                            id: art.id.clone(),
+                            title: art.name.clone(),
+                            subtitle: format!("{} tracks", art.tracks.len()),
+                            cover,
+                        }
+                    }),
+                };
+                items.push(card);
+            }
+        });
+
+        range
+            .map(|row_idx| {
+                let row_start = row_idx * cols;
+                let row_end = (row_start + cols).min(indices.len());
+                let scroll_e = entity.clone();
+                let mut row = div()
+                    .id(format!("{list_id}-row-{row_idx}"))
+                    .w_full()
+                    .h(px(row_h))
+                    .pb(px(16.0))
+                    .flex()
+                    .items_start()
+                    .gap(px(16.0))
+                    .on_scroll(move |ev, window, cx| {
+                        cx.stop_propagation();
+                        scroll_e.update(cx, |a, cx| {
+                            let base = a.grid_scroll.0.borrow().base_handle.clone();
+                            a.grid_spring.on_wheel(&base, ev, window);
+                            cx.notify();
+                        });
+                    });
+
+                for vis_idx in row_start..row_end {
+                    let local_i = vis_idx - vis_start;
+                    let Some(GridCardData {
+                        idx,
+                        id,
+                        title,
+                        subtitle,
+                        cover,
+                    }) = items[local_i].clone()
+                    else {
+                        continue;
+                    };
+                    let is_focused = content_focused && vis_idx == active_idx;
+                    let e = entity.clone();
+                    let is_artist = matches!(kind, GridKind::Artist);
+                    let card_id = if is_artist {
+                        format!("art-card-{idx}")
+                    } else {
+                        format!("alb-card-{idx}")
+                    };
+                    let cover_el = if is_artist {
+                        cover_tile(cover, 136.0, 68.0, pal)
+                    } else {
+                        cover_tile(cover, 152.0, 8.0, pal)
+                    };
+                    let text_box = div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .when(is_artist, |d| d.items_center())
+                        .child(
+                            div()
+                                .w_full()
+                                .when(is_artist, |d| d.text_center())
+                                .truncate()
+                                .text_size(px(FS_META))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(pal.fg)
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .when(is_artist, |d| d.text_center())
+                                .truncate()
+                                .text_size(px(FS_EYEBROW))
+                                .text_color(pal.muted)
+                                .child(subtitle),
+                        );
+
+                    row = row.child(
+                        div()
+                            .id(card_id)
+                            .w(px(176.0))
+                            .h(px(card_h))
+                            .flex_shrink_0()
+                            .p(px(12.0))
+                            .rounded(px(12.0))
+                            .bg(if is_focused { pal.card_hover } else { pal.card })
+                            .border_1()
+                            .border_color(if is_focused {
+                                Palette::alpha(pal.primary, 1.0)
+                            } else {
+                                Palette::alpha(pal.border, 0.7)
+                            })
+                            .flex()
+                            .flex_col()
+                            .when(is_artist, |d| d.items_center())
+                            .gap(px(10.0))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(pal.card_hover))
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                e.update(cx, |a, cx| {
+                                    let route = if is_artist {
+                                        Route::Artist(id.clone())
+                                    } else {
+                                        Route::Album(id.clone())
+                                    };
+                                    a.navigate(route, cx);
+                                });
+                            })
+                            .child(cover_el)
+                            .child(text_box),
+                    );
+                }
+                row
+            })
+            .collect()
+    })
+    .track_scroll(&scroll_handle)
+    .size_full();
+
+    div()
+        .size_full()
+        .overflow_hidden()
+        .child(
+            div()
+                .size_full()
+                .mt(px(app.grid_spring.overscroll_y()))
+                .child(list_el),
+        )
+        .into_any_element()
+}
+
 fn render_album_grid(
     app: &mut MusyncApp,
     pal: Palette,
     indices: Vec<usize>,
     cx: &mut Context<MusyncApp>,
 ) -> AnyElement {
-    let entity = cx.entity().clone();
-    if indices.is_empty() {
-        let has_query = !app.search_query.trim().is_empty();
-        return empty_state(
-            if has_query {
-                "No matching albums"
-            } else {
-                "No albums yet"
-            },
-            if has_query {
-                "Try another search query."
-            } else {
-                "Add a local folder or OpenSubsonic server in Sources to index albums."
-            },
-            pal,
-        )
-        .into_any_element();
-    }
-    let mut grid = div().flex().flex_wrap().gap(px(16.0)).pb(px(24.0));
-    let content_focused = app.focus_zone == FocusZone::Content;
-    let active_idx = app.active_index;
-    for (vis_idx, idx) in indices.into_iter().enumerate() {
-        let Some(alb) = app.library.albums.get(idx).cloned() else {
-            continue;
-        };
-        let is_focused = content_focused && vis_idx == active_idx;
-        let cover = app.covers.get_thumb(
-            alb.cover_track_id.as_deref(),
-            alb.sibling_cover_path.as_deref(),
-            &app.store,
-        );
-        let e = entity.clone();
-        let id = alb.id.clone();
-        grid = grid.child(
-            div()
-                .id(format!("alb-card-{idx}"))
-                .w(px(176.0))
-                .p(px(12.0))
-                .rounded(px(12.0))
-                .bg(if is_focused { pal.card_hover } else { pal.card })
-                .border_1()
-                .border_color(if is_focused {
-                    Palette::alpha(pal.primary, 1.0)
-                } else {
-                    Palette::alpha(pal.border, 0.7)
-                })
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .cursor_pointer()
-                .hover(move |s| s.bg(pal.card_hover))
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    e.update(cx, |a, cx| a.navigate(Route::Album(id.clone()), cx));
-                })
-                .child(cover_tile(cover, 152.0, 8.0, pal))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(px(FS_META))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(pal.fg)
-                                .child(alb.title),
-                        )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(px(FS_EYEBROW))
-                                .text_color(pal.muted)
-                                .child(alb.artist),
-                        ),
-                ),
-        );
-    }
-    let scroll_e = entity;
-    smooth_scroll_container(
-        "album-grid-scroll",
-        app.page_scroll.clone(),
-        app.page_spring.overscroll_y(),
-        grid,
-        move |ev, window, cx| {
-            cx.stop_propagation();
-            scroll_e.update(cx, |a, cx| {
-                a.page_spring.on_wheel(&a.page_scroll, ev, window);
-                cx.notify();
-            });
-        },
-    )
+    render_virtual_grid(app, pal, indices, GridKind::Album, cx)
 }
 
 fn render_artist_grid(
@@ -796,94 +990,7 @@ fn render_artist_grid(
     indices: Vec<usize>,
     cx: &mut Context<MusyncApp>,
 ) -> AnyElement {
-    let entity = cx.entity().clone();
-    if indices.is_empty() {
-        let has_query = !app.search_query.trim().is_empty();
-        return empty_state(
-            if has_query {
-                "No matching artists"
-            } else {
-                "No artists yet"
-            },
-            if has_query {
-                "Try another search query."
-            } else {
-                "Add a local folder or OpenSubsonic server in Sources to index artists."
-            },
-            pal,
-        )
-        .into_any_element();
-    }
-    let mut grid = div().flex().flex_wrap().gap(px(16.0)).pb(px(24.0));
-    let content_focused = app.focus_zone == FocusZone::Content;
-    let active_idx = app.active_index;
-    for (vis_idx, idx) in indices.into_iter().enumerate() {
-        let Some(art) = app.library.artists.get(idx).cloned() else {
-            continue;
-        };
-        let is_focused = content_focused && vis_idx == active_idx;
-        let cover = app.covers.get_thumb(
-            art.cover_track_id.as_deref(),
-            art.sibling_cover_path.as_deref(),
-            &app.store,
-        );
-        let e = entity.clone();
-        let id = art.id.clone();
-        grid = grid.child(
-            div()
-                .id(format!("art-card-{idx}"))
-                .w(px(176.0))
-                .p(px(12.0))
-                .rounded(px(12.0))
-                .bg(if is_focused { pal.card_hover } else { pal.card })
-                .border_1()
-                .border_color(if is_focused {
-                    Palette::alpha(pal.primary, 1.0)
-                } else {
-                    Palette::alpha(pal.border, 0.7)
-                })
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(10.0))
-                .cursor_pointer()
-                .hover(move |s| s.bg(pal.card_hover))
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    e.update(cx, |a, cx| a.navigate(Route::Artist(id.clone()), cx));
-                })
-                .child(cover_tile(cover, 136.0, 68.0, pal))
-                .child(
-                    div()
-                        .w_full()
-                        .text_center()
-                        .truncate()
-                        .text_size(px(FS_META))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(pal.fg)
-                        .child(art.name),
-                )
-                .child(
-                    div()
-                        .text_size(px(FS_EYEBROW))
-                        .text_color(pal.muted)
-                        .child(format!("{} tracks", art.tracks.len())),
-                ),
-        );
-    }
-    let scroll_e = entity;
-    smooth_scroll_container(
-        "artist-grid-scroll",
-        app.page_scroll.clone(),
-        app.page_spring.overscroll_y(),
-        grid,
-        move |ev, window, cx| {
-            cx.stop_propagation();
-            scroll_e.update(cx, |a, cx| {
-                a.page_spring.on_wheel(&a.page_scroll, ev, window);
-                cx.notify();
-            });
-        },
-    )
+    render_virtual_grid(app, pal, indices, GridKind::Artist, cx)
 }
 
 fn render_sources(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> AnyElement {
