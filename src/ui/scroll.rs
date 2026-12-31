@@ -6,13 +6,13 @@ use gpui::{
 };
 
 const LINE_HEIGHT_PX: f32 = 38.0;
-const STIFFNESS: f32 = 180.0;
-const DAMPING: f32 = 14.0;
-const EDGE_STIFFNESS: f32 = 220.0;
-const EDGE_DAMPING: f32 = 13.0;
-const MAX_OVERSCROLL_PX: f32 = 72.0;
+const STIFFNESS: f32 = 260.0;
+const DAMPING: f32 = 31.0;
+const EDGE_STIFFNESS: f32 = 320.0;
+const EDGE_DAMPING: f32 = 34.0;
+const MAX_OVERSCROLL_PX: f32 = 24.0;
 
-/// Underdamped spring scroll state with springy rubber-band bounce at top/bottom edges.
+/// Smoothly damped spring scroll state with a subtle, controlled edge cushion.
 #[derive(Clone, Debug, Default)]
 pub struct SpringScroll {
     target_y: f32,
@@ -84,17 +84,17 @@ impl SpringScroll {
         let next_target = self.target_y + delta_y;
         if next_target > 0.0 {
             let excess = next_target;
-            self.overscroll_y = (self.overscroll_y + excess * 0.45).clamp(0.0, MAX_OVERSCROLL_PX);
-            self.overscroll_vel = (self.overscroll_vel + excess * 3.0).clamp(-600.0, 600.0);
+            self.overscroll_y = (self.overscroll_y + excess * 0.22).clamp(0.0, MAX_OVERSCROLL_PX);
+            self.overscroll_vel = (self.overscroll_vel + excess * 1.1).clamp(-240.0, 240.0);
             self.target_y = 0.0;
         } else if next_target < -max_y {
             let excess = next_target + max_y;
-            self.overscroll_y = (self.overscroll_y + excess * 0.45).clamp(-MAX_OVERSCROLL_PX, 0.0);
-            self.overscroll_vel = (self.overscroll_vel + excess * 3.0).clamp(-600.0, 600.0);
+            self.overscroll_y = (self.overscroll_y + excess * 0.22).clamp(-MAX_OVERSCROLL_PX, 0.0);
+            self.overscroll_vel = (self.overscroll_vel + excess * 1.1).clamp(-240.0, 240.0);
             self.target_y = -max_y;
         } else {
             self.target_y = next_target;
-            self.velocity += delta_y * 2.2;
+            self.velocity += delta_y * 0.4;
         }
 
         self.active = true;
@@ -126,15 +126,15 @@ impl SpringScroll {
         self.velocity += force * dt;
         self.current_y += self.velocity * dt;
 
-        // Transfer velocity overshoot into edge rubber-band when hitting bounds
+        // Transfer velocity overshoot into a subtle edge cushion when hitting bounds
         if self.current_y > 0.0 {
             self.overscroll_y = self.current_y.min(MAX_OVERSCROLL_PX);
-            self.overscroll_vel = self.velocity * 0.6;
+            self.overscroll_vel = self.velocity * 0.25;
             self.current_y = 0.0;
             self.velocity = 0.0;
         } else if self.current_y < -max_y {
             self.overscroll_y = (self.current_y + max_y).max(-MAX_OVERSCROLL_PX);
-            self.overscroll_vel = self.velocity * 0.6;
+            self.overscroll_vel = self.velocity * 0.25;
             self.current_y = -max_y;
             self.velocity = 0.0;
         }

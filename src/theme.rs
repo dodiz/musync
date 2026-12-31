@@ -17,6 +17,7 @@ pub const FS_DISPLAY: f32 = 36.0;
 pub const TOPBAR_H: f32 = 60.0;
 pub const PLAYER_H: f32 = 86.0;
 pub const PANEL_W: f32 = 320.0;
+pub const PLAYLIST_SIDEBAR_W: f32 = 264.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {

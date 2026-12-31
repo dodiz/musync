@@ -18,6 +18,7 @@ use crate::ui::fullscreen;
 use crate::ui::icons::{Icon, render_icon};
 use crate::ui::pages;
 use crate::ui::scroll::smooth_scroll_container;
+use crate::ui::sidebar;
 use crate::ui::state::{
     ContextMenuAction, DiscordMenuState, FocusZone, InputCursor, ModalState, MusyncApp,
     PlaybackSource, PlaylistMenuAction, PlaylistSubmenuState, Route, SidePanel,
@@ -68,9 +69,15 @@ pub fn render_root(
                     {
                         cx.notify();
                     }
-                    if a.search_focused {
-                        a.search_focused = false;
-                        a.search_input.clear_selection(&a.search_query);
+                    if a.search_focused || a.sidebar_pl_focused || a.playlist_filter_focused {
+                        a.clear_text_focus();
+                        cx.notify();
+                    }
+                    if a.narrow_sidebar_open && a.viewport_w < 720.0 {
+                        a.narrow_sidebar_open = false;
+                        if a.focus_zone == FocusZone::Sidebar {
+                            a.focus_zone = FocusZone::Content;
+                        }
                         cx.notify();
                     }
                 });
@@ -112,12 +119,16 @@ pub fn render_root(
         .child(topbar)
         .child(
             div()
+                .relative()
                 .flex_1()
                 .min_h_0()
                 .w_full()
                 .px(px(10.0))
                 .flex()
                 .gap(px(8.0))
+                .when(app.is_sidebar_inline(), |d| {
+                    d.child(sidebar::render_playlist_sidebar(app, pal, cx))
+                })
                 .child(
                     div()
                         .flex_1()
@@ -135,7 +146,42 @@ pub fn render_root(
                             ),
                         ),
                 )
-                .when_some(side_panel, |d, sp| d.child(sp)),
+                .when_some(side_panel, |d, sp| d.child(sp))
+                .when(!app.is_sidebar_inline() && app.narrow_sidebar_open, |d| {
+                    let close_scrim_e = entity.clone();
+                    d.child(
+                        div()
+                            .id("narrow-sidebar-scrim")
+                            .absolute()
+                            .inset_0()
+                            .px(px(10.0))
+                            .bg(Palette::alpha(gpui::rgb(0x000000), 0.45))
+                            .flex()
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                close_scrim_e.update(cx, |a, cx| {
+                                    a.narrow_sidebar_open = false;
+                                    a.sidebar_pl_focused = false;
+                                    if a.focus_zone == FocusZone::Sidebar {
+                                        a.focus_zone = FocusZone::Content;
+                                    }
+                                    cx.notify();
+                                });
+                            })
+                            .child(
+                                div()
+                                    .h_full()
+                                    .rounded(px(12.0))
+                                    .border_1()
+                                    .border_color(Palette::alpha(pal.border, 0.9))
+                                    .shadow_lg()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .child(sidebar::render_playlist_sidebar(app, pal, cx)),
+                            ),
+                    )
+                }),
         )
         .child(player_bar);
 
@@ -218,7 +264,7 @@ pub fn render_root(
     root.into_any_element()
 }
 
-fn render_input_text(
+pub(super) fn render_input_text(
     text: &str,
     placeholder: &str,
     cursor: InputCursor,
@@ -303,6 +349,7 @@ fn render_topbar(
     cx: &mut Context<MusyncApp>,
 ) -> AnyElement {
     let entity = cx.entity().clone();
+    let sidebar_e = entity.clone();
     let home_e = entity.clone();
     let back_e = entity.clone();
     let fwd_e = entity.clone();
@@ -355,20 +402,40 @@ fn render_topbar(
             .into_any_element()
     };
 
+    let balance_topbar = app.viewport_w >= 760.0;
+    let show_history_btns = app.viewport_w >= 540.0;
     let left_group = div()
-        .flex_1()
+        .when(balance_topbar, |d| d.flex_1().min_w_0())
+        .when(!balance_topbar, |d| d.flex_shrink_0())
         .h_full()
-        .min_w_0()
         .flex()
         .items_center()
         .gap(px(4.0))
+        .child(wrap_tb(
+            tb_focus(0),
+            icon_btn_tip(
+                "tb-sidebar",
+                Icon::PanelLeft,
+                app.is_playlists_sidebar_visible() || tb_focus(0),
+                pal,
+                32.0,
+                16.0,
+                "Toggle Playlists",
+                Some("Ctrl+B"),
+                move |_, cx| {
+                    cx.stop_propagation();
+                    sidebar_e.update(cx, |a, cx| a.toggle_playlists_sidebar(cx));
+                },
+            )
+            .into_any_element(),
+        ))
         .child(
             div()
                 .flex_shrink_0()
                 .p(px(2.0))
                 .rounded(px(22.0))
                 .border_2()
-                .border_color(if tb_focus(0) {
+                .border_color(if tb_focus(1) {
                     Palette::alpha(pal.primary, 1.0)
                 } else {
                     Palette::alpha(pal.primary, 0.0)
@@ -380,7 +447,7 @@ fn render_topbar(
                         .h(px(36.0))
                         .flex_shrink_0()
                         .rounded(px(18.0))
-                        .bg(if tb_focus(0) {
+                        .bg(if tb_focus(1) {
                             Palette::alpha(pal.primary, 0.24)
                         } else if app.route == Route::Library {
                             Palette::alpha(pal.primary, 0.16)
@@ -400,7 +467,7 @@ fn render_topbar(
                         .child(render_icon(
                             Icon::Home,
                             18.0,
-                            if app.route == Route::Library || tb_focus(0) {
+                            if app.route == Route::Library || tb_focus(1) {
                                 pal.primary
                             } else {
                                 pal.fg
@@ -408,59 +475,61 @@ fn render_topbar(
                         )),
                 ),
         )
-        .child(wrap_tb(
-            tb_focus(1),
-            icon_btn_tip(
-                "tb-back",
-                Icon::ChevronLeft,
-                tb_focus(1),
-                pal,
-                32.0,
-                18.0,
-                "Back",
-                Some("Alt+←"),
-                move |_, cx| {
-                    back_e.update(cx, |a, cx| a.go_back(cx));
-                },
-            )
-            .into_any_element(),
-        ))
-        .child(wrap_tb(
-            tb_focus(2),
-            icon_btn_tip(
-                "tb-fwd",
-                Icon::ChevronRight,
+        .when(show_history_btns, |d| {
+            d.child(wrap_tb(
                 tb_focus(2),
-                pal,
-                32.0,
-                18.0,
-                "Forward",
-                Some("Alt+→"),
-                move |_, cx| {
-                    fwd_e.update(cx, |a, cx| a.go_forward(cx));
-                },
-            )
-            .into_any_element(),
-        ))
-        .when(show_window_controls, |d| {
+                icon_btn_tip(
+                    "tb-back",
+                    Icon::ChevronLeft,
+                    tb_focus(2),
+                    pal,
+                    32.0,
+                    18.0,
+                    "Back",
+                    Some("Alt+←"),
+                    move |_, cx| {
+                        back_e.update(cx, |a, cx| a.go_back(cx));
+                    },
+                )
+                .into_any_element(),
+            ))
+            .child(wrap_tb(
+                tb_focus(3),
+                icon_btn_tip(
+                    "tb-fwd",
+                    Icon::ChevronRight,
+                    tb_focus(3),
+                    pal,
+                    32.0,
+                    18.0,
+                    "Forward",
+                    Some("Alt+→"),
+                    move |_, cx| {
+                        fwd_e.update(cx, |a, cx| a.go_forward(cx));
+                    },
+                )
+                .into_any_element(),
+            ))
+        })
+        .when(show_window_controls && balance_topbar, |d| {
             d.child(drag_spacer("tb-drag-left"))
         });
 
     let search_bar = div()
         .id("topbar-search")
         .flex_1()
-        .min_w(px(140.0))
+        .min_w(px(80.0))
         .max_w(px(420.0))
         .h(px(36.0))
         .px(px(12.0))
         .rounded(px(18.0))
-        .bg(if tb_focus(3) && !app.search_focused {
+        .bg(if tb_focus(4) && !app.search_focused {
             pal.card_hover
         } else {
             pal.bg_elevated
         })
         .border_2()
-        .border_color(if app.search_focused || tb_focus(3) {
+        .border_color(if app.search_focused || tb_focus(4) {
             Palette::alpha(pal.primary, 1.0)
         } else {
             Palette::alpha(pal.bg_elevated, 0.0)
@@ -472,8 +541,9 @@ fn render_topbar(
         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
             cx.stop_propagation();
             search_e.update(cx, |a, cx| {
+                a.clear_text_focus();
                 a.focus_zone = FocusZone::Topbar;
-                a.topbar_index = 3;
+                a.topbar_index = 4;
                 a.search_focused = true;
                 a.search_input.focus_end(&a.search_query);
                 cx.notify();
@@ -482,12 +552,28 @@ fn render_topbar(
         .child(render_icon(Icon::Search, 15.0, pal.muted))
         .child(render_input_text(
             &app.search_query,
-            "Press / to search…",
+            "Search library…",
             app.search_input,
             app.search_focused,
             FS_META,
             pal,
         ))
+        .when(
+            app.search_query.is_empty() && !app.search_focused && app.viewport_w >= 640.0,
+            |d| {
+                d.child(
+                    div()
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(px(5.0))
+                        .bg(Palette::alpha(pal.fg, 0.07))
+                        .text_size(px(10.0))
+                        .text_color(pal.muted)
+                        .whitespace_nowrap()
+                        .child("Ctrl+K"),
+                )
+            },
+        )
         .when(!app.search_query.is_empty(), |d| {
             let clr_e = entity.clone();
             d.child(icon_btn(
@@ -498,6 +584,7 @@ fn render_topbar(
                 22.0,
                 13.0,
                 move |_, cx| {
+                    cx.stop_propagation();
                     clr_e.update(cx, |a, cx| {
                         a.search_query.clear();
                         a.run_search();
@@ -509,14 +596,14 @@ fn render_topbar(
 
     #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
     let mut right_group = div()
-        .flex_1()
+        .when(balance_topbar, |d| d.flex_1().min_w_0())
+        .when(!balance_topbar, |d| d.flex_shrink_0())
         .h_full()
-        .min_w_0()
         .flex()
         .items_center()
         .justify_end()
         .gap(px(4.0))
-        .when(show_window_controls, |d| {
+        .when(show_window_controls && balance_topbar, |d| {
             d.child(drag_spacer("tb-drag-right"))
         });
 
@@ -557,11 +644,11 @@ fn render_topbar(
 
     let right_group = right_group
         .child(wrap_tb(
-            tb_focus(4),
+            tb_focus(5),
             icon_btn_tip(
                 "tb-settings",
                 Icon::Settings,
-                app.route == Route::Settings || tb_focus(4),
+                app.route == Route::Settings || tb_focus(5),
                 pal,
                 34.0,
                 17.0,
@@ -574,7 +661,7 @@ fn render_topbar(
             .into_any_element(),
         ))
         .child(wrap_tb(
-            tb_focus(5),
+            tb_focus(6),
             if app.scanning {
                 div()
                     .id("tb-rescan")
@@ -608,7 +695,7 @@ fn render_topbar(
                 icon_btn_tip(
                     "tb-rescan",
                     Icon::Refresh,
-                    tb_focus(5),
+                    tb_focus(6),
                     pal,
                     34.0,
                     16.0,

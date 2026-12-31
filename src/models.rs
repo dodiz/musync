@@ -456,6 +456,10 @@ fn default_stream_cache_mb() -> u64 {
     DEFAULT_STREAM_CACHE_MB
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AppSettings {
     pub theme: AppTheme,
@@ -481,6 +485,8 @@ pub struct AppSettings {
     pub stream_cache_max_mb: u64,
     #[serde(default)]
     pub discord: DiscordSettings,
+    #[serde(default = "default_true")]
+    pub playlists_sidebar_open: bool,
 }
 
 impl Default for AppSettings {
@@ -506,6 +512,7 @@ impl Default for AppSettings {
             playlist_last_used: HashMap::new(),
             stream_cache_max_mb: DEFAULT_STREAM_CACHE_MB,
             discord: DiscordSettings::default(),
+            playlists_sidebar_open: true,
         }
     }
 }
@@ -588,5 +595,15 @@ mod tests {
         sort_playlists_mru(&mut tied, &HashMap::new());
         assert_eq!(tied[0].id, "a");
         assert_eq!(tied[1].id, "z");
+    }
+
+    #[test]
+    fn app_settings_defaults_playlists_sidebar_open_when_omitted() {
+        let mut val = serde_json::to_value(AppSettings::default()).unwrap();
+        val.as_object_mut()
+            .unwrap()
+            .remove("playlists_sidebar_open");
+        let parsed: AppSettings = serde_json::from_value(val).unwrap();
+        assert!(parsed.playlists_sidebar_open);
     }
 }

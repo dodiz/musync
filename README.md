@@ -44,7 +44,8 @@ A fast, minimal desktop music player written in **Rust** with **GPUI**, built fo
 | `p` (or `a`)                         | Toggle focused/selected track(s) in playlist            |
 | `x` / `Shift+↑↓` `Shift+JK` / `Ctrl+A` | Toggle / range / select all tracks (`Esc` clears)       |
 | `d` / `Delete`                       | Remove focused queue item                               |
-| `/` or `Shift+/` or `Ctrl+K`         | Focus search                                            |
+| `/` or `Ctrl+K`                      | Search library (or filter inside open playlist)         |
+| `Ctrl+B` / `gp`                      | Toggle / focus Playlists sidebar                        |
 | `gf` `gl` `gs` / `1`–`2` / `Ctrl+,`  | Go to Sources tab / Library / Settings                  |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab`        | Next / previous Library tab                             |
 | `F5` / `Ctrl+R`                      | Sync all sources                                        |

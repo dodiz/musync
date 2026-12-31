@@ -65,24 +65,16 @@ pub enum LibraryTab {
     Tracks,
     Albums,
     Artists,
-    Playlists,
     Sources,
 }
 
 impl LibraryTab {
-    pub const ALL: [Self; 5] = [
-        Self::Playlists,
-        Self::Tracks,
-        Self::Albums,
-        Self::Artists,
-        Self::Sources,
-    ];
+    pub const ALL: [Self; 4] = [Self::Tracks, Self::Albums, Self::Artists, Self::Sources];
     pub fn label(self) -> &'static str {
         match self {
             Self::Tracks => "Tracks",
             Self::Albums => "Albums",
             Self::Artists => "Artists",
-            Self::Playlists => "Playlists",
             Self::Sources => "Sources",
         }
     }
@@ -106,6 +98,7 @@ pub enum PlaybackSource {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum FocusZone {
     Topbar,
+    Sidebar,
     Tabs,
     #[default]
     Content,
@@ -598,11 +591,21 @@ pub struct MusyncApp {
     pub history_forward: Vec<Route>,
     pub library_tab: LibraryTab,
     pub side_panel: SidePanel,
+    pub narrow_sidebar_open: bool,
     pub fullscreen: bool,
     pub search_query: String,
     pub search_focused: bool,
     pub search_input: InputCursor,
     pub search_text_undo: TextUndoStack,
+    pub sidebar_pl_query: String,
+    pub sidebar_pl_input: InputCursor,
+    pub sidebar_pl_undo: TextUndoStack,
+    pub sidebar_pl_focused: bool,
+    pub sidebar_pl_filter_open: bool,
+    pub playlist_filter_query: String,
+    pub playlist_filter_input: InputCursor,
+    pub playlist_filter_undo: TextUndoStack,
+    pub playlist_filter_focused: bool,
     pub modal_input: InputCursor,
     pub modal_text_undo: TextUndoStack,
     pub undo: UndoStack,
@@ -650,6 +653,9 @@ pub struct MusyncApp {
     pub modal_pl_spring: super::scroll::SpringScroll,
     pub submenu_scroll: ScrollHandle,
     pub submenu_spring: super::scroll::SpringScroll,
+    pub sidebar_scroll: ScrollHandle,
+    pub sidebar_spring: super::scroll::SpringScroll,
+    pub sidebar_active_index: usize,
     pub discord_scroll: ScrollHandle,
     pub discord_spring: super::scroll::SpringScroll,
     pub discord_collapsed_guilds: HashSet<u64>,
@@ -807,11 +813,21 @@ impl MusyncApp {
             history_forward: Vec::new(),
             library_tab: LibraryTab::Tracks,
             side_panel: SidePanel::None,
+            narrow_sidebar_open: false,
             fullscreen: false,
             search_query: String::new(),
             search_focused: false,
             search_input: InputCursor::default(),
             search_text_undo: TextUndoStack::default(),
+            sidebar_pl_query: String::new(),
+            sidebar_pl_input: InputCursor::default(),
+            sidebar_pl_undo: TextUndoStack::default(),
+            sidebar_pl_focused: false,
+            sidebar_pl_filter_open: false,
+            playlist_filter_query: String::new(),
+            playlist_filter_input: InputCursor::default(),
+            playlist_filter_undo: TextUndoStack::default(),
+            playlist_filter_focused: false,
             modal_input: InputCursor::default(),
             modal_text_undo: TextUndoStack::default(),
             undo: UndoStack::default(),
@@ -854,6 +870,9 @@ impl MusyncApp {
             modal_pl_spring: super::scroll::SpringScroll::default(),
             submenu_scroll: ScrollHandle::new(),
             submenu_spring: super::scroll::SpringScroll::default(),
+            sidebar_scroll: ScrollHandle::new(),
+            sidebar_spring: super::scroll::SpringScroll::default(),
+            sidebar_active_index: 0,
             discord_scroll: ScrollHandle::new(),
             discord_spring: super::scroll::SpringScroll::default(),
             discord_collapsed_guilds: HashSet::new(),
@@ -921,6 +940,109 @@ impl MusyncApp {
         });
     }
 
+    pub fn is_sidebar_inline(&self) -> bool {
+        self.settings.playlists_sidebar_open && self.viewport_w >= 720.0
+    }
+
+    pub fn is_playlists_sidebar_visible(&self) -> bool {
+        if self.viewport_w >= 720.0 {
+            self.settings.playlists_sidebar_open
+        } else {
+            self.narrow_sidebar_open
+        }
+    }
+
+    pub fn clear_text_focus(&mut self) {
+        self.search_focused = false;
+        self.search_input.clear_selection(&self.search_query);
+        self.sidebar_pl_focused = false;
+        self.sidebar_pl_input
+            .clear_selection(&self.sidebar_pl_query);
+        self.playlist_filter_focused = false;
+        self.playlist_filter_input
+            .clear_selection(&self.playlist_filter_query);
+    }
+
+    pub fn toggle_playlists_sidebar(&mut self, cx: &mut Context<Self>) {
+        if self.viewport_w < 720.0 {
+            self.narrow_sidebar_open = !self.narrow_sidebar_open;
+            if self.narrow_sidebar_open {
+                self.sync_playlist_tab_order();
+            } else {
+                self.sidebar_pl_focused = false;
+                self.sidebar_pl_input
+                    .clear_selection(&self.sidebar_pl_query);
+                if self.focus_zone == FocusZone::Sidebar {
+                    self.focus_zone = FocusZone::Content;
+                }
+            }
+            cx.notify();
+            return;
+        }
+        self.settings.playlists_sidebar_open = !self.settings.playlists_sidebar_open;
+        if self.settings.playlists_sidebar_open {
+            self.sync_playlist_tab_order();
+        } else {
+            self.sidebar_pl_focused = false;
+            self.sidebar_pl_input
+                .clear_selection(&self.sidebar_pl_query);
+            if self.focus_zone == FocusZone::Sidebar {
+                self.focus_zone = FocusZone::Content;
+            }
+        }
+        self.save_settings();
+        cx.notify();
+    }
+
+    pub fn toggle_sidebar_pl_filter(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_pl_filter_open = !self.sidebar_pl_filter_open;
+        if self.sidebar_pl_filter_open {
+            self.focus_sidebar_pl_filter(cx);
+        } else {
+            self.sidebar_pl_focused = false;
+            self.sidebar_pl_query.clear();
+            self.sidebar_pl_input.reset();
+            self.sidebar_pl_undo.clear();
+            self.sidebar_active_index = 0;
+            cx.notify();
+        }
+    }
+
+    pub fn focus_sidebar_pl_filter(&mut self, cx: &mut Context<Self>) {
+        self.clear_text_focus();
+        self.sidebar_pl_filter_open = true;
+        self.sidebar_pl_focused = true;
+        self.sidebar_pl_input.focus_end(&self.sidebar_pl_query);
+        self.focus_zone = FocusZone::Sidebar;
+        cx.notify();
+    }
+
+    pub fn focus_playlist_filter(&mut self, cx: &mut Context<Self>) {
+        self.clear_text_focus();
+        self.playlist_filter_focused = true;
+        self.playlist_filter_input
+            .focus_end(&self.playlist_filter_query);
+        cx.notify();
+    }
+
+    fn sync_route_state_after_change(&mut self) {
+        self.narrow_sidebar_open = false;
+        self.playlist_filter_query.clear();
+        self.playlist_filter_input.reset();
+        self.playlist_filter_undo.clear();
+        self.playlist_filter_focused = false;
+        if let Route::Playlist(pid) = &self.route {
+            let pid = pid.clone();
+            if let Some(pos) = self.visible_playlists().iter().position(|p| p.id == pid) {
+                self.sidebar_active_index = pos;
+            }
+        }
+        if self.route == Route::Settings {
+            self.stream_cache_bytes = stream_cache_size_bytes();
+            self.last_cache_poll = Instant::now();
+        }
+    }
+
     pub fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
         if self.route != route {
             self.history_back.push(self.route.clone());
@@ -929,13 +1051,7 @@ impl MusyncApp {
             }
             self.history_forward.clear();
             self.route = route;
-            if self.route == Route::Library && self.library_tab == LibraryTab::Playlists {
-                self.sync_playlist_tab_order();
-            }
-            if self.route == Route::Settings {
-                self.stream_cache_bytes = stream_cache_size_bytes();
-                self.last_cache_poll = Instant::now();
-            }
+            self.sync_route_state_after_change();
             self.active_index = 0;
             self.focus_zone = FocusZone::Content;
             self.selection_anchor = None;
@@ -962,9 +1078,7 @@ impl MusyncApp {
         if let Some(prev) = self.history_back.pop() {
             self.history_forward.push(self.route.clone());
             self.route = prev;
-            if self.route == Route::Library && self.library_tab == LibraryTab::Playlists {
-                self.sync_playlist_tab_order();
-            }
+            self.sync_route_state_after_change();
             self.active_index = 0;
             self.selected_ids.clear();
             self.context_menu = None;
@@ -980,9 +1094,7 @@ impl MusyncApp {
         if let Some(next) = self.history_forward.pop() {
             self.history_back.push(self.route.clone());
             self.route = next;
-            if self.route == Route::Library && self.library_tab == LibraryTab::Playlists {
-                self.sync_playlist_tab_order();
-            }
+            self.sync_route_state_after_change();
             self.active_index = 0;
             self.selected_ids.clear();
             self.context_menu = None;
@@ -1057,17 +1169,18 @@ impl MusyncApp {
     }
 
     pub fn current_visible_tracks(&self) -> Vec<Track> {
-        let q = self.search_query.trim().to_lowercase();
-        let filter_tracks = |tracks: Vec<Track>| -> Vec<Track> {
+        let lib_q = self.search_query.trim();
+        let pl_q = self.playlist_filter_query.trim().to_lowercase();
+        let filter_by = |tracks: Vec<Track>, q: &str| -> Vec<Track> {
             if q.is_empty() {
                 tracks
             } else {
                 tracks
                     .into_iter()
                     .filter(|t| {
-                        t.title.to_lowercase().contains(&q)
-                            || t.artist.to_lowercase().contains(&q)
-                            || t.album_title.to_lowercase().contains(&q)
+                        t.title.to_lowercase().contains(q)
+                            || t.artist.to_lowercase().contains(q)
+                            || t.album_title.to_lowercase().contains(q)
                     })
                     .collect()
             }
@@ -1075,7 +1188,7 @@ impl MusyncApp {
         match &self.route {
             Route::Library => match self.library_tab {
                 LibraryTab::Tracks => {
-                    if q.is_empty() {
+                    if lib_q.is_empty() {
                         self.library.tracks.clone()
                     } else {
                         self.search_track_hits
@@ -1086,21 +1199,19 @@ impl MusyncApp {
                 }
                 _ => Vec::new(),
             },
-            Route::Album(id) => filter_tracks(
-                self.library
-                    .album_by_id
-                    .get(id)
-                    .map(|&i| self.library.albums[i].tracks.clone())
-                    .unwrap_or_default(),
-            ),
-            Route::Artist(id) => filter_tracks(
-                self.library
-                    .artist_by_id
-                    .get(id)
-                    .map(|&i| self.library.artists[i].tracks.clone())
-                    .unwrap_or_default(),
-            ),
-            Route::Playlist(id) => filter_tracks(
+            Route::Album(id) => self
+                .library
+                .album_by_id
+                .get(id)
+                .map(|&i| self.library.albums[i].tracks.clone())
+                .unwrap_or_default(),
+            Route::Artist(id) => self
+                .library
+                .artist_by_id
+                .get(id)
+                .map(|&i| self.library.artists[i].tracks.clone())
+                .unwrap_or_default(),
+            Route::Playlist(id) => filter_by(
                 self.find_playlist(id)
                     .map(|p| {
                         p.track_ids
@@ -1114,6 +1225,7 @@ impl MusyncApp {
                             .collect()
                     })
                     .unwrap_or_default(),
+                &pl_q,
             ),
             _ => Vec::new(),
         }
@@ -1122,12 +1234,6 @@ impl MusyncApp {
     pub fn switch_library_tab(&mut self, tab: LibraryTab, cx: &mut Context<Self>) {
         if self.library_tab != tab {
             self.library_tab = tab;
-            if tab == LibraryTab::Playlists {
-                self.sync_playlist_tab_order();
-            }
-            self.search_query.clear();
-            self.search_text_undo.clear();
-            self.run_search();
             self.active_index = 0;
             self.selected_ids.clear();
             self.selection_anchor = None;
@@ -1162,22 +1268,28 @@ impl MusyncApp {
     }
 
     pub fn visible_playlists(&self) -> Vec<Playlist> {
-        let q = self.search_query.trim().to_lowercase();
+        let q = self.sidebar_pl_query.trim().to_lowercase();
         let mut pls: Vec<Playlist> = self
             .all_playlists()
             .into_iter()
             .filter(|p| q.is_empty() || p.name.to_lowercase().contains(&q))
             .collect();
-        if !self.playlist_tab_order.is_empty() {
-            let order = &self.playlist_tab_order;
-            pls.sort_by_key(|p| {
+        let order = &self.playlist_tab_order;
+        let pinned = &self.pinned;
+        pls.sort_by_key(|p| {
+            let href = format!("/playlist/{}", p.id);
+            let is_pinned = pinned.iter().any(|pin| pin.href == href);
+            let mru_pos = if order.is_empty() {
+                0usize
+            } else {
                 order
                     .iter()
                     .position(|id| id == &p.id)
-                    .map(|idx| (1usize, idx))
-                    .unwrap_or((0usize, 0))
-            });
-        }
+                    .map(|idx| idx + 1)
+                    .unwrap_or(0)
+            };
+            (if is_pinned { 0u8 } else { 1u8 }, mru_pos)
+        });
         pls
     }
 
@@ -1230,20 +1342,18 @@ impl MusyncApp {
             return 1;
         }
         match self.library_tab {
-            LibraryTab::Playlists => {
-                if self.viewport_w >= 640.0 {
-                    2
-                } else {
-                    1
-                }
-            }
             LibraryTab::Albums | LibraryTab::Artists => {
+                let left_w = if self.is_sidebar_inline() {
+                    crate::theme::PLAYLIST_SIDEBAR_W + 8.0
+                } else {
+                    0.0
+                };
                 let side_w = if self.side_panel != SidePanel::None {
                     crate::theme::PANEL_W + 8.0
                 } else {
                     0.0
                 };
-                let inner_w = (self.viewport_w - side_w - 20.0 - 56.0).max(176.0);
+                let inner_w = (self.viewport_w - left_w - side_w - 20.0 - 56.0).max(176.0);
                 ((inner_w + 16.0) / 192.0).floor().max(1.0) as usize
             }
             LibraryTab::Tracks | LibraryTab::Sources => 1,
@@ -1254,7 +1364,6 @@ impl MusyncApp {
         match &self.route {
             Route::Library => match self.library_tab {
                 LibraryTab::Tracks => self.current_visible_tracks().len(),
-                LibraryTab::Playlists => self.visible_playlists().len(),
                 LibraryTab::Albums => self.visible_album_indices().len(),
                 LibraryTab::Artists => self.visible_artist_indices().len(),
                 LibraryTab::Sources => self.visible_sources().len(),
@@ -1268,6 +1377,9 @@ impl MusyncApp {
 
     fn active_focus_zones(&self) -> Vec<FocusZone> {
         let mut zones = vec![FocusZone::Topbar];
+        if self.is_playlists_sidebar_visible() {
+            zones.push(FocusZone::Sidebar);
+        }
         if self.route == Route::Library {
             zones.push(FocusZone::Tabs);
         }
@@ -1296,6 +1408,12 @@ impl MusyncApp {
         if self.focus_zone == FocusZone::Queue && !self.queue.is_empty() {
             self.queue_active_index = self.queue_active_index.min(self.queue.len() - 1);
         }
+        if self.focus_zone == FocusZone::Sidebar {
+            let count = self.visible_playlists().len();
+            if count > 0 {
+                self.sidebar_active_index = self.sidebar_active_index.min(count - 1);
+            }
+        }
         if self.focus_zone == FocusZone::Content {
             let count = self.content_item_count();
             if count > 0 {
@@ -1307,16 +1425,18 @@ impl MusyncApp {
 
     fn activate_topbar_item(&mut self, cx: &mut Context<Self>) {
         match self.topbar_index {
-            0 => self.navigate(Route::Library, cx),
-            1 => self.go_back(cx),
-            2 => self.go_forward(cx),
-            3 => {
+            0 => self.toggle_playlists_sidebar(cx),
+            1 => self.navigate(Route::Library, cx),
+            2 => self.go_back(cx),
+            3 => self.go_forward(cx),
+            4 => {
+                self.clear_text_focus();
                 self.search_focused = true;
                 self.search_input.focus_end(&self.search_query);
                 cx.notify();
             }
-            4 => self.navigate(Route::Settings, cx),
-            5 => self.rescan_all(true, cx),
+            5 => self.navigate(Route::Settings, cx),
+            6 => self.rescan_all(true, cx),
             _ => {}
         }
     }
@@ -1324,13 +1444,6 @@ impl MusyncApp {
     fn activate_content_item(&mut self, cx: &mut Context<Self>) {
         if self.route == Route::Library {
             match self.library_tab {
-                LibraryTab::Playlists => {
-                    let pls = self.visible_playlists();
-                    if let Some(pl) = pls.get(self.active_index) {
-                        self.navigate(Route::Playlist(pl.id.clone()), cx);
-                    }
-                    return;
-                }
                 LibraryTab::Albums => {
                     let ids = self.visible_album_indices();
                     if let Some(&idx) = ids.get(self.active_index)
@@ -2561,7 +2674,7 @@ impl MusyncApp {
             self.playback_source = None;
         }
         if matches!(&self.route, Route::Playlist(id) if id == playlist_id) {
-            self.library_tab = LibraryTab::Playlists;
+            self.library_tab = LibraryTab::Tracks;
             self.navigate(Route::Library, cx);
         }
         cx.notify();
@@ -2837,6 +2950,24 @@ impl MusyncApp {
             self.toast(format!("Created {trimmed}.m3u8"));
             cx.notify();
         }
+    }
+
+    pub fn add_track_ids_to_playlist(
+        &mut self,
+        playlist_id: &str,
+        track_ids: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        let tracks: Vec<Track> = track_ids
+            .iter()
+            .filter_map(|id| {
+                self.library
+                    .track_by_id
+                    .get(id)
+                    .and_then(|&i| self.library.tracks.get(i).cloned())
+            })
+            .collect();
+        self.add_tracks_to_playlist(playlist_id, &tracks, cx);
     }
 
     pub fn add_tracks_to_playlist(
@@ -5112,10 +5243,7 @@ impl MusyncApp {
                         });
                     self.scanning = false;
                     self.library = LibrarySnapshot::build(sources, tracks, source_playlists);
-                    if !(self.route == Route::Library && self.library_tab == LibraryTab::Playlists)
-                    {
-                        self.sync_playlist_tab_order();
-                    }
+                    self.sync_playlist_tab_order();
                     if changed || covers_invalidated {
                         self.covers.clear();
                         self.playlist_cover_cache.clear();
@@ -5706,7 +5834,7 @@ impl MusyncApp {
             return;
         }
 
-        // 2. Search bar input captures typing when focused
+        // 2. Active scoped search / filter inputs capture typing when focused
         if self.search_focused {
             match key {
                 "escape" | "enter" => {
@@ -5719,7 +5847,7 @@ impl MusyncApp {
                     self.search_input.clear_selection(&self.search_query);
                     if mods.shift {
                         self.focus_zone = FocusZone::Topbar;
-                        self.topbar_index = 2;
+                        self.topbar_index = 3;
                     } else {
                         self.focus_zone = if self.route == Route::Library {
                             FocusZone::Tabs
@@ -5751,6 +5879,74 @@ impl MusyncApp {
                         cx,
                     ) {
                         self.run_search();
+                        if self.route != Route::Library {
+                            self.navigate(Route::Library, cx);
+                        }
+                    }
+                    cx.notify();
+                }
+            }
+            return;
+        }
+
+        if self.sidebar_pl_focused {
+            match key {
+                "escape" | "enter" => {
+                    self.sidebar_pl_focused = false;
+                    self.sidebar_pl_input
+                        .clear_selection(&self.sidebar_pl_query);
+                    cx.notify();
+                }
+                "down" => {
+                    self.sidebar_pl_focused = false;
+                    self.sidebar_pl_input
+                        .clear_selection(&self.sidebar_pl_query);
+                    self.focus_zone = FocusZone::Sidebar;
+                    self.sidebar_active_index = 0;
+                    cx.notify();
+                }
+                _ => {
+                    if apply_text_input_key(
+                        &mut self.sidebar_pl_query,
+                        &mut self.sidebar_pl_input,
+                        &mut self.sidebar_pl_undo,
+                        ev,
+                        cx,
+                    ) {
+                        self.sidebar_active_index = 0;
+                    }
+                    cx.notify();
+                }
+            }
+            return;
+        }
+
+        if self.playlist_filter_focused {
+            match key {
+                "escape" | "enter" => {
+                    self.playlist_filter_focused = false;
+                    self.playlist_filter_input
+                        .clear_selection(&self.playlist_filter_query);
+                    cx.notify();
+                }
+                "down" => {
+                    self.playlist_filter_focused = false;
+                    self.playlist_filter_input
+                        .clear_selection(&self.playlist_filter_query);
+                    self.focus_zone = FocusZone::Content;
+                    self.active_index = 0;
+                    cx.notify();
+                }
+                _ => {
+                    if apply_text_input_key(
+                        &mut self.playlist_filter_query,
+                        &mut self.playlist_filter_input,
+                        &mut self.playlist_filter_undo,
+                        ev,
+                        cx,
+                    ) {
+                        self.active_index = 0;
+                        self.selected_ids.clear();
                     }
                     cx.notify();
                 }
@@ -5783,6 +5979,14 @@ impl MusyncApp {
             if !self.selected_ids.is_empty() {
                 self.selected_ids.clear();
                 self.selection_anchor = None;
+                cx.notify();
+                return;
+            }
+            if self.narrow_sidebar_open && self.viewport_w < 720.0 {
+                self.narrow_sidebar_open = false;
+                if self.focus_zone == FocusZone::Sidebar {
+                    self.focus_zone = FocusZone::Content;
+                }
                 cx.notify();
                 return;
             }
@@ -5831,6 +6035,23 @@ impl MusyncApp {
                     self.navigate(Route::Library, cx);
                     return;
                 }
+                "p" => {
+                    if self.viewport_w < 720.0 {
+                        self.narrow_sidebar_open = true;
+                        self.sync_playlist_tab_order();
+                    } else if !self.settings.playlists_sidebar_open {
+                        self.settings.playlists_sidebar_open = true;
+                        self.sync_playlist_tab_order();
+                        self.save_settings();
+                    }
+                    self.focus_zone = FocusZone::Sidebar;
+                    let count = self.visible_playlists().len();
+                    if count > 0 {
+                        self.sidebar_active_index = self.sidebar_active_index.min(count - 1);
+                    }
+                    cx.notify();
+                    return;
+                }
                 "s" => {
                     self.navigate(Route::Settings, cx);
                     return;
@@ -5842,9 +6063,14 @@ impl MusyncApp {
         // 6. Ctrl / Alt shortcuts
         if mods.control && !mods.alt {
             match key {
+                "b" => {
+                    self.toggle_playlists_sidebar(cx);
+                    return;
+                }
                 "k" => {
+                    self.clear_text_focus();
                     self.focus_zone = FocusZone::Topbar;
-                    self.topbar_index = 3;
+                    self.topbar_index = 4;
                     self.search_focused = true;
                     self.search_input.focus_end(&self.search_query);
                     cx.notify();
@@ -5964,11 +6190,16 @@ impl MusyncApp {
                     return;
                 }
                 "/" | "?" => {
-                    self.focus_zone = FocusZone::Topbar;
-                    self.topbar_index = 3;
-                    self.search_focused = true;
-                    self.search_input.focus_end(&self.search_query);
-                    cx.notify();
+                    self.clear_text_focus();
+                    if matches!(&self.route, Route::Playlist(_)) {
+                        self.focus_playlist_filter(cx);
+                    } else {
+                        self.focus_zone = FocusZone::Topbar;
+                        self.topbar_index = 4;
+                        self.search_focused = true;
+                        self.search_input.focus_end(&self.search_query);
+                        cx.notify();
+                    }
                     return;
                 }
                 "l" => {
@@ -5990,12 +6221,12 @@ impl MusyncApp {
             match self.focus_zone {
                 FocusZone::Topbar => match key {
                     "left" => {
-                        self.topbar_index = (self.topbar_index + 5) % 6;
+                        self.topbar_index = (self.topbar_index + 6) % 7;
                         cx.notify();
                         return;
                     }
                     "right" => {
-                        self.topbar_index = (self.topbar_index + 1) % 6;
+                        self.topbar_index = (self.topbar_index + 1) % 7;
                         cx.notify();
                         return;
                     }
@@ -6016,6 +6247,46 @@ impl MusyncApp {
                     }
                     _ => {}
                 },
+                FocusZone::Sidebar if self.is_playlists_sidebar_visible() => {
+                    let count = self.visible_playlists().len();
+                    match key {
+                        "up" | "k" => {
+                            if self.sidebar_active_index == 0 {
+                                self.focus_zone = FocusZone::Topbar;
+                            } else {
+                                self.sidebar_active_index -= 1;
+                            }
+                            cx.notify();
+                            return;
+                        }
+                        "down" | "j" => {
+                            if count > 0 {
+                                self.sidebar_active_index =
+                                    (self.sidebar_active_index + 1).min(count - 1);
+                            }
+                            cx.notify();
+                            return;
+                        }
+                        "right" | "l" => {
+                            self.focus_zone = if self.route == Route::Library {
+                                FocusZone::Tabs
+                            } else {
+                                FocusZone::Content
+                            };
+                            cx.notify();
+                            return;
+                        }
+                        "enter" => {
+                            let pls = self.visible_playlists();
+                            if let Some(pl) = pls.get(self.sidebar_active_index) {
+                                let pid = pl.id.clone();
+                                self.navigate(Route::Playlist(pid), cx);
+                            }
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
                 FocusZone::Tabs if self.route == Route::Library => match key {
                     "left" => {
                         let cur = LibraryTab::ALL
@@ -6081,10 +6352,7 @@ impl MusyncApp {
                 },
                 FocusZone::Content => {
                     let is_grid = self.route == Route::Library
-                        && matches!(
-                            self.library_tab,
-                            LibraryTab::Playlists | LibraryTab::Albums | LibraryTab::Artists
-                        );
+                        && matches!(self.library_tab, LibraryTab::Albums | LibraryTab::Artists);
                     let is_sources =
                         self.route == Route::Library && self.library_tab == LibraryTab::Sources;
                     let count = self.content_item_count();
@@ -6210,11 +6478,16 @@ impl MusyncApp {
                 cx.notify();
             }
             "/" => {
-                self.focus_zone = FocusZone::Topbar;
-                self.topbar_index = 3;
-                self.search_focused = true;
-                self.search_input.focus_end(&self.search_query);
-                cx.notify();
+                self.clear_text_focus();
+                if matches!(&self.route, Route::Playlist(_)) {
+                    self.focus_playlist_filter(cx);
+                } else {
+                    self.focus_zone = FocusZone::Topbar;
+                    self.topbar_index = 4;
+                    self.search_focused = true;
+                    self.search_input.focus_end(&self.search_query);
+                    cx.notify();
+                }
             }
             "g" => {
                 self.pending_chord = Some((PendingChord::G, Instant::now()));
@@ -6329,7 +6602,6 @@ impl MusyncApp {
         let (row_h, card_h) = match self.library_tab {
             LibraryTab::Albums => (238.0, 222.0),
             LibraryTab::Artists => (232.0, 216.0),
-            LibraryTab::Playlists => (76.0, 64.0),
             LibraryTab::Sources => (92.0, 80.0),
             LibraryTab::Tracks => return,
         };
@@ -6786,6 +7058,8 @@ impl Render for MusyncApp {
             .step(&self.modal_pl_scroll, entity_id, window);
         self.submenu_spring
             .step(&self.submenu_scroll, entity_id, window);
+        self.sidebar_spring
+            .step(&self.sidebar_scroll, entity_id, window);
         self.discord_spring
             .step(&self.discord_scroll, entity_id, window);
         super::shell::render_root(self, window, cx)
