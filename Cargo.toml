@@ -1,8 +1,8 @@
 [package]
 name = "musync"
-version = "0.6.0"
+version = "1.0.0"
 edition = "2024"
-description = "Minimal music player for local files, OpenSubsonic, and Discord bot streaming written in Rust with GPUI"
+description = "Minimal music player for local files, OpenSubsonic, casting, and Discord bot streaming written in Rust with GPUI"
 license = "Unlicense"
 
 [features]

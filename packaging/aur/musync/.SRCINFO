@@ -1,6 +1,6 @@
 pkgbase = musync
 	pkgdesc = Minimal music player for local files, OpenSubsonic & Discord bot streaming
-	pkgver = 0.6
+	pkgver = 1.0
 	pkgrel = 1
 	url = https://github.com/dodiz/musync
 	arch = x86_64
@@ -21,7 +21,7 @@ pkgbase = musync
 	depends = vulkan-icd-loader
 	depends = wayland
 	options = !lto
-	source = musync-0.6.tar.gz::https://github.com/dodiz/musync/archive/refs/tags/v0.6.tar.gz
+	source = musync-1.0.tar.gz::https://github.com/dodiz/musync/archive/refs/tags/v1.0.tar.gz
 	sha256sums = 680de736bb8de122396a0710ae722f4027593e3819cc75ea25f4257b380c5f73
 
 pkgname = musync
