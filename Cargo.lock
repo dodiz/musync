@@ -5009,6 +5009,7 @@ dependencies = [
  "serde_json",
  "serenity",
  "sha2 0.10.9",
+ "socket2 0.6.7",
  "songbird",
  "souvlaki",
  "symphonia 0.5.5",

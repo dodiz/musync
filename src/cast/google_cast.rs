@@ -186,6 +186,7 @@ pub struct GoogleCastSync {
     pub volume: Option<f32>,
     pub muted: Option<bool>,
     pub track_ended: bool,
+    pub last_error: Option<String>,
 }
 
 pub struct GoogleCastClient {
@@ -220,12 +221,24 @@ impl GoogleCastClient {
 
         let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(4))
             .with_context(|| format!("Failed to connect to {host}:{port}"))?;
-        tcp.set_read_timeout(Some(Duration::from_millis(90)))?;
+        let _ = tcp.set_nodelay(true);
+        // Keep generous timeouts during TLS handshake before switching to short poll reads
+        tcp.set_read_timeout(Some(Duration::from_secs(5)))?;
         tcp.set_write_timeout(Some(Duration::from_secs(5)))?;
 
         let server_name = ServerName::try_from(host.to_string())
             .map_err(|_| anyhow!("Invalid Cast server name: {host}"))?;
-        let conn = ClientConnection::new(Arc::new(cfg), server_name)?;
+        let mut conn = ClientConnection::new(Arc::new(cfg), server_name)?;
+        let mut tcp = tcp;
+        while conn.is_handshaking() {
+            match conn.complete_io(&mut tcp) {
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e).context("CastV2 TLS handshake failed"),
+            }
+        }
+        tcp.set_read_timeout(Some(Duration::from_millis(60)))?;
+
         let mut client = Self {
             stream: StreamOwned::new(conn, tcp),
             transport_id: None,
@@ -240,7 +253,7 @@ impl GoogleCastClient {
 
         client.send_json("receiver-0", NS_CONNECTION, r#"{"type":"CONNECT"}"#)?;
         client.request_receiver_status()?;
-        let _ = client.drain_until(Duration::from_millis(600));
+        let _ = client.drain_until(Duration::from_millis(800), true);
         Ok(client)
     }
 
@@ -291,7 +304,7 @@ impl GoogleCastClient {
             .to_string(),
         )?;
 
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let deadline = Instant::now() + Duration::from_secs(12);
         while Instant::now() < deadline && self.transport_id.is_none() {
             let _ = self.poll_once()?;
         }
@@ -340,6 +353,7 @@ impl GoogleCastClient {
 
         let mut media = serde_json::json!({
             "contentId": media_url,
+            "contentUrl": media_url,
             "contentType": mime,
             "streamType": "BUFFERED",
             "metadata": meta,
@@ -356,8 +370,15 @@ impl GoogleCastClient {
             "media": media,
         });
         self.send_json(&tid, NS_MEDIA, &payload.to_string())?;
-        let _ = self.drain_until(Duration::from_millis(250));
+        let _ = self.drain_until(Duration::from_millis(500), false);
+        if let Some(err) = self.last_state.last_error.take() {
+            return Err(anyhow!("{err}"));
+        }
         Ok(())
+    }
+
+    pub fn has_media_session(&self) -> bool {
+        self.media_session_id.is_some()
     }
 
     pub fn play(&mut self) -> Result<()> {
@@ -482,52 +503,32 @@ impl GoogleCastClient {
         }
 
         self.last_state.track_ended = false;
+        self.last_state.last_error = None;
         let updated = self.poll_once()?;
-        if updated || self.last_state.track_ended {
+        if updated || self.last_state.track_ended || self.last_state.last_error.is_some() {
             Ok(Some(self.last_state.clone()))
         } else {
             Ok(None)
         }
     }
 
-    fn drain_until(&mut self, dur: Duration) -> Result<()> {
+    fn drain_until(&mut self, dur: Duration, stop_on_volume: bool) -> Result<()> {
         let deadline = Instant::now() + dur;
         while Instant::now() < deadline {
-            if !self.poll_once()? {
+            if self.poll_once()? && stop_on_volume && self.last_state.volume.is_some() {
                 break;
             }
         }
         Ok(())
     }
 
-    fn poll_once(&mut self) -> Result<bool> {
-        let mut len_buf = [0u8; 4];
-        match self.stream.read_exact(&mut len_buf) {
-            Ok(()) => {}
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) =>
-            {
-                return Ok(false);
-            }
-            Err(e) => return Err(e.into()),
-        }
-
-        let len = u32::from_be_bytes(len_buf) as usize;
-        if len == 0 || len > 1024 * 1024 {
-            return Err(anyhow!("Invalid CastV2 frame length {len}"));
-        }
-
-        // Wait cleanly for complete frame payload even if fragmented across packets
-        let mut body = vec![0u8; len];
+    fn read_exact_deadline(&mut self, buf: &mut [u8], deadline: Instant) -> Result<()> {
         let mut read = 0usize;
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while read < len {
-            match self.stream.read(&mut body[read..]) {
+        while read < buf.len() {
+            match self.stream.read(&mut buf[read..]) {
                 Ok(0) => return Err(anyhow!("Cast connection closed mid-frame")),
                 Ok(n) => read += n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(e)
                     if matches!(
                         e.kind(),
@@ -541,6 +542,37 @@ impl GoogleCastClient {
                 Err(e) => return Err(e.into()),
             }
         }
+        Ok(())
+    }
+
+    fn poll_once(&mut self) -> Result<bool> {
+        let mut len_buf = [0u8; 4];
+        loop {
+            match self.stream.read(&mut len_buf[..1]) {
+                Ok(0) => return Err(anyhow!("Cast connection closed")),
+                Ok(_) => break,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    return Ok(false);
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let deadline = Instant::now() + Duration::from_secs(3);
+        self.read_exact_deadline(&mut len_buf[1..], deadline)?;
+
+        let len = u32::from_be_bytes(len_buf) as usize;
+        if len == 0 || len > 1024 * 1024 {
+            return Err(anyhow!("Invalid CastV2 frame length {len}"));
+        }
+
+        let mut body = vec![0u8; len];
+        self.read_exact_deadline(&mut body, deadline)?;
 
         let msg = decode_cast_message(&body)?;
         self.handle_message(msg)?;
@@ -551,6 +583,12 @@ impl GoogleCastClient {
         let Some(payload) = msg.payload_utf8.as_deref() else {
             return Ok(());
         };
+        if std::env::var_os("MUSYNC_CAST_DEBUG").is_some() {
+            eprintln!(
+                "[cast][recv] {} -> {}: {}",
+                msg.namespace, msg.destination_id, payload
+            );
+        }
         let Ok(val) = serde_json::from_str::<serde_json::Value>(payload) else {
             return Ok(());
         };
@@ -592,26 +630,48 @@ impl GoogleCastClient {
             return Ok(());
         }
 
-        if msg.namespace == NS_MEDIA
-            && val.get("type").and_then(|v| v.as_str()) == Some("MEDIA_STATUS")
-            && let Some(items) = val.get("status").and_then(|v| v.as_array())
-            && let Some(st) = items.first()
-        {
-            let parsed = parse_media_status(
-                st,
-                &mut self.media_session_id,
-                &mut self.awaiting_media_load,
-            );
-            if let Some(pos) = parsed.position_sec {
-                self.last_state.position_sec = pos;
-            }
-            if let Some(dur) = parsed.duration_sec {
-                self.last_state.duration_sec = dur;
-            }
-            self.last_state.playing = parsed.playing;
-            self.last_state.buffering = parsed.buffering;
-            if parsed.track_ended {
-                self.last_state.track_ended = true;
+        if msg.namespace == NS_MEDIA {
+            let msg_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            match msg_type {
+                "MEDIA_STATUS" => {
+                    if let Some(items) = val.get("status").and_then(|v| v.as_array())
+                        && let Some(st) = items.first()
+                    {
+                        let parsed = parse_media_status(
+                            st,
+                            &mut self.media_session_id,
+                            &mut self.awaiting_media_load,
+                        );
+                        if let Some(pos) = parsed.position_sec {
+                            self.last_state.position_sec = pos;
+                        }
+                        if let Some(dur) = parsed.duration_sec {
+                            self.last_state.duration_sec = dur;
+                        }
+                        self.last_state.playing = parsed.playing;
+                        self.last_state.buffering = parsed.buffering;
+                        if parsed.track_ended {
+                            self.last_state.track_ended = true;
+                        }
+                    }
+                }
+                "LOAD_FAILED" | "INVALID_REQUEST" | "ERROR" => {
+                    self.awaiting_media_load = false;
+                    self.last_state.playing = false;
+                    self.last_state.buffering = false;
+                    let reason = val
+                        .get("reason")
+                        .and_then(|v| v.as_str())
+                        .or_else(|| val.get("type").and_then(|v| v.as_str()))
+                        .unwrap_or(msg_type);
+                    let code = val.get("detailedErrorCode").and_then(|v| v.as_i64());
+                    let detail = match code {
+                        Some(c) => format!("Receiver rejected stream ({reason}, code {c})"),
+                        None => format!("Receiver rejected stream ({reason})"),
+                    };
+                    self.last_state.last_error = Some(detail);
+                }
+                _ => {}
             }
         }
         Ok(())
@@ -636,10 +696,13 @@ pub(crate) fn parse_media_status(
         .get("playerState")
         .and_then(|v| v.as_str())
         .unwrap_or("IDLE");
+    let ext_state = st
+        .pointer("/extendedStatus/playerState")
+        .and_then(|v| v.as_str());
     let idle_reason = st.get("idleReason").and_then(|v| v.as_str());
 
     if let Some(id) = msid
-        && matches!(state, "PLAYING" | "BUFFERING" | "PAUSED")
+        && (matches!(state, "PLAYING" | "BUFFERING" | "PAUSED") || ext_state == Some("LOADING"))
     {
         *active_session_id = Some(id);
         *awaiting_media_load = false;
@@ -647,8 +710,9 @@ pub(crate) fn parse_media_status(
 
     let position_sec = st.get("currentTime").and_then(|v| v.as_f64());
     let duration_sec = st.pointer("/media/duration").and_then(|v| v.as_f64());
+    let loading = ext_state == Some("LOADING");
     let playing = matches!(state, "PLAYING" | "BUFFERING");
-    let buffering = state == "BUFFERING";
+    let buffering = state == "BUFFERING" || loading;
 
     let track_ended = state == "IDLE"
         && idle_reason == Some("FINISHED")
@@ -723,5 +787,19 @@ mod tests {
         let p3 = parse_media_status(&finished, &mut active, &mut awaiting);
         assert!(p3.track_ended);
         assert_eq!(active, None);
+
+        // extendedStatus LOADING adopts session id and reports buffering cleanly
+        let mut active2 = None;
+        let mut awaiting2 = true;
+        let loading = serde_json::json!({
+            "mediaSessionId": 12,
+            "playerState": "IDLE",
+            "extendedStatus": { "playerState": "LOADING" }
+        });
+        let p4 = parse_media_status(&loading, &mut active2, &mut awaiting2);
+        assert_eq!(active2, Some(12));
+        assert!(!awaiting2);
+        assert!(p4.buffering);
+        assert!(!p4.track_ended);
     }
 }

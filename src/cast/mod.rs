@@ -9,7 +9,7 @@ pub mod http_bridge;
 
 use std::sync::Arc;
 #[cfg(feature = "cast")]
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use parking_lot::Mutex;
@@ -263,6 +263,8 @@ struct CastSessionState {
     driver: ActiveDriver,
     http: http_bridge::CastHttpServer,
     current_media: Option<LoadedMediaContext>,
+    load_sent_at: Option<Instant>,
+    warned_no_hits: bool,
 }
 
 #[cfg(feature = "cast")]
@@ -297,8 +299,9 @@ fn run_cast_worker(cmd_rx: Receiver<CastCommand>, event_tx: Sender<CastEvent>) {
                     std::thread::Builder::new()
                         .name("musync-cast-discover".into())
                         .spawn(move || {
-                            let devs = discovery::discover_lan_devices(&saved);
-                            let _ = tx.send(CastEvent::DevicesUpdated(devs));
+                            discovery::discover_lan_devices_streaming(&saved, |devs| {
+                                let _ = tx.send(CastEvent::DevicesUpdated(devs));
+                            });
                             let _ = tx.send(CastEvent::DiscoveryFinished);
                         })
                         .ok();
@@ -376,12 +379,38 @@ fn run_cast_worker(cmd_rx: Receiver<CastCommand>, event_tx: Sender<CastEvent>) {
                 }
                 CastCommand::Play => {
                     if let Some(sess) = session.as_mut() {
-                        let res = match &mut sess.driver {
-                            ActiveDriver::GoogleCast(gc) => gc.play(),
-                            ActiveDriver::Dlna(dl) => dl.play(),
-                        };
-                        if let Err(e) = res {
-                            let _ = event_tx.send(CastEvent::Error(e.to_string()));
+                        let needs_reload = matches!(
+                            &sess.driver,
+                            ActiveDriver::GoogleCast(gc) if !gc.has_media_session()
+                        );
+                        if needs_reload && let Some(ctx) = sess.current_media.clone() {
+                            sess.http.reset_client_hits();
+                            if let ActiveDriver::GoogleCast(gc) = &mut sess.driver
+                                && let Err(e) = gc.load(
+                                    &ctx.track,
+                                    &ctx.media_url,
+                                    &ctx.mime,
+                                    ctx.cover_url.as_deref(),
+                                    0.0,
+                                    true,
+                                )
+                            {
+                                let msg = format_cast_load_error(e.to_string(), &sess.http);
+                                let _ = event_tx.send(CastEvent::Error(msg));
+                            }
+                            sess.load_sent_at = Some(Instant::now());
+                            sess.warned_no_hits = false;
+                            if let Some(c) = sess.current_media.as_mut() {
+                                c.autoplay = true;
+                            }
+                        } else {
+                            let res = match &mut sess.driver {
+                                ActiveDriver::GoogleCast(gc) => gc.play(),
+                                ActiveDriver::Dlna(dl) => dl.play(),
+                            };
+                            if let Err(e) = res {
+                                let _ = event_tx.send(CastEvent::Error(e.to_string()));
+                            }
                         }
                     }
                 }
@@ -467,6 +496,22 @@ fn run_cast_worker(cmd_rx: Receiver<CastCommand>, event_tx: Sender<CastEvent>) {
         }
 
         if let Some(sess) = session.as_mut() {
+            if let Some(sent_at) = sess.load_sent_at
+                && !sess.warned_no_hits
+                && sent_at.elapsed() >= Duration::from_secs(4)
+            {
+                if sess.http.has_client_hits() {
+                    sess.load_sent_at = None;
+                } else {
+                    sess.warned_no_hits = true;
+                    let _ = event_tx.send(CastEvent::Error(format!(
+                        "{} could not reach Musync on TCP port {} — allow it in firewall (e.g. sudo ufw allow from 192.168.0.0/16 to any port 47830:47839 proto tcp)",
+                        sess.device.name,
+                        sess.http.port()
+                    )));
+                }
+            }
+
             let poll_res = match &mut sess.driver {
                 ActiveDriver::GoogleCast(gc) => gc.tick_poll().map(|opt| {
                     opt.map(|s| {
@@ -478,6 +523,7 @@ fn run_cast_worker(cmd_rx: Receiver<CastCommand>, event_tx: Sender<CastEvent>) {
                             s.volume,
                             s.muted,
                             s.track_ended,
+                            s.last_error,
                         )
                     })
                 }),
@@ -491,13 +537,14 @@ fn run_cast_worker(cmd_rx: Receiver<CastCommand>, event_tx: Sender<CastEvent>) {
                             s.volume,
                             s.muted,
                             s.track_ended,
+                            None,
                         )
                     })
                 }),
             };
 
             match poll_res {
-                Ok(Some((pos, dur, playing, buffering, vol, muted, ended))) => {
+                Ok(Some((pos, dur, playing, buffering, vol, muted, ended, last_err))) => {
                     let _ = event_tx.send(CastEvent::PlaybackSync {
                         position_sec: pos,
                         duration_sec: dur,
@@ -506,6 +553,10 @@ fn run_cast_worker(cmd_rx: Receiver<CastCommand>, event_tx: Sender<CastEvent>) {
                         volume: vol,
                         muted,
                     });
+                    if let Some(err) = last_err {
+                        let msg = format_cast_load_error(err, &sess.http);
+                        let _ = event_tx.send(CastEvent::Error(msg));
+                    }
                     if ended {
                         let _ = event_tx.send(CastEvent::TrackEnded);
                     }
@@ -552,6 +603,8 @@ fn open_session(device: &CastDevice) -> anyhow::Result<CastSessionState> {
         driver,
         http,
         current_media: None,
+        load_sent_at: None,
+        warned_no_hits: false,
     })
 }
 
@@ -608,6 +661,7 @@ fn load_on_session(
         None
     };
 
+    sess.http.reset_client_hits();
     let (media_path, cover_path) = sess.http.set_media(http_bridge::CastMediaEntry {
         track: track.clone(),
         source: source.clone(),
@@ -664,6 +718,20 @@ fn load_on_session(
         cover_url,
         autoplay,
     });
+    sess.load_sent_at = Some(Instant::now());
+    sess.warned_no_hits = false;
 
     Ok(mode_label)
+}
+
+#[cfg(feature = "cast")]
+fn format_cast_load_error(err: String, http: &http_bridge::CastHttpServer) -> String {
+    if !http.has_client_hits() {
+        format!(
+            "{err} — receiver could not reach Musync HTTP bridge on TCP port {} (check firewall/ufw)",
+            http.port()
+        )
+    } else {
+        err
+    }
 }

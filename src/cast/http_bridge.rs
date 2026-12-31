@@ -3,7 +3,7 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use parking_lot::RwLock;
@@ -34,16 +34,30 @@ struct BridgeState {
     agent: ureq::Agent,
 }
 
+const CORS_HEADERS: &str = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, HEAD, OPTIONS\r\nAccess-Control-Allow-Headers: Range, Content-Type\r\nAccess-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\r\n";
+
 pub struct CastHttpServer {
     port: u16,
     state: Arc<RwLock<BridgeState>>,
+    client_hits: Arc<AtomicU64>,
     shutdown: Arc<AtomicBool>,
     accept_thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl CastHttpServer {
     pub fn start() -> anyhow::Result<Self> {
-        let listener = TcpListener::bind(("0.0.0.0", 0))?;
+        // Prefer deterministic port range so firewall rules (e.g. ufw) stay valid across restarts
+        let mut bound = None;
+        for candidate in 47830..=47839 {
+            if let Ok(l) = TcpListener::bind(("0.0.0.0", candidate)) {
+                bound = Some(l);
+                break;
+            }
+        }
+        let listener = match bound {
+            Some(l) => l,
+            None => TcpListener::bind(("0.0.0.0", 0))?,
+        };
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
         let token = uuid::Uuid::new_v4().simple().to_string();
@@ -58,9 +72,11 @@ impl CastHttpServer {
             current: None,
             agent: ureq::Agent::new_with_config(cfg),
         }));
+        let client_hits = Arc::new(AtomicU64::new(0));
         let shutdown = Arc::new(AtomicBool::new(false));
 
         let st_bg = Arc::clone(&state);
+        let hits_bg = Arc::clone(&client_hits);
         let sd_bg = Arc::clone(&shutdown);
         let accept_thread = std::thread::Builder::new()
             .name("musync-cast-http".into())
@@ -68,6 +84,7 @@ impl CastHttpServer {
                 while !sd_bg.load(Ordering::Acquire) {
                     match listener.accept() {
                         Ok((stream, _peer)) => {
+                            hits_bg.fetch_add(1, Ordering::Relaxed);
                             let st_conn = Arc::clone(&st_bg);
                             let sd_conn = Arc::clone(&sd_bg);
                             std::thread::spawn(move || {
@@ -87,14 +104,22 @@ impl CastHttpServer {
         Ok(Self {
             port,
             state,
+            client_hits,
             shutdown,
             accept_thread: Some(accept_thread),
         })
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    pub fn reset_client_hits(&self) {
+        self.client_hits.store(0, Ordering::Release);
+    }
+
+    pub fn has_client_hits(&self) -> bool {
+        self.client_hits.load(Ordering::Acquire) > 0
     }
 
     pub fn set_media(&self, entry: CastMediaEntry) -> (String, Option<String>) {
@@ -273,6 +298,13 @@ fn handle_client(
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("");
     let raw_target = parts.next().unwrap_or("");
+    if method == "OPTIONS" {
+        let hdr = format!(
+            "HTTP/1.1 204 No Content\r\n{CORS_HEADERS}Content-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        let _ = stream.write_all(hdr.as_bytes());
+        return;
+    }
     if method != "GET" && method != "HEAD" {
         let _ = write_simple(&mut stream, "405 Method Not Allowed", "");
         return;
@@ -323,7 +355,7 @@ fn handle_client(
         };
         let mime = sniff_image_mime(&bytes);
         let hdr = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nCache-Control: max-age=300\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\n{CORS_HEADERS}Cache-Control: max-age=300\r\nConnection: close\r\n\r\n",
             bytes.len()
         );
         if stream.write_all(hdr.as_bytes()).is_ok() && !head_only {
@@ -391,7 +423,7 @@ fn parse_query_f64(query: &str, key: &str) -> Option<f64> {
 
 fn write_simple(stream: &mut TcpStream, status: &str, body: &str) -> std::io::Result<()> {
     let hdr = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n{CORS_HEADERS}Connection: close\r\n\r\n{body}",
         body.len()
     );
     stream.write_all(hdr.as_bytes())
@@ -421,7 +453,7 @@ fn serve_local_file(
             Ok((s, e)) => ("206 Partial Content", s, e),
             Err(()) => {
                 let hdr = format!(
-                    "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{total_len}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{total_len}\r\n{CORS_HEADERS}Content-Length: 0\r\nConnection: close\r\n\r\n"
                 );
                 let _ = stream.write_all(hdr.as_bytes());
                 return;
@@ -430,7 +462,7 @@ fn serve_local_file(
     } else {
         if total_len == 0 {
             let hdr = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: 0\r\nAccept-Ranges: bytes\r\ntransferMode.dlna.org: Streaming\r\ncontentFeatures.dlna.org: {dlna_feat}\r\nConnection: close\r\n\r\n"
+                "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: 0\r\nAccept-Ranges: bytes\r\n{CORS_HEADERS}transferMode.dlna.org: Streaming\r\ncontentFeatures.dlna.org: {dlna_feat}\r\nConnection: close\r\n\r\n"
             );
             let _ = stream.write_all(hdr.as_bytes());
             return;
@@ -445,7 +477,7 @@ fn serve_local_file(
         String::new()
     };
     let hdr = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {content_len}\r\n{range_line}Accept-Ranges: bytes\r\ntransferMode.dlna.org: Streaming\r\ncontentFeatures.dlna.org: {dlna_feat}\r\nConnection: close\r\n\r\n"
+        "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {content_len}\r\n{range_line}Accept-Ranges: bytes\r\n{CORS_HEADERS}transferMode.dlna.org: Streaming\r\ncontentFeatures.dlna.org: {dlna_feat}\r\nConnection: close\r\n\r\n"
     );
     if stream.write_all(hdr.as_bytes()).is_err() || head_only {
         return;
@@ -509,7 +541,7 @@ fn serve_remote_proxy(
             .map(|l| format!("Content-Length: {l}\r\n"))
             .unwrap_or_default();
         let hdr = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\n{len_line}Accept-Ranges: bytes\r\ntransferMode.dlna.org: Streaming\r\ncontentFeatures.dlna.org: {dlna_feat}\r\nConnection: close\r\n\r\n"
+            "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\n{len_line}Accept-Ranges: bytes\r\n{CORS_HEADERS}transferMode.dlna.org: Streaming\r\ncontentFeatures.dlna.org: {dlna_feat}\r\nConnection: close\r\n\r\n"
         );
         let _ = stream.write_all(hdr.as_bytes());
         return;
@@ -540,7 +572,7 @@ fn serve_remote_proxy(
         .unwrap_or(fallback_mime)
         .to_string();
     let mut hdr = format!(
-        "HTTP/1.1 {status_text}\r\nContent-Type: {mime}\r\nAccept-Ranges: bytes\r\ntransferMode.dlna.org: Streaming\r\ncontentFeatures.dlna.org: {dlna_feat}\r\nConnection: close\r\n"
+        "HTTP/1.1 {status_text}\r\nContent-Type: {mime}\r\nAccept-Ranges: bytes\r\n{CORS_HEADERS}transferMode.dlna.org: Streaming\r\ncontentFeatures.dlna.org: {dlna_feat}\r\nConnection: close\r\n"
     );
     if let Some(cl) = resp
         .headers()
@@ -681,7 +713,7 @@ fn serve_transcoded_wav(
         .unwrap_or_default();
     let dlna_feat = dlna_profile_for_mime("audio/wav");
     let hdr = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\n{len_header}transferMode.dlna.org: Streaming\r\ncontentFeatures.dlna.org: {dlna_feat}\r\nConnection: close\r\n\r\n"
+        "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\n{len_header}{CORS_HEADERS}transferMode.dlna.org: Streaming\r\ncontentFeatures.dlna.org: {dlna_feat}\r\nConnection: close\r\n\r\n"
     );
     if stream.write_all(hdr.as_bytes()).is_err() || head_only {
         if let Some(h) = cancel_slot.lock().take() {
@@ -836,12 +868,31 @@ mod tests {
         assert_eq!(resp.status(), 206);
         assert_eq!(
             resp.headers()
+                .get("access-control-allow-origin")
+                .and_then(|v| v.to_str().ok()),
+            Some("*")
+        );
+        assert_eq!(
+            resp.headers()
                 .get("content-range")
                 .and_then(|v| v.to_str().ok()),
             Some("bytes 4-9/16")
         );
         let body = resp.into_body().read_to_vec().unwrap();
         assert_eq!(body, b"456789");
+        assert!(srv.has_client_hits());
+
+        let opt = agent
+            .options(&format!("{base}{media_path}"))
+            .call()
+            .unwrap();
+        assert_eq!(opt.status(), 204);
+        assert_eq!(
+            opt.headers()
+                .get("access-control-allow-origin")
+                .and_then(|v| v.to_str().ok()),
+            Some("*")
+        );
 
         let cover_resp = agent
             .get(&format!("{base}{}", cover_path.unwrap()))

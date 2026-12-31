@@ -1,6 +1,10 @@
 use std::collections::{HashMap, HashSet};
+use std::io::Read;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+
+use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 
 use crate::cast::{CastDevice, DlnaEndpoints};
 use crate::models::{CastProtocol, SavedCastDevice};
@@ -10,45 +14,126 @@ const MDNS_PORT: u16 = 5353;
 const SSDP_ADDR: Ipv4Addr = Ipv4Addr::new(239, 255, 255, 250);
 const SSDP_PORT: u16 = 1900;
 
-pub fn discover_lan_devices(saved: &[SavedCastDevice]) -> Vec<CastDevice> {
-    let mdns_handle = std::thread::spawn(discover_google_cast);
-    let saved_clone = saved.to_vec();
-    let dlna_handle = std::thread::spawn(move || discover_dlna_renderers(&saved_clone));
+pub fn discover_lan_devices_streaming(
+    saved: &[SavedCastDevice],
+    mut on_update: impl FnMut(Vec<CastDevice>),
+) -> Vec<CastDevice> {
+    let (part_tx, part_rx) = crossbeam_channel::unbounded::<Vec<CastDevice>>();
 
-    let mut out = mdns_handle.join().unwrap_or_default();
-    let dlna = dlna_handle.join().unwrap_or_default();
-    out.extend(dlna);
-
-    // Probe any saved manual Google Cast devices that didn't answer multicast
-    for dev in saved {
-        if dev.protocol == CastProtocol::GoogleCast
-            && !out.iter().any(|d| d.id == dev.id || d.host == dev.endpoint)
-            && let Ok(found) = probe_manual_device(&dev.endpoint, Some(CastProtocol::GoogleCast))
-        {
-            out.push(CastDevice {
-                manual: true,
-                ..found
-            });
-        }
+    #[cfg(target_os = "linux")]
+    {
+        let tx = part_tx.clone();
+        std::thread::Builder::new()
+            .name("musync-cast-avahi".into())
+            .spawn(move || {
+                let devs = discover_avahi_google_cast();
+                if !devs.is_empty() {
+                    let _ = tx.send(devs);
+                }
+            })
+            .ok();
     }
 
+    {
+        let tx = part_tx.clone();
+        std::thread::Builder::new()
+            .name("musync-cast-mdns".into())
+            .spawn(move || {
+                let devs = discover_google_cast();
+                let _ = tx.send(devs);
+            })
+            .ok();
+    }
+
+    {
+        let tx = part_tx.clone();
+        let saved_dlna = saved.to_vec();
+        std::thread::Builder::new()
+            .name("musync-cast-dlna".into())
+            .spawn(move || {
+                let devs = discover_dlna_renderers(&saved_dlna);
+                let _ = tx.send(devs);
+            })
+            .ok();
+    }
+
+    let saved_cast: Vec<SavedCastDevice> = saved
+        .iter()
+        .filter(|d| d.protocol == CastProtocol::GoogleCast)
+        .cloned()
+        .collect();
+    if !saved_cast.is_empty() {
+        let tx = part_tx.clone();
+        std::thread::Builder::new()
+            .name("musync-cast-manual".into())
+            .spawn(move || {
+                let mut found_all = Vec::new();
+                for dev in saved_cast {
+                    if let Ok(found) =
+                        probe_manual_device(&dev.endpoint, Some(CastProtocol::GoogleCast))
+                    {
+                        found_all.push(CastDevice {
+                            manual: true,
+                            ..found
+                        });
+                    }
+                }
+                if !found_all.is_empty() {
+                    let _ = tx.send(found_all);
+                }
+            })
+            .ok();
+    }
+
+    drop(part_tx);
+
+    let mut combined: Vec<CastDevice> = Vec::new();
+    while let Ok(batch) = part_rx.recv() {
+        if batch.is_empty() {
+            continue;
+        }
+        combined.extend(batch);
+        combined = normalize_and_dedup(combined);
+        on_update(combined.clone());
+    }
+
+    normalize_and_dedup(combined)
+}
+
+fn normalize_and_dedup(devices: Vec<CastDevice>) -> Vec<CastDevice> {
+    let mut by_id: HashMap<String, CastDevice> = HashMap::new();
+    for dev in devices {
+        match by_id.get_mut(&dev.id) {
+            Some(existing) => {
+                // Prefer IPv4 host over IPv6, and prefer richer metadata over generic fallback
+                let existing_v4 = existing.host.parse::<Ipv4Addr>().is_ok();
+                let new_v4 = dev.host.parse::<Ipv4Addr>().is_ok();
+                let existing_generic = existing.model == "Google Cast" && !dev.model.is_empty();
+                if (!existing_v4 && new_v4)
+                    || (existing_v4 == new_v4
+                        && ((existing_generic && dev.model != "Google Cast")
+                            || (existing.name.starts_with("Chromecast-")
+                                && !dev.name.starts_with("Chromecast-"))))
+                {
+                    let keep_manual = existing.manual || dev.manual;
+                    *existing = dev;
+                    existing.manual = keep_manual;
+                } else {
+                    existing.manual |= dev.manual;
+                }
+            }
+            None => {
+                by_id.insert(dev.id.clone(), dev);
+            }
+        }
+    }
+    let mut out: Vec<CastDevice> = by_id.into_values().collect();
     out.sort_by(|a, b| {
         a.name
             .to_lowercase()
             .cmp(&b.name.to_lowercase())
             .then_with(|| a.host.cmp(&b.host))
     });
-    dedup_devices(out)
-}
-
-fn dedup_devices(devices: Vec<CastDevice>) -> Vec<CastDevice> {
-    let mut seen = HashSet::new();
-    let mut out = Vec::with_capacity(devices.len());
-    for d in devices {
-        if seen.insert(d.id.clone()) {
-            out.push(d);
-        }
-    }
     out
 }
 
@@ -217,53 +302,315 @@ fn default_gateway_ipv4(local_ip: Ipv4Addr) -> Option<Ipv4Addr> {
     }
 }
 
-fn discover_google_cast() -> Vec<CastDevice> {
-    let local_ip = primary_local_ipv4();
-    let Ok(sock) = UdpSocket::bind((local_ip, 0)) else {
+fn local_ipv4_addrs() -> Vec<Ipv4Addr> {
+    let mut addrs = Vec::new();
+    let primary = primary_local_ipv4();
+    if !primary.is_unspecified() && !primary.is_loopback() {
+        addrs.push(primary);
+    }
+    #[cfg(target_os = "linux")]
+    if let Ok(content) = std::fs::read_to_string("/proc/net/fib_trie") {
+        for ip in parse_proc_net_fib_trie(&content) {
+            if !addrs.contains(&ip) {
+                addrs.push(ip);
+            }
+        }
+    }
+    // Prefer RFC1918 private LAN addresses before VPN/public ranges
+    addrs.sort_by_key(|ip| if is_rfc1918(*ip) { 0u8 } else { 1u8 });
+    if addrs.is_empty() {
+        addrs.push(Ipv4Addr::UNSPECIFIED);
+    }
+    addrs
+}
+
+fn is_rfc1918(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    o[0] == 10 || (o[0] == 172 && (16..=31).contains(&o[1])) || (o[0] == 192 && o[1] == 168)
+}
+
+fn parse_proc_net_fib_trie(content: &str) -> Vec<Ipv4Addr> {
+    let mut out = Vec::new();
+    let mut in_local = false;
+    let mut prev_ip: Option<Ipv4Addr> = None;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed == "Local:" {
+            in_local = true;
+            prev_ip = None;
+            continue;
+        }
+        if trimmed == "Main:" {
+            in_local = false;
+            prev_ip = None;
+            continue;
+        }
+        if !in_local {
+            continue;
+        }
+        if let Some(ip_str) = trimmed.strip_prefix("|-- ") {
+            prev_ip = ip_str.trim().parse::<Ipv4Addr>().ok();
+        } else if trimmed == "/32 host LOCAL"
+            && let Some(ip) = prev_ip.take()
+            && !ip.is_loopback()
+            && !ip.is_link_local()
+            && !ip.is_unspecified()
+            && !out.contains(&ip)
+        {
+            out.push(ip);
+        } else if !trimmed.starts_with('/') {
+            prev_ip = None;
+        }
+    }
+    out
+}
+
+#[cfg(target_os = "linux")]
+fn discover_avahi_google_cast() -> Vec<CastDevice> {
+    let Ok(mut child) = Command::new("avahi-browse")
+        .args(["-rtkp", "_googlecast._tcp"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
         return Vec::new();
     };
-    let _ = sock.set_multicast_loop_v4(false);
-    let _ = sock.set_read_timeout(Some(Duration::from_millis(250)));
 
-    let pkt_qm = build_mdns_ptr_query("_googlecast._tcp.local", true);
-    let pkt_multicast = build_mdns_ptr_query("_googlecast._tcp.local", false);
+    let mut stdout = child.stdout.take();
+    let deadline = Instant::now() + Duration::from_millis(1600);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Vec::new();
+            }
+        }
+    }
+
+    let mut output = String::new();
+    if let Some(mut out) = stdout.take() {
+        let _ = out.read_to_string(&mut output);
+    }
+    parse_avahi_browse_output(&output)
+}
+
+fn parse_avahi_browse_output(output: &str) -> Vec<CastDevice> {
+    let mut out = Vec::new();
+    for line in output.lines() {
+        if !line.starts_with("=;") {
+            continue;
+        }
+        let cols: Vec<&str> = line.splitn(10, ';').collect();
+        if cols.len() < 9 {
+            continue;
+        }
+        let proto = cols[2].trim();
+        let instance = cols[3].trim();
+        let addr_str = cols[7].trim();
+        let port: u16 = cols[8].trim().parse().unwrap_or(8009);
+        if addr_str.is_empty() || (proto == "IPv6" && addr_str.starts_with("fe80:")) {
+            continue;
+        }
+
+        let txt_raw = cols.get(9).copied().unwrap_or("");
+        let txt = parse_avahi_txt_tokens(txt_raw);
+
+        let friendly = txt
+            .get("fn")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| instance.to_string());
+        let model = txt
+            .get("md")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| "Google Cast".to_string());
+        let id = txt
+            .get("id")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(|id| format!("cast:{id}"))
+            .unwrap_or_else(|| format!("cast:{addr_str}:{port}"));
+
+        out.push(CastDevice {
+            id,
+            name: friendly,
+            model,
+            protocol: CastProtocol::GoogleCast,
+            host: addr_str.to_string(),
+            port,
+            dlna: None,
+            volume_supported: true,
+            manual: false,
+        });
+    }
+    normalize_and_dedup(out)
+}
+
+fn parse_avahi_txt_tokens(raw: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let mut rest = raw.trim();
+    while !rest.is_empty() {
+        if let Some(after_open) = rest.strip_prefix('"') {
+            if let Some(end) = after_open.find('"') {
+                let token = &after_open[..end];
+                if let Some((k, v)) = token.split_once('=') {
+                    map.insert(k.to_string(), v.to_string());
+                }
+                rest = after_open[end + 1..].trim_start();
+            } else {
+                break;
+            }
+        } else {
+            let next_sp = rest.find(char::is_whitespace).unwrap_or(rest.len());
+            let token = &rest[..next_sp];
+            if let Some((k, v)) = token.split_once('=') {
+                map.insert(k.to_string(), v.to_string());
+            }
+            rest = rest[next_sp..].trim_start();
+        }
+    }
+    map
+}
+
+fn bind_mdns_multicast_socket(ifaces: &[Ipv4Addr]) -> Option<UdpSocket> {
+    let sock = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)).ok()?;
+    let _ = sock.set_reuse_address(true);
+    #[cfg(unix)]
+    let _ = sock.set_reuse_port(true);
+
+    // On Linux, binding the multicast IP lets us coexist cleanly with avahi-daemon on 0.0.0.0:5353
+    let bind_ip = if cfg!(target_os = "linux") {
+        MDNS_ADDR
+    } else {
+        Ipv4Addr::UNSPECIFIED
+    };
+    let bind_addr = SockAddr::from(SocketAddrV4::new(bind_ip, MDNS_PORT));
+    if sock.bind(&bind_addr).is_err() {
+        let fallback = SockAddr::from(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, MDNS_PORT));
+        sock.bind(&fallback).ok()?;
+    }
+
+    for &iface in ifaces {
+        let _ = sock.join_multicast_v4(&MDNS_ADDR, &iface);
+    }
+    let std_sock: UdpSocket = sock.into();
+    let _ = std_sock.set_nonblocking(true);
+    Some(std_sock)
+}
+
+fn bind_lan_sender_socket(iface: Ipv4Addr) -> Option<UdpSocket> {
+    let sock = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)).ok()?;
+    let addr = SockAddr::from(SocketAddrV4::new(iface, 0));
+    sock.bind(&addr).ok()?;
+    if !iface.is_unspecified() {
+        let _ = sock.set_multicast_if_v4(&iface);
+    }
+    let _ = sock.set_multicast_loop_v4(false);
+    let _ = sock.set_multicast_ttl_v4(255);
+    let std_sock: UdpSocket = sock.into();
+    let _ = std_sock.set_nonblocking(true);
+    Some(std_sock)
+}
+
+fn discover_google_cast() -> Vec<CastDevice> {
+    let ifaces = local_ipv4_addrs();
+    let mcast_sock = bind_mdns_multicast_socket(&ifaces);
+
+    let sender_socks: Vec<UdpSocket> = ifaces
+        .iter()
+        .filter_map(|&iface| bind_lan_sender_socket(iface))
+        .collect();
+    if mcast_sock.is_none() && sender_socks.is_empty() {
+        return Vec::new();
+    }
+
+    let pkt_qm = build_mdns_query("_googlecast._tcp.local", 12, false);
+    let pkt_qu = build_mdns_query("_googlecast._tcp.local", 12, true);
     let target = SocketAddrV4::new(MDNS_ADDR, MDNS_PORT);
-    let _ = sock.send_to(&pkt_qm, target);
-    let _ = sock.send_to(&pkt_multicast, target);
+
+    for s in &sender_socks {
+        let _ = s.send_to(&pkt_qu, target);
+        let _ = s.send_to(&pkt_qm, target);
+    }
 
     let mut acc = MdnsAccumulator::default();
-    let deadline = Instant::now() + Duration::from_millis(1800);
+    let mut queried_instances: HashSet<String> = HashSet::new();
+    let mut last_reprobe = Instant::now();
+    let deadline = Instant::now() + Duration::from_millis(2000);
     let mut buf = [0u8; 4096];
+
     while Instant::now() < deadline {
-        match sock.recv_from(&mut buf) {
-            Ok((n, src)) => {
+        let mut any_packet = false;
+        if let Some(ms) = mcast_sock.as_ref() {
+            while let Ok((n, src)) = ms.recv_from(&mut buf) {
+                any_packet = true;
                 let src_v4 = match src {
                     SocketAddr::V4(v4) => Some(*v4.ip()),
                     SocketAddr::V6(_) => None,
                 };
                 parse_mdns_packet(&buf[..n], src_v4, &mut acc);
             }
-            Err(_) => {
-                if Instant::now() + Duration::from_millis(700) < deadline {
-                    let _ = sock.send_to(&pkt_qm, target);
+        }
+        for s in &sender_socks {
+            while let Ok((n, src)) = s.recv_from(&mut buf) {
+                any_packet = true;
+                let src_v4 = match src {
+                    SocketAddr::V4(v4) => Some(*v4.ip()),
+                    SocketAddr::V6(_) => None,
+                };
+                parse_mdns_packet(&buf[..n], src_v4, &mut acc);
+            }
+        }
+
+        // Follow up with SRV+TXT queries for any PTR-only announcements missing details
+        for (inst_name, inst) in &acc.instances {
+            if (inst.port.is_none() || !inst.txt.contains_key("fn"))
+                && queried_instances.insert(inst_name.clone())
+            {
+                let srv_q = build_mdns_query(inst_name, 33, true);
+                let txt_q = build_mdns_query(inst_name, 16, true);
+                for s in &sender_socks {
+                    let _ = s.send_to(&srv_q, target);
+                    let _ = s.send_to(&txt_q, target);
                 }
             }
+        }
+
+        if last_reprobe.elapsed() >= Duration::from_millis(750)
+            && Instant::now() + Duration::from_millis(350) < deadline
+        {
+            last_reprobe = Instant::now();
+            for s in &sender_socks {
+                let _ = s.send_to(&pkt_qu, target);
+            }
+        }
+
+        if !any_packet {
+            std::thread::sleep(Duration::from_millis(30));
         }
     }
     acc.into_cast_devices()
 }
 
-fn build_mdns_ptr_query(service: &str, unicast_response: bool) -> Vec<u8> {
+fn build_mdns_query(name: &str, qtype: u16, unicast_response: bool) -> Vec<u8> {
     let mut pkt = Vec::with_capacity(64);
     // DNS Header: id=0, flags=0, qdcount=1, ancount=0, nscount=0, arcount=0
     pkt.extend_from_slice(&[0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
-    for label in service.trim_end_matches('.').split('.') {
+    for label in name.trim_end_matches('.').split('.') {
         let bytes = label.as_bytes();
         pkt.push(bytes.len() as u8);
         pkt.extend_from_slice(bytes);
     }
     pkt.push(0);
-    pkt.extend_from_slice(&12u16.to_be_bytes()); // QTYPE = PTR
+    pkt.extend_from_slice(&qtype.to_be_bytes());
     let qclass: u16 = if unicast_response { 0x8001 } else { 0x0001 };
     pkt.extend_from_slice(&qclass.to_be_bytes());
     pkt
@@ -299,8 +646,9 @@ impl MdnsAccumulator {
             let friendly = inst
                 .txt
                 .get("fn")
-                .filter(|s| !s.trim().is_empty())
-                .cloned()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
                 .unwrap_or_else(|| {
                     inst_name
                         .split("._googlecast.")
@@ -311,13 +659,15 @@ impl MdnsAccumulator {
             let model = inst
                 .txt
                 .get("md")
-                .filter(|s| !s.trim().is_empty())
-                .cloned()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
                 .unwrap_or_else(|| "Google Cast".to_string());
             let id = inst
                 .txt
                 .get("id")
-                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
                 .map(|id| format!("cast:{id}"))
                 .unwrap_or_else(|| format!("cast:{ip}:{port}"));
 
@@ -473,34 +823,51 @@ fn read_dns_name(pkt: &[u8], start: usize) -> Option<(String, usize)> {
 }
 
 fn discover_dlna_renderers(saved: &[SavedCastDevice]) -> Vec<CastDevice> {
-    let local_ip = primary_local_ipv4();
-    let Ok(sock) = UdpSocket::bind((local_ip, 0)) else {
-        return Vec::new();
-    };
-    let _ = sock.set_read_timeout(Some(Duration::from_millis(250)));
-
-    let search = build_ssdp_msearch("urn:schemas-upnp-org:device:MediaRenderer:1");
-    let _ = sock.send_to(search.as_bytes(), SocketAddrV4::new(SSDP_ADDR, SSDP_PORT));
-    if let Some(gw) = default_gateway_ipv4(local_ip) {
-        let _ = sock.send_to(search.as_bytes(), SocketAddrV4::new(gw, SSDP_PORT));
-    }
-    for dev in saved {
-        if dev.protocol == CastProtocol::Dlna
-            && let Ok(ip) = dev.endpoint.parse::<Ipv4Addr>()
-        {
-            let _ = sock.send_to(search.as_bytes(), SocketAddrV4::new(ip, SSDP_PORT));
+    let ifaces = local_ipv4_addrs();
+    let mut socks = Vec::new();
+    for &iface in &ifaces {
+        if let Some(sock) = bind_lan_sender_socket(iface) {
+            let searches = [
+                build_ssdp_msearch("urn:schemas-upnp-org:device:MediaRenderer:1"),
+                build_ssdp_msearch("urn:schemas-upnp-org:service:AVTransport:1"),
+            ];
+            for search in &searches {
+                let _ = sock.send_to(search.as_bytes(), SocketAddrV4::new(SSDP_ADDR, SSDP_PORT));
+                if let Some(gw) = default_gateway_ipv4(iface) {
+                    let _ = sock.send_to(search.as_bytes(), SocketAddrV4::new(gw, SSDP_PORT));
+                }
+                for dev in saved {
+                    if dev.protocol == CastProtocol::Dlna
+                        && let Ok(ip) = dev.endpoint.parse::<Ipv4Addr>()
+                    {
+                        let _ = sock.send_to(search.as_bytes(), SocketAddrV4::new(ip, SSDP_PORT));
+                    }
+                }
+            }
+            socks.push(sock);
         }
+    }
+    if socks.is_empty() {
+        return Vec::new();
     }
 
     let mut locations = HashSet::new();
-    let deadline = Instant::now() + Duration::from_millis(1600);
+    let deadline = Instant::now() + Duration::from_millis(2200);
     let mut buf = [0u8; 4096];
     while Instant::now() < deadline {
-        if let Ok((n, _)) = sock.recv_from(&mut buf)
-            && let Ok(text) = std::str::from_utf8(&buf[..n])
-            && let Some(loc) = parse_ssdp_location(text)
-        {
-            locations.insert(loc);
+        let mut any = false;
+        for sock in &socks {
+            while let Ok((n, _)) = sock.recv_from(&mut buf) {
+                any = true;
+                if let Ok(text) = std::str::from_utf8(&buf[..n])
+                    && let Some(loc) = parse_ssdp_location(text)
+                {
+                    locations.insert(loc);
+                }
+            }
+        }
+        if !any {
+            std::thread::sleep(Duration::from_millis(30));
         }
     }
 
@@ -815,5 +1182,45 @@ mod tests {
         assert_eq!(devs[0].id, "cast:deadbeef");
         assert_eq!(devs[0].host, "192.168.1.50");
         assert_eq!(devs[0].port, 8009);
+    }
+
+    #[test]
+    fn parses_avahi_browse_machine_output_and_prefers_ipv4() {
+        let sample = "\
++;enp7s0;IPv6;Tv-Hub-Mini-0f73d;_googlecast._tcp;local
++;enp7s0;IPv4;Chromecast-1795;_googlecast._tcp;local
+=;enp7s0;IPv6;Tv-Hub-Mini-0f73d;_googlecast._tcp;local;hub.local;fd00::1234;8009;\"id=0f73d\" \"md=Tv Hub Mini\" \"fn=VardagsrumsLars\"
+=;enp7s0;IPv4;Chromecast-1795;_googlecast._tcp;local;cc.local;192.168.0.100;8009;\"id=1795\" \"md=Chromecast\" \"fn=Sovrum \"
+=;enp7s0;IPv4;Tv-Hub-Mini-0f73d;_googlecast._tcp;local;hub.local;192.168.0.103;8009;\"id=0f73d\" \"md=Tv Hub Mini\" \"fn=VardagsrumsLars\"
+";
+        let devs = parse_avahi_browse_output(sample);
+        assert_eq!(devs.len(), 2);
+        assert_eq!(devs[0].name, "Sovrum");
+        assert_eq!(devs[0].host, "192.168.0.100");
+        assert_eq!(devs[1].name, "VardagsrumsLars");
+        assert_eq!(devs[1].host, "192.168.0.103");
+        assert_eq!(devs[1].model, "Tv Hub Mini");
+    }
+
+    #[test]
+    fn parses_proc_net_fib_trie_lan_addresses() {
+        let sample = "\
+Main:
+  +-- 192.168.0.0/24 2 0 2
+     +-- 192.168.0.110/32 0 0 0
+Local:
+  +-- 127.0.0.0/8 2 0 2
+     |-- 127.0.0.1
+        /32 host LOCAL
+  +-- 192.168.0.0/24 2 0 2
+     |-- 192.168.0.110
+        /32 host LOCAL
+     |-- 169.254.1.2
+        /32 host LOCAL
+";
+        assert_eq!(
+            parse_proc_net_fib_trie(sample),
+            vec![Ipv4Addr::new(192, 168, 0, 110)]
+        );
     }
 }
