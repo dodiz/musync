@@ -76,6 +76,8 @@ struct SharedAudio {
 struct AudioCallbackCtx {
     shared: Arc<Mutex<SharedAudio>>,
     pos_cb: Arc<AtomicU64>,
+    seek_gen_cb: Arc<AtomicU64>,
+    seek_done_cb: Arc<AtomicU64>,
     playing_cb: Arc<AtomicBool>,
     ended_tx: Sender<AudioEvent>,
     sent_ended_cb: Arc<AtomicBool>,
@@ -155,10 +157,12 @@ fn process_audio_block(
         }
 
         let total_frames = st.seek_base_frames + st.frames_played;
-        ctx.pos_cb.store(
-            ((total_frames as f64 / sample_rate as f64) * 1000.0) as u64,
-            Ordering::Relaxed,
-        );
+        if ctx.seek_gen_cb.load(Ordering::Acquire) == ctx.seek_done_cb.load(Ordering::Acquire) {
+            ctx.pos_cb.store(
+                ((total_frames as f64 / sample_rate as f64) * 1000.0) as u64,
+                Ordering::Relaxed,
+            );
+        }
 
         let ended = if playing && st.eof && st.pcm.len() < 2 {
             st.playing = false;
@@ -190,6 +194,7 @@ pub struct AudioEngine {
     is_playing: Arc<AtomicBool>,
     position_ms: Arc<AtomicU64>,
     duration_ms: Arc<AtomicU64>,
+    seek_gen: Arc<AtomicU64>,
     volume_bits: Arc<AtomicU32>,
     active_stream_cancel: Arc<Mutex<Option<StreamCancelHandle>>>,
     discord_tap: Arc<DiscordPcmTap>,
@@ -228,6 +233,8 @@ impl AudioEngine {
         let is_playing = Arc::new(AtomicBool::new(false));
         let position_ms = Arc::new(AtomicU64::new(0));
         let duration_ms = Arc::new(AtomicU64::new(0));
+        let seek_gen = Arc::new(AtomicU64::new(0));
+        let seek_done_gen = Arc::new(AtomicU64::new(0));
         let volume_bits = Arc::new(AtomicU32::new(init_vol.to_bits()));
         let active_stream_cancel: Arc<Mutex<Option<StreamCancelHandle>>> =
             Arc::new(Mutex::new(None));
@@ -242,6 +249,8 @@ impl AudioEngine {
             let ctx = AudioCallbackCtx {
                 shared: Arc::clone(&shared),
                 pos_cb: Arc::clone(&position_ms),
+                seek_gen_cb: Arc::clone(&seek_gen),
+                seek_done_cb: Arc::clone(&seek_done_gen),
                 playing_cb: Arc::clone(&is_playing),
                 ended_tx: event_tx.clone(),
                 sent_ended_cb: Arc::clone(&sent_ended),
@@ -273,6 +282,8 @@ impl AudioEngine {
             let ctx = AudioCallbackCtx {
                 shared: Arc::clone(&shared),
                 pos_cb: Arc::clone(&position_ms),
+                seek_gen_cb: Arc::clone(&seek_gen),
+                seek_done_cb: Arc::clone(&seek_done_gen),
                 playing_cb: Arc::clone(&is_playing),
                 ended_tx: event_tx.clone(),
                 sent_ended_cb: Arc::clone(&sent_ended),
@@ -300,6 +311,9 @@ impl AudioEngine {
         let is_playing_dec = Arc::clone(&is_playing);
         let pos_dec = Arc::clone(&position_ms);
         let dur_dec = Arc::clone(&duration_ms);
+        let seek_gen_dec = Arc::clone(&seek_gen);
+        let seek_done_dec = Arc::clone(&seek_done_gen);
+        let event_dec = event_tx.clone();
         let cancel_dec = Arc::clone(&active_stream_cancel);
         let tap_dec = Arc::clone(&discord_tap);
         let initial_settings = settings.clone();
@@ -429,15 +443,26 @@ impl AudioEngine {
                 if let Some(target) = pending_seek
                     && let Some(sess) = decoder_state.as_mut()
                 {
+                    let target_seek_gen = seek_gen_dec.load(Ordering::Acquire);
                     let clamped = target.min(sess.duration_sec.max(target));
-                    sess.seek(clamped);
+                    let _ = event_dec.send(AudioEvent::Buffering(true));
                     tap_dec.flush();
+                    {
+                        let mut st = shared_dec.lock();
+                        st.pcm.clear();
+                        st.eof = false;
+                        st.frames_played = 0;
+                    }
+                    let actual_sec = sess.seek(clamped);
+                    resample_frac = 0.0;
                     let mut st = shared_dec.lock();
                     st.pcm.clear();
                     st.eof = false;
                     st.frames_played = 0;
-                    st.seek_base_frames = (clamped * st.sample_rate as f64) as u64;
-                    pos_dec.store((clamped * 1000.0) as u64, Ordering::Relaxed);
+                    st.seek_base_frames = (actual_sec * st.sample_rate as f64) as u64;
+                    pos_dec.store((actual_sec * 1000.0) as u64, Ordering::Relaxed);
+                    seek_done_dec.store(target_seek_gen, Ordering::Release);
+                    let _ = event_dec.send(AudioEvent::Buffering(false));
                 }
 
                 // Refill ring buffer up to ~1.5 s of stereo audio
@@ -490,6 +515,7 @@ impl AudioEngine {
             is_playing,
             position_ms,
             duration_ms,
+            seek_gen,
             volume_bits,
             active_stream_cancel,
             discord_tap,
@@ -530,9 +556,11 @@ impl AudioEngine {
     }
 
     pub fn seek(&self, sec: f64) {
+        let clamped = sec.max(0.0);
+        self.seek_gen.fetch_add(1, Ordering::SeqCst);
         self.position_ms
-            .store((sec.max(0.0) * 1000.0) as u64, Ordering::Relaxed);
-        let _ = self.cmd_tx.send(AudioCmd::Seek(sec));
+            .store((clamped * 1000.0) as u64, Ordering::Relaxed);
+        let _ = self.cmd_tx.send(AudioCmd::Seek(clamped));
     }
 
     pub fn stop(&self) {
@@ -661,16 +689,33 @@ impl DecodeSession {
         })
     }
 
-    fn seek(&mut self, sec: f64) {
-        let _ = self.format.seek(
-            SeekMode::Accurate,
-            SeekTo::Time {
-                time: Time::try_from_secs_f64(sec.max(0.0)).unwrap_or(Time::ZERO),
-                track_id: Some(self.track_id),
-            },
-        );
+    fn seek(&mut self, sec: f64) -> f64 {
+        let target = sec.max(0.0);
+        let make_seek_to = || SeekTo::Time {
+            time: Time::try_from_secs_f64(target).unwrap_or(Time::ZERO),
+            track_id: Some(self.track_id),
+        };
+        let seek_res = self
+            .format
+            .seek(SeekMode::Coarse, make_seek_to())
+            .or_else(|_| self.format.seek(SeekMode::Accurate, make_seek_to()));
         self.decoder.reset();
         self.eof = false;
+        if let Ok(seeked) = seek_res
+            && let Some(t) = self
+                .format
+                .tracks()
+                .iter()
+                .find(|t| t.id == self.track_id)
+                .and_then(|t| t.time_base)
+                .and_then(|tb| tb.calc_time(seeked.actual_ts))
+        {
+            let actual = t.as_secs_f64();
+            if actual.is_finite() && actual >= 0.0 {
+                return actual;
+            }
+        }
+        target
     }
 
     fn next_stereo_chunk(&mut self) -> Option<Vec<f32>> {

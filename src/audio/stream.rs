@@ -10,6 +10,7 @@ use symphonia::core::io::MediaSource;
 
 const CHUNK_SIZE: usize = 32 * 1024;
 const RANGE_FASTPATH_THRESHOLD: u64 = 256 * 1024;
+const RANGE_READ_AHEAD: u64 = 512 * 1024;
 
 pub fn stream_cache_dir() -> PathBuf {
     dirs::cache_dir()
@@ -204,8 +205,8 @@ pub fn open_remote_media_source(
         .headers()
         .get("accept-ranges")
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.eq_ignore_ascii_case("bytes"))
-        .unwrap_or(false);
+        .map(|s| !s.trim().eq_ignore_ascii_case("none"))
+        .unwrap_or(true);
 
     {
         let mut st = shared.state.lock();
@@ -291,7 +292,10 @@ pub fn open_remote_media_source(
         shared,
         pos: 0,
         url: url.to_string(),
+        agent: stream_agent(),
         accept_ranges,
+        range_buf: Vec::new(),
+        range_buf_start: 0,
         part_path,
         keep_cache: cache_max_bytes > 0,
     }))
@@ -302,35 +306,82 @@ struct ProgressiveMediaSource {
     shared: Arc<StreamShared>,
     pos: u64,
     url: String,
+    agent: ureq::Agent,
     accept_ranges: bool,
+    range_buf: Vec<u8>,
+    range_buf_start: u64,
     part_path: PathBuf,
     keep_cache: bool,
 }
 
+enum RangeFetch {
+    Loaded,
+    Eof,
+    Unsupported,
+    Failed,
+}
+
+fn copy_from_range_buf(
+    range_buf: &[u8],
+    range_buf_start: u64,
+    pos: u64,
+    out: &mut [u8],
+) -> Option<usize> {
+    if out.is_empty() || range_buf.is_empty() || pos < range_buf_start {
+        return None;
+    }
+    let rel = (pos - range_buf_start) as usize;
+    if rel >= range_buf.len() {
+        return None;
+    }
+    let n = (range_buf.len() - rel).min(out.len());
+    out[..n].copy_from_slice(&range_buf[rel..rel + n]);
+    Some(n)
+}
+
 impl ProgressiveMediaSource {
-    fn range_read(&self, offset: u64, max_len: usize, total_len: u64) -> Option<Vec<u8>> {
-        if offset >= total_len || max_len == 0 {
-            return Some(Vec::new());
+    fn fetch_range(&mut self, offset: u64, total_len: u64) -> RangeFetch {
+        if total_len == 0 || offset >= total_len {
+            return RangeFetch::Eof;
         }
-        let req_len = (max_len as u64).min(256 * 1024);
-        let end = (offset + req_len - 1).min(total_len - 1);
+        let remaining = total_len - offset;
+        let req_len = RANGE_READ_AHEAD.min(remaining);
+        let end = offset + req_len - 1;
         let range_hdr = format!("bytes={offset}-{end}");
-        let agent = stream_agent();
-        let resp = agent
-            .get(&self.url)
-            .header("Range", &range_hdr)
-            .call()
-            .ok()?;
-        if resp.status() != 206 {
-            return None;
+
+        for _attempt in 0..2 {
+            if self.shared.state.lock().cancelled {
+                return RangeFetch::Failed;
+            }
+            let Ok(resp) = self.agent.get(&self.url).header("Range", &range_hdr).call() else {
+                // Retry once in case a pooled keep-alive socket was closed remotely.
+                continue;
+            };
+            let status = resp.status();
+            if status == 200 || status == 405 || status == 501 {
+                return RangeFetch::Unsupported;
+            }
+            if status == 416 {
+                return RangeFetch::Eof;
+            }
+            if status != 206 {
+                continue;
+            }
+            let mut out = Vec::with_capacity(req_len as usize);
+            if resp
+                .into_body()
+                .into_reader()
+                .take(req_len)
+                .read_to_end(&mut out)
+                .is_ok()
+                && !out.is_empty()
+            {
+                self.range_buf = out;
+                self.range_buf_start = offset;
+                return RangeFetch::Loaded;
+            }
         }
-        let mut out = Vec::with_capacity((end - offset + 1) as usize);
-        resp.into_body()
-            .into_reader()
-            .take(end - offset + 1)
-            .read_to_end(&mut out)
-            .ok()?;
-        Some(out)
+        RangeFetch::Failed
     }
 }
 
@@ -355,6 +406,17 @@ impl Read for ProgressiveMediaSource {
             return Ok(0);
         }
 
+        if let Some(n) = copy_from_range_buf(&self.range_buf, self.range_buf_start, self.pos, buf) {
+            if self.shared.state.lock().cancelled {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "Stream cancelled",
+                ));
+            }
+            self.pos += n as u64;
+            return Ok(n);
+        }
+
         // Fast-path HTTP Range read when probing/seeking far ahead of the progressive frontier
         let range_candidate = {
             let st = self.shared.state.lock();
@@ -363,6 +425,11 @@ impl Read for ProgressiveMediaSource {
                     io::ErrorKind::Interrupted,
                     "Stream cancelled",
                 ));
+            }
+            if let Some(total) = st.total_len
+                && self.pos >= total
+            {
+                return Ok(0);
             }
             if !st.done
                 && self.accept_ranges
@@ -376,13 +443,27 @@ impl Read for ProgressiveMediaSource {
             }
         };
 
-        if let Some(total) = range_candidate
-            && let Some(bytes) = self.range_read(self.pos, buf.len(), total)
-        {
-            let n = bytes.len().min(buf.len());
-            buf[..n].copy_from_slice(&bytes[..n]);
-            self.pos += n as u64;
-            return Ok(n);
+        if let Some(total) = range_candidate {
+            match self.fetch_range(self.pos, total) {
+                RangeFetch::Loaded => {
+                    if let Some(n) =
+                        copy_from_range_buf(&self.range_buf, self.range_buf_start, self.pos, buf)
+                    {
+                        self.pos += n as u64;
+                        return Ok(n);
+                    }
+                }
+                RangeFetch::Eof => return Ok(0),
+                RangeFetch::Unsupported => {
+                    self.accept_ranges = false;
+                }
+                RangeFetch::Failed => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "HTTP range read failed",
+                    ));
+                }
+            }
         }
 
         let available = {
@@ -495,5 +576,20 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn range_buffer_serves_sequential_reads_until_exhausted() {
+        let data = b"0123456789abcdef".to_vec();
+        let mut out = [0u8; 4];
+
+        assert_eq!(copy_from_range_buf(&data, 1000, 999, &mut out), None);
+        assert_eq!(copy_from_range_buf(&data, 1000, 1002, &mut out), Some(4));
+        assert_eq!(&out, b"2345");
+
+        let mut tail = [0u8; 8];
+        assert_eq!(copy_from_range_buf(&data, 1000, 1012, &mut tail), Some(4));
+        assert_eq!(&tail[..4], b"cdef");
+        assert_eq!(copy_from_range_buf(&data, 1000, 1016, &mut tail), None);
     }
 }
