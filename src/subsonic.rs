@@ -534,6 +534,23 @@ impl SubsonicClient {
         let songs = resp.similar_songs2.map(|s| s.song).unwrap_or_default();
         Ok(songs.into_iter().map(|s| s.id).collect())
     }
+
+    /// Triggers an OpenSubsonic / Navidrome server-side library scan (`startScan`)
+    /// and polls `getScanStatus` until scanning completes (bounded to 90s).
+    pub fn trigger_server_scan(&self, full_scan: bool) -> Result<Option<u64>> {
+        let full_s = if full_scan { "true" } else { "false" };
+        let resp = self.get_json("startScan", &[("fullScan", full_s)])?;
+        let mut status = resp.scan_status;
+        let deadline = std::time::Instant::now() + Duration::from_secs(90);
+        while status.as_ref().is_some_and(|s| s.scanning) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(500));
+            match self.get_json("getScanStatus", &[]) {
+                Ok(r) => status = r.scan_status,
+                Err(_) => break,
+            }
+        }
+        Ok(status.and_then(|s| s.count))
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -842,6 +859,16 @@ struct SubsonicResponse {
     similar_songs2: Option<SubsonicSimilarSongs2>,
     #[serde(rename = "searchResult3", default)]
     search_result3: Option<SubsonicSearchResult3>,
+    #[serde(rename = "scanStatus", default)]
+    scan_status: Option<SubsonicScanStatus>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SubsonicScanStatus {
+    #[serde(default)]
+    scanning: bool,
+    #[serde(default)]
+    count: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1211,5 +1238,17 @@ mod tests {
         assert_eq!(s3_songs.len(), 1);
         assert_eq!(s3_songs[0].id, "s-99");
         assert_eq!(s3_songs[0].genre.as_deref(), Some("Soundtrack"));
+
+        let scan_json = r#"{
+            "subsonic-response": {
+                "status": "ok",
+                "version": "1.16.1",
+                "scanStatus": {"scanning": true, "count": 1074}
+            }
+        }"#;
+        let scan_resp = parse_subsonic_json(scan_json).unwrap();
+        let st = scan_resp.scan_status.unwrap();
+        assert!(st.scanning);
+        assert_eq!(st.count, Some(1074));
     }
 }

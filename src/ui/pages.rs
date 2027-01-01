@@ -1632,12 +1632,15 @@ fn render_sources_settings_body(
         for src in sources {
             let open_e = entity.clone();
             let scan_e = entity.clone();
+            let server_scan_e = entity.clone();
             let edit_e = entity.clone();
             let rm_e = entity.clone();
             let sid_scan = src.id.clone();
+            let sid_server_scan = src.id.clone();
             let sid_edit = src.id.clone();
             let sid_rm = src.id.clone();
             let is_subsonic = src.is_subsonic();
+            let is_server_scanning = app.scanning_remote_sources.contains(&src.id);
             let icon = if is_subsonic {
                 Icon::Server
             } else {
@@ -1763,6 +1766,21 @@ fn render_sources_settings_body(
                             ))
                             .when(is_subsonic, |d| {
                                 d.child(pill_btn(
+                                    format!("source-srv-scan-{}", src.id),
+                                    if is_server_scanning {
+                                        "Scanning…"
+                                    } else {
+                                        "Scan Server"
+                                    },
+                                    is_server_scanning,
+                                    pal,
+                                    move |_, cx| {
+                                        server_scan_e.update(cx, |a, cx| {
+                                            a.trigger_subsonic_server_scan(&sid_server_scan, cx);
+                                        });
+                                    },
+                                ))
+                                .child(pill_btn(
                                     format!("source-edit-{}", src.id),
                                     "Edit",
                                     false,

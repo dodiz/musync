@@ -472,6 +472,9 @@ pub enum RemoteOp {
         count: u32,
         mode: SimilarMixMode,
     },
+    TriggerServerScan {
+        source: Source,
+    },
 }
 
 pub enum RemoteOpResult {
@@ -502,6 +505,11 @@ pub enum RemoteOpResult {
         seed_title: String,
         mode: SimilarMixMode,
         remote_song_ids: Result<Vec<String>, String>,
+    },
+    ServerScanFinished {
+        source_id: String,
+        source_name: String,
+        result: Result<Option<u64>, String>,
     },
     OpFailed {
         source_id: Option<String>,
@@ -677,6 +685,20 @@ fn spawn_remote_worker() -> (Sender<RemoteOp>, Receiver<RemoteOpResult>) {
                         remote_song_ids,
                     });
                 }
+                RemoteOp::TriggerServerScan { source } => {
+                    // Run polling on its own thread so other RemoteOps (scrobble, similar mix, playlists) never block
+                    let tx_done = res_tx.clone();
+                    std::thread::spawn(move || {
+                        let result = SubsonicClient::from_source(&source)
+                            .and_then(|c| c.trigger_server_scan(false))
+                            .map_err(|e| e.to_string());
+                        let _ = tx_done.send(RemoteOpResult::ServerScanFinished {
+                            source_id: source.id,
+                            source_name: source.name,
+                            result,
+                        });
+                    });
+                }
             }
         }
     });
@@ -731,6 +753,7 @@ pub struct MusyncApp {
     pub playlist_tab_order: Vec<String>,
     pub pinned: Vec<PinnedItem>,
     pub scanning: bool,
+    pub scanning_remote_sources: HashSet<String>,
     pub buffering: bool,
     pub audio_failed: bool,
     pub stream_cache_bytes: u64,
@@ -987,6 +1010,7 @@ impl MusyncApp {
             playlist_tab_order,
             pinned,
             scanning: false,
+            scanning_remote_sources: HashSet::new(),
             buffering: false,
             audio_failed: false,
             stream_cache_bytes,
@@ -1575,6 +1599,22 @@ impl MusyncApp {
 
     pub fn find_source(&self, id: &str) -> Option<Source> {
         self.library.sources.iter().find(|s| s.id == id).cloned()
+    }
+
+    pub fn trigger_subsonic_server_scan(&mut self, source_id: &str, cx: &mut Context<Self>) {
+        if self.scanning_remote_sources.contains(source_id) {
+            return;
+        }
+        let Some(source) = self.find_source(source_id) else {
+            return;
+        };
+        if !source.is_subsonic() {
+            return;
+        }
+        self.scanning_remote_sources.insert(source.id.clone());
+        self.toast(format!("Scanning {} on server…", source.name));
+        let _ = self.remote_tx.send(RemoteOp::TriggerServerScan { source });
+        cx.notify();
     }
 
     pub fn dispatch_home_insights(&self) {
@@ -6486,6 +6526,26 @@ impl MusyncApp {
                                     self.autoplay_next = Some(best);
                                 }
                             }
+                        }
+                    }
+                    dirty = true;
+                }
+                RemoteOpResult::ServerScanFinished {
+                    source_id,
+                    source_name,
+                    result,
+                } => {
+                    self.scanning_remote_sources.remove(&source_id);
+                    match result {
+                        Ok(_) => {
+                            self.toast(format!("Server scan finished — syncing {source_name}…"));
+                            let _ = self.scanner.cmd_tx.send(ScannerCmd::ScanSource {
+                                source_id,
+                                incremental: false,
+                            });
+                        }
+                        Err(e) => {
+                            self.toast(format!("Server scan failed for {source_name}: {e}"));
                         }
                     }
                     dirty = true;
