@@ -1,6 +1,6 @@
 # Maintainer: dodiz <donato.dizenzo96@gmail.com>
 pkgname=musync
-pkgver=1.1
+pkgver=1.2
 pkgrel=1
 pkgdesc="Minimal music player for local files, OpenSubsonic & Discord bot streaming"
 arch=('x86_64')
