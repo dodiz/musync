@@ -10,6 +10,7 @@ mod lyrics;
 mod models;
 mod mpris;
 mod playlist;
+mod single_instance;
 mod subsonic;
 mod theme;
 mod tray;
@@ -58,10 +59,29 @@ pub fn show_or_open_window(cx: &mut App) {
 }
 
 fn main() {
+    let Some(instance) = single_instance::acquire() else {
+        return;
+    };
+    let activate_rx = instance.activate_rx.clone();
     let app = gpui_platform::application().with_quit_mode(gpui::QuitMode::Explicit);
-    app.run(|cx| {
+    app.run(move |cx| {
         let entity = cx.new(MusyncApp::new);
         cx.set_global(AppRoot(entity));
+        cx.spawn(async move |cx| {
+            loop {
+                let rx = activate_rx.clone();
+                let activated = cx
+                    .background_executor()
+                    .spawn(async move { rx.recv().is_ok() })
+                    .await;
+                if !activated {
+                    break;
+                }
+                while activate_rx.try_recv().is_ok() {}
+                cx.update(show_or_open_window);
+            }
+        })
+        .detach();
         cx.on_window_closed(|cx, _window_id| {
             if cx.windows().is_empty() {
                 let keep_in_tray = cx
@@ -75,4 +95,5 @@ fn main() {
         .detach();
         show_or_open_window(cx);
     });
+    drop(instance);
 }
