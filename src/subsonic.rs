@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -45,6 +46,7 @@ pub struct SubsonicClient {
     username: String,
     password: String,
     legacy_auth: bool,
+    agent: ureq::Agent,
 }
 
 impl SubsonicClient {
@@ -55,6 +57,7 @@ impl SubsonicClient {
             username: username.trim().to_string(),
             password: password.to_string(),
             legacy_auth,
+            agent: Self::api_agent(),
         })
     }
 
@@ -73,6 +76,7 @@ impl SubsonicClient {
     fn api_agent() -> ureq::Agent {
         let cfg = ureq::config::Config::builder()
             .timeout_global(Some(Duration::from_secs(30)))
+            .max_idle_connections_per_host(16)
             .build();
         ureq::Agent::new_with_config(cfg)
     }
@@ -114,8 +118,8 @@ impl SubsonicClient {
 
     fn get_json(&self, endpoint: &str, extra: &[(&str, &str)]) -> Result<SubsonicResponse> {
         let url = self.build_url(endpoint, extra);
-        let agent = Self::api_agent();
-        let mut resp = agent
+        let mut resp = self
+            .agent
             .get(&url)
             .call()
             .with_context(|| format!("Request to {endpoint} failed"))?;
@@ -139,8 +143,7 @@ impl SubsonicClient {
     pub fn fetch_cover_art(&self, cover_id: &str, size: u32) -> Result<(String, Vec<u8>)> {
         let size_s = size.to_string();
         let url = self.build_url("getCoverArt", &[("id", cover_id), ("size", &size_s)]);
-        let agent = Self::api_agent();
-        let mut resp = agent.get(&url).call().context("getCoverArt failed")?;
+        let mut resp = self.agent.get(&url).call().context("getCoverArt failed")?;
         let content_type = resp
             .headers()
             .get("content-type")
@@ -170,6 +173,59 @@ impl SubsonicClient {
         // Verify connectivity first
         self.ping()?;
 
+        // Fast path: OpenSubsonic / Navidrome paginated search3 fetches 500 songs per request
+        // (e.g. ~3 requests for 1,100 tracks instead of 800+ per-album requests).
+        // Falls back to parallel getAlbumList2 + getAlbum for servers that reject empty search3.
+        let tracks = match self.sync_tracks_via_search3(source) {
+            Ok(t) if !t.is_empty() => t,
+            _ => self.sync_tracks_via_albums(source)?,
+        };
+
+        // Sync playlists in parallel
+        let playlists = self.fetch_playlists(source).unwrap_or_default();
+
+        Ok((tracks, playlists))
+    }
+
+    fn sync_tracks_via_search3(&self, source: &Source) -> Result<Vec<Track>> {
+        let mut tracks = Vec::new();
+        let mut seen_tracks = HashSet::new();
+        let page_size = 500usize;
+        let mut offset = 0usize;
+
+        loop {
+            let size_s = page_size.to_string();
+            let offset_s = offset.to_string();
+            let resp = self.get_json(
+                "search3",
+                &[
+                    ("query", ""),
+                    ("artistCount", "0"),
+                    ("albumCount", "0"),
+                    ("songCount", &size_s),
+                    ("songOffset", &offset_s),
+                ],
+            )?;
+            let songs = resp.search_result3.map(|r| r.song).unwrap_or_default();
+            let count = songs.len();
+            let mut added_this_page = 0usize;
+            for song in songs {
+                if !seen_tracks.insert(song.id.clone()) {
+                    continue;
+                }
+                added_this_page += 1;
+                tracks.push(map_subsonic_song(song, source, "Unknown Album", None, None));
+            }
+            if count < page_size || added_this_page == 0 || offset > 250_000 {
+                break;
+            }
+            offset += count;
+        }
+
+        Ok(tracks)
+    }
+
+    fn sync_tracks_via_albums(&self, source: &Source) -> Result<Vec<Track>> {
         // Paginate albums via getAlbumList2 (reliable across Navidrome, Gonic, Airsonic, Ampache, LMS)
         let mut album_ids = Vec::new();
         let mut seen_albums = HashSet::new();
@@ -200,103 +256,150 @@ impl SubsonicClient {
             offset += count;
         }
 
-        let mut tracks = Vec::new();
-        let mut seen_tracks = HashSet::new();
-        for summary in &album_ids {
-            let Ok(resp) = self.get_json("getAlbum", &[("id", &summary.id)]) else {
-                continue;
-            };
-            let Some(album) = resp.album else {
-                continue;
-            };
-            let album_name = album
-                .name
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .or(summary.name.as_deref())
-                .unwrap_or("Unknown Album");
-            let album_artist_default = album
-                .artist
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .or(summary.artist.as_deref());
-            let album_cover = album.cover_art.as_deref().or(summary.cover_art.as_deref());
-            for song in album.song {
-                if !seen_tracks.insert(song.id.clone()) {
-                    continue;
-                }
-                tracks.push(map_subsonic_song(
-                    song,
-                    source,
-                    album_name,
-                    album_artist_default,
-                    album_cover,
-                ));
-            }
+        if album_ids.is_empty() {
+            return Ok(Vec::new());
         }
 
-        // Sync playlists
-        let playlists = self.fetch_playlists(source).unwrap_or_default();
+        // Fetch album details concurrently (up to 8 workers reusing keep-alive pool)
+        let worker_count = album_ids.len().min(8);
+        let cursor = AtomicUsize::new(0);
+        let album_slices = &album_ids;
+        let mut per_worker: Vec<Vec<Track>> = std::thread::scope(|s| {
+            let mut handles = Vec::with_capacity(worker_count);
+            for _ in 0..worker_count {
+                handles.push(s.spawn(|| {
+                    let mut local_tracks = Vec::new();
+                    loop {
+                        let idx = cursor.fetch_add(1, Ordering::Relaxed);
+                        let Some(summary) = album_slices.get(idx) else {
+                            break;
+                        };
+                        let Ok(resp) = self.get_json("getAlbum", &[("id", &summary.id)]) else {
+                            continue;
+                        };
+                        let Some(album) = resp.album else {
+                            continue;
+                        };
+                        let album_name = album
+                            .name
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                            .or(summary.name.as_deref())
+                            .unwrap_or("Unknown Album");
+                        let album_artist_default = album
+                            .artist
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                            .or(summary.artist.as_deref());
+                        let album_cover =
+                            album.cover_art.as_deref().or(summary.cover_art.as_deref());
+                        for song in album.song {
+                            local_tracks.push(map_subsonic_song(
+                                song,
+                                source,
+                                album_name,
+                                album_artist_default,
+                                album_cover,
+                            ));
+                        }
+                    }
+                    local_tracks
+                }));
+            }
+            handles.into_iter().filter_map(|h| h.join().ok()).collect()
+        });
 
-        Ok((tracks, playlists))
+        let mut tracks = Vec::new();
+        let mut seen_tracks = HashSet::new();
+        for batch in per_worker.drain(..) {
+            for t in batch {
+                if seen_tracks.insert(t.id.clone()) {
+                    tracks.push(t);
+                }
+            }
+        }
+        Ok(tracks)
     }
 
     pub fn fetch_playlists(&self, source: &Source) -> Result<Vec<Playlist>> {
         let resp = self.get_json("getPlaylists", &[])?;
         let summaries = resp.playlists.map(|p| p.playlist).unwrap_or_default();
-        let mut out = Vec::with_capacity(summaries.len());
-        let now = now_ms();
-
-        for pl_sum in summaries {
-            let detail = self
-                .get_json("getPlaylist", &[("id", &pl_sum.id)])
-                .ok()
-                .and_then(|r| r.playlist);
-            let entries = detail
-                .as_ref()
-                .map(|d| d.entry.as_slice())
-                .unwrap_or_default();
-            let track_ids: Vec<String> = entries
-                .iter()
-                .map(|s| format!("subsonic:{}:{}", source.id, s.id))
-                .collect();
-            let name = detail
-                .as_ref()
-                .and_then(|d| d.name.clone())
-                .unwrap_or(pl_sum.name);
-            let comment = detail
-                .as_ref()
-                .and_then(|d| d.comment.clone())
-                .or(pl_sum.comment)
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| format!("Synced from {}", source.name));
-            let created_at = detail
-                .as_ref()
-                .and_then(|d| d.created.as_deref())
-                .or(pl_sum.created.as_deref())
-                .and_then(parse_iso_ms)
-                .unwrap_or(now);
-            let updated_at = detail
-                .as_ref()
-                .and_then(|d| d.changed.as_deref())
-                .or(pl_sum.changed.as_deref())
-                .and_then(parse_iso_ms)
-                .unwrap_or(created_at);
-
-            out.push(Playlist {
-                id: format!("subsonic-pl:{}:{}", source.id, pl_sum.id),
-                name,
-                description: comment,
-                track_ids,
-                origin: PlaylistOrigin::Subsonic {
-                    source_id: source.id.clone(),
-                    source_name: source.name.clone(),
-                    remote_id: pl_sum.id,
-                },
-                created_at,
-                updated_at,
-            });
+        if summaries.is_empty() {
+            return Ok(Vec::new());
         }
+        let now = now_ms();
+        let worker_count = summaries.len().min(8);
+        let cursor = AtomicUsize::new(0);
+        let sum_slice = &summaries;
+
+        let mut out: Vec<Playlist> = std::thread::scope(|s| {
+            let mut handles = Vec::with_capacity(worker_count);
+            for _ in 0..worker_count {
+                handles.push(s.spawn(|| {
+                    let mut local = Vec::new();
+                    loop {
+                        let idx = cursor.fetch_add(1, Ordering::Relaxed);
+                        let Some(pl_sum) = sum_slice.get(idx) else {
+                            break;
+                        };
+                        let detail = self
+                            .get_json("getPlaylist", &[("id", &pl_sum.id)])
+                            .ok()
+                            .and_then(|r| r.playlist);
+                        let entries = detail
+                            .as_ref()
+                            .map(|d| d.entry.as_slice())
+                            .unwrap_or_default();
+                        let track_ids: Vec<String> = entries
+                            .iter()
+                            .map(|s| format!("subsonic:{}:{}", source.id, s.id))
+                            .collect();
+                        let name = detail
+                            .as_ref()
+                            .and_then(|d| d.name.clone())
+                            .unwrap_or_else(|| pl_sum.name.clone());
+                        let comment = detail
+                            .as_ref()
+                            .and_then(|d| d.comment.clone())
+                            .or_else(|| pl_sum.comment.clone())
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or_else(|| format!("Synced from {}", source.name));
+                        let created_at = detail
+                            .as_ref()
+                            .and_then(|d| d.created.as_deref())
+                            .or(pl_sum.created.as_deref())
+                            .and_then(parse_iso_ms)
+                            .unwrap_or(now);
+                        let updated_at = detail
+                            .as_ref()
+                            .and_then(|d| d.changed.as_deref())
+                            .or(pl_sum.changed.as_deref())
+                            .and_then(parse_iso_ms)
+                            .unwrap_or(created_at);
+
+                        local.push(Playlist {
+                            id: format!("subsonic-pl:{}:{}", source.id, pl_sum.id),
+                            name,
+                            description: comment,
+                            track_ids,
+                            origin: PlaylistOrigin::Subsonic {
+                                source_id: source.id.clone(),
+                                source_name: source.name.clone(),
+                                remote_id: pl_sum.id.clone(),
+                            },
+                            created_at,
+                            updated_at,
+                        });
+                    }
+                    local
+                }));
+            }
+            handles
+                .into_iter()
+                .filter_map(|h| h.join().ok())
+                .flatten()
+                .collect()
+        });
 
         out.sort_by_key(|p| p.name.to_lowercase());
         Ok(out)
@@ -402,11 +505,19 @@ impl SubsonicClient {
     }
 
     pub fn fetch_home_insights(&self) -> Result<SubsonicHomeInsights> {
-        let recent_album_ids = self.fetch_album_list_keys("recent", 16).unwrap_or_default();
-        let frequent_album_ids = self
-            .fetch_album_list_keys("frequent", 16)
-            .unwrap_or_default();
-        let newest_album_ids = self.fetch_album_list_keys("newest", 16).unwrap_or_default();
+        let (recent_album_ids, frequent_album_ids, newest_album_ids) = std::thread::scope(|s| {
+            let r = s.spawn(|| self.fetch_album_list_keys("recent", 16).unwrap_or_default());
+            let f = s.spawn(|| {
+                self.fetch_album_list_keys("frequent", 16)
+                    .unwrap_or_default()
+            });
+            let n = s.spawn(|| self.fetch_album_list_keys("newest", 16).unwrap_or_default());
+            (
+                r.join().unwrap_or_default(),
+                f.join().unwrap_or_default(),
+                n.join().unwrap_or_default(),
+            )
+        });
         Ok(SubsonicHomeInsights {
             recent_album_ids,
             frequent_album_ids,
@@ -729,6 +840,14 @@ struct SubsonicResponse {
     playlist: Option<SubsonicPlaylistDetail>,
     #[serde(rename = "similarSongs2", default)]
     similar_songs2: Option<SubsonicSimilarSongs2>,
+    #[serde(rename = "searchResult3", default)]
+    search_result3: Option<SubsonicSearchResult3>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SubsonicSearchResult3 {
+    #[serde(default)]
+    song: Vec<SubsonicSong>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1075,5 +1194,22 @@ mod tests {
                 .as_deref(),
             Some("Ambient")
         );
+
+        let search3_json = r#"{
+            "subsonic-response": {
+                "status": "ok",
+                "version": "1.16.1",
+                "searchResult3": {
+                    "song": [
+                        {"id": "s-99", "title": "End Times", "artist": "Andrew Prahlow", "album": "Outer Wilds", "genre": "Soundtrack"}
+                    ]
+                }
+            }
+        }"#;
+        let s3 = parse_subsonic_json(search3_json).unwrap();
+        let s3_songs = s3.search_result3.unwrap().song;
+        assert_eq!(s3_songs.len(), 1);
+        assert_eq!(s3_songs[0].id, "s-99");
+        assert_eq!(s3_songs[0].genre.as_deref(), Some("Soundtrack"));
     }
 }
