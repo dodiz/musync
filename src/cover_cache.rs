@@ -29,86 +29,115 @@ pub struct CoverCache {
     pending_remote: HashSet<String>,
     pending_decode: HashSet<String>,
     remote_tx: Sender<String>,
+    clients: Arc<Mutex<HashMap<String, SubsonicClient>>>,
     decode_queue: Arc<DecodeQueue>,
     decode_ready_rx: Receiver<(String, Option<Arc<RenderImage>>, Option<String>)>,
-    pub ready_rx: Receiver<String>,
+    pub ready_rx: Receiver<(String, Option<Arc<RenderImage>>)>,
 }
 
 impl CoverCache {
     pub fn new(store: Arc<Mutex<Store>>) -> Self {
         let (remote_tx, remote_rx) = unbounded::<String>();
-        let (ready_tx, ready_rx) = unbounded::<String>();
+        let (ready_tx, ready_rx) = unbounded::<(String, Option<Arc<RenderImage>>)>();
         let (decode_ready_tx, decode_ready_rx) =
             unbounded::<(String, Option<Arc<RenderImage>>, Option<String>)>();
         let decode_queue = Arc::new(DecodeQueue {
             jobs: Mutex::new(VecDeque::new()),
             cv: Condvar::new(),
         });
+        let clients: Arc<Mutex<HashMap<String, SubsonicClient>>> =
+            Arc::new(Mutex::new(HashMap::new()));
 
-        let decode_q_worker = Arc::clone(&decode_queue);
-        let decode_store = Arc::clone(&store);
-        std::thread::Builder::new()
-            .name("musync-cover-decode".into())
-            .spawn(move || {
-                loop {
-                    let job = {
-                        let mut q = decode_q_worker.jobs.lock();
-                        while q.is_empty() {
-                            decode_q_worker.cv.wait(&mut q);
+        for worker_idx in 0..2 {
+            let decode_q_worker = Arc::clone(&decode_queue);
+            let decode_store = Arc::clone(&store);
+            let tx = decode_ready_tx.clone();
+            std::thread::Builder::new()
+                .name(format!("musync-cover-decode-{worker_idx}"))
+                .spawn(move || {
+                    loop {
+                        let job = {
+                            let mut q = decode_q_worker.jobs.lock();
+                            while q.is_empty() {
+                                decode_q_worker.cv.wait(&mut q);
+                            }
+                            // Pop most recently visible viewport rows first (LIFO)
+                            q.pop_back()
+                        };
+                        let Some(job) = job else {
+                            continue;
+                        };
+                        let img = load_cover_bytes(
+                            job.track_id.as_deref(),
+                            job.sibling_path.as_deref(),
+                            true,
+                            &decode_store,
+                        )
+                        .and_then(|bytes| decode_render_image(&bytes, Some(128)));
+                        let remote_missing = if img.is_none() { job.track_id } else { None };
+                        let _ = tx.send((job.key, img, remote_missing));
+                    }
+                })
+                .ok();
+        }
+
+        for worker_idx in 0..6 {
+            let rx = remote_rx.clone();
+            let tx = ready_tx.clone();
+            let worker_store = Arc::clone(&store);
+            let worker_clients = Arc::clone(&clients);
+            std::thread::Builder::new()
+                .name(format!("musync-cover-fetch-{worker_idx}"))
+                .spawn(move || {
+                    while let Ok(cover_key) = rx.recv() {
+                        let Some((source_id, remote_cover_id)) = parse_remote_cover_key(&cover_key)
+                        else {
+                            continue;
+                        };
+                        if let Some(existing) = worker_store.lock().get_cover(&cover_key, true) {
+                            let img = decode_render_image(&existing.1, Some(128));
+                            let _ = tx.send((cover_key, img));
+                            continue;
                         }
-                        // Pop most recently visible viewport rows first (LIFO)
-                        q.pop_back()
-                    };
-                    let Some(job) = job else {
-                        continue;
-                    };
-                    let img = load_cover_bytes(
-                        job.track_id.as_deref(),
-                        job.sibling_path.as_deref(),
-                        true,
-                        &decode_store,
-                    )
-                    .and_then(|bytes| decode_render_image(&bytes, Some(128)));
-                    let remote_missing = if img.is_none() { job.track_id } else { None };
-                    let _ = decode_ready_tx.send((job.key, img, remote_missing));
-                }
-            })
-            .ok();
-
-        std::thread::spawn(move || {
-            while let Ok(cover_key) = remote_rx.recv() {
-                let Some((source_id, remote_cover_id)) = parse_remote_cover_key(&cover_key) else {
-                    continue;
-                };
-                if store.lock().get_cover(&cover_key, true).is_some() {
-                    let _ = ready_tx.send(cover_key);
-                    continue;
-                }
-                let source = store
-                    .lock()
-                    .get_sources()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .find(|s| s.id == source_id);
-                let Some(source) = source else {
-                    continue;
-                };
-                let Ok(client) = SubsonicClient::from_source(&source) else {
-                    continue;
-                };
-                if let Ok((mime, bytes)) = client.fetch_cover_art(remote_cover_id, 512) {
-                    let thumb = make_thumbnail(&bytes);
-                    let _ = store.lock().put_cover(
-                        &cover_key,
-                        source_id,
-                        &mime,
-                        &bytes,
-                        thumb.as_deref(),
-                    );
-                    let _ = ready_tx.send(cover_key);
-                }
-            }
-        });
+                        let client = {
+                            let cached = worker_clients.lock().get(source_id).cloned();
+                            if let Some(c) = cached {
+                                Some(c)
+                            } else {
+                                let src = worker_store
+                                    .lock()
+                                    .get_sources()
+                                    .unwrap_or_default()
+                                    .into_iter()
+                                    .find(|s| s.id == source_id);
+                                src.and_then(|s| SubsonicClient::from_source(&s).ok())
+                                    .inspect(|c| {
+                                        worker_clients
+                                            .lock()
+                                            .insert(source_id.to_string(), c.clone());
+                                    })
+                            }
+                        };
+                        let Some(client) = client else {
+                            continue;
+                        };
+                        if let Ok((mime, bytes)) = client.fetch_cover_art(remote_cover_id, 512) {
+                            let thumb = make_thumbnail(&bytes);
+                            let _ = worker_store.lock().put_cover(
+                                &cover_key,
+                                source_id,
+                                &mime,
+                                &bytes,
+                                thumb.as_deref(),
+                            );
+                            let img =
+                                decode_render_image(thumb.as_deref().unwrap_or(&bytes), Some(128));
+                            let _ = tx.send((cover_key, img));
+                        }
+                    }
+                })
+                .ok();
+        }
 
         Self {
             thumbs: HashMap::new(),
@@ -117,6 +146,7 @@ impl CoverCache {
             pending_remote: HashSet::new(),
             pending_decode: HashSet::new(),
             remote_tx,
+            clients,
             decode_queue,
             decode_ready_rx,
             ready_rx,
@@ -129,6 +159,7 @@ impl CoverCache {
         self.accents.clear();
         self.pending_remote.clear();
         self.pending_decode.clear();
+        self.clients.lock().clear();
         self.decode_queue.jobs.lock().clear();
     }
 
@@ -140,13 +171,17 @@ impl CoverCache {
         self.pending_decode.clear();
     }
 
-    pub fn on_remote_ready(&mut self, cover_key: &str) {
+    pub fn on_remote_ready(&mut self, cover_key: &str, thumb: Option<Arc<RenderImage>>) {
         let map_key = format!("t:{cover_key}");
-        self.thumbs.remove(&map_key);
         self.full.remove(&map_key);
         self.accents.remove(&map_key);
         self.pending_remote.remove(cover_key);
         self.pending_decode.remove(&map_key);
+        if thumb.is_some() {
+            self.thumbs.insert(map_key, thumb);
+        } else {
+            self.thumbs.remove(&map_key);
+        }
     }
 
     /// Drains thumbnails decoded in the background without blocking scrolling.
@@ -184,7 +219,7 @@ impl CoverCache {
         }
         if self.pending_decode.insert(key.clone()) {
             let mut q = self.decode_queue.jobs.lock();
-            if q.len() > 256 {
+            if q.len() > 512 {
                 q.pop_front();
             }
             q.push_back(ThumbJob {
@@ -195,6 +230,23 @@ impl CoverCache {
             self.decode_queue.cv.notify_one();
         }
         None
+    }
+
+    /// Returns true if this cover key has already been checked (cached hit or cached miss)
+    /// and has no pending background decode or remote download.
+    pub fn is_thumb_settled(&self, track_id: Option<&str>, sibling_path: Option<&str>) -> bool {
+        let Some(key) = make_key(track_id, sibling_path) else {
+            return true;
+        };
+        if self.pending_decode.contains(&key) {
+            return false;
+        }
+        if let Some(tid) = track_id
+            && self.pending_remote.contains(tid)
+        {
+            return false;
+        }
+        self.thumbs.contains_key(&key)
     }
 
     /// Synchronous thumbnail lookup for small cached UI surfaces (e.g. sidebar playlist collages).

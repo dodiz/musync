@@ -1415,25 +1415,35 @@ impl MusyncApp {
             return cached.clone();
         }
         let mut seen_albums = HashSet::new();
+        let mut candidates_checked = 0usize;
+        let mut all_settled = true;
         let mut thumbs = Vec::new();
         for tid in &pl.track_ids {
-            if thumbs.len() >= 4 {
+            if candidates_checked >= 4 {
                 break;
             }
             let Some(&idx) = self.library.track_by_id.get(tid) else {
                 continue;
             };
             let t = &self.library.tracks[idx];
+            let cover_key = t.cover_cache_key();
+            if cover_key.is_none() && t.sibling_cover_path.is_none() {
+                continue;
+            }
             if !seen_albums.insert(t.album_id.clone()) {
                 continue;
             }
-            let cover_key = t.cover_cache_key();
-            if let Some(im) = self.covers.get_thumb_sync(
-                cover_key.as_deref(),
-                t.sibling_cover_path.as_deref(),
-                &self.store,
-            ) {
+            candidates_checked += 1;
+            if let Some(im) = self
+                .covers
+                .get_thumb(cover_key.as_deref(), t.sibling_cover_path.as_deref())
+            {
                 thumbs.push(im);
+            } else if !self
+                .covers
+                .is_thumb_settled(cover_key.as_deref(), t.sibling_cover_path.as_deref())
+            {
+                all_settled = false;
             }
         }
         // Only use a 2x2 collage when there are 4 distinct album covers;
@@ -1441,8 +1451,10 @@ impl MusyncApp {
         if thumbs.len() < 4 {
             thumbs.truncate(1);
         }
-        self.playlist_cover_cache
-            .insert(pl.id.clone(), thumbs.clone());
+        if all_settled {
+            self.playlist_cover_cache
+                .insert(pl.id.clone(), thumbs.clone());
+        }
         thumbs
     }
 
@@ -6233,12 +6245,13 @@ impl MusyncApp {
         }
 
         if self.covers.drain_decoded() {
+            self.playlist_cover_cache.clear();
             dirty = true;
         }
 
         // Poll lazily fetched remote cover art
-        while let Ok(cover_key) = self.covers.ready_rx.try_recv() {
-            self.covers.on_remote_ready(&cover_key);
+        while let Ok((cover_key, thumb)) = self.covers.ready_rx.try_recv() {
+            self.covers.on_remote_ready(&cover_key, thumb);
             self.playlist_cover_cache.clear();
             if let Some(cur) = &self.current_track
                 && cur.cover_cache_key().as_deref() == Some(cover_key.as_str())
