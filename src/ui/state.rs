@@ -6527,21 +6527,38 @@ impl MusyncApp {
                     source_playlists,
                     covers_invalidated,
                 } => {
-                    let changed = tracks.len() != self.library.tracks.len()
-                        || tracks.iter().any(|t| {
-                            self.library
-                                .track_by_id
-                                .get(&t.id)
-                                .and_then(|&i| self.library.tracks.get(i))
-                                .map(|old| {
-                                    old.last_modified != t.last_modified
-                                        || old.size != t.size
-                                        || old.has_embedded_cover != t.has_embedded_cover
-                                        || old.remote_cover_id != t.remote_cover_id
-                                        || old.sibling_cover_path != t.sibling_cover_path
-                                })
-                                .unwrap_or(true)
-                        });
+                    let mut changed_cover_keys: Vec<(Option<String>, Option<String>)> = Vec::new();
+                    let mut any_changed = tracks.len() != self.library.tracks.len();
+                    for t in &tracks {
+                        match self
+                            .library
+                            .track_by_id
+                            .get(&t.id)
+                            .and_then(|&i| self.library.tracks.get(i))
+                        {
+                            Some(old) => {
+                                if old.last_modified != t.last_modified
+                                    || old.size != t.size
+                                    || old.has_embedded_cover != t.has_embedded_cover
+                                    || old.remote_cover_id != t.remote_cover_id
+                                    || old.sibling_cover_path != t.sibling_cover_path
+                                {
+                                    any_changed = true;
+                                    changed_cover_keys.push((
+                                        old.cover_cache_key(),
+                                        old.sibling_cover_path.clone(),
+                                    ));
+                                    changed_cover_keys
+                                        .push((t.cover_cache_key(), t.sibling_cover_path.clone()));
+                                }
+                            }
+                            None => {
+                                any_changed = true;
+                                changed_cover_keys
+                                    .push((t.cover_cache_key(), t.sibling_cover_path.clone()));
+                            }
+                        }
+                    }
                     self.scanning = false;
                     self.library = LibrarySnapshot::build(sources, tracks, source_playlists);
                     self.sync_playlist_tab_order();
@@ -6550,10 +6567,16 @@ impl MusyncApp {
                     if self.spotlight_open && !self.search_query.trim().is_empty() {
                         self.run_search();
                     }
-                    if changed || covers_invalidated {
+                    if covers_invalidated {
                         self.covers.clear();
                         self.playlist_cover_cache.clear();
                     } else {
+                        for (ck, sp) in changed_cover_keys {
+                            self.covers.invalidate_key(ck.as_deref(), sp.as_deref());
+                        }
+                        if any_changed {
+                            self.playlist_cover_cache.clear();
+                        }
                         self.covers.retry_missing();
                     }
                     // Refresh queued tracks & current track with latest synced metadata

@@ -2132,7 +2132,6 @@ fn render_album_detail(
     let cover = app.covers.get_full(
         alb.cover_track_id.as_deref(),
         alb.sibling_cover_path.as_deref(),
-        &app.store,
     );
     let tracks = app.current_visible_tracks();
     let entity = cx.entity().clone();

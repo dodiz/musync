@@ -20,11 +20,8 @@ pub fn render_fullscreen(
     let track = app.current_track.clone();
     let cover = track.as_ref().and_then(|t| {
         let cover_key = t.cover_cache_key();
-        app.covers.get_full(
-            cover_key.as_deref(),
-            t.sibling_cover_path.as_deref(),
-            &app.store,
-        )
+        app.covers
+            .get_full(cover_key.as_deref(), t.sibling_cover_path.as_deref())
     });
 
     let close_e = entity.clone();
