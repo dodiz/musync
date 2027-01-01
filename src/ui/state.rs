@@ -68,6 +68,12 @@ pub enum SidePanel {
     Lyrics,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResizingPane {
+    Sidebar,
+    SidePanel,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlaybackSource {
     Library,
@@ -784,6 +790,7 @@ pub struct MusyncApp {
     pub duration_sec: f64,
     pub seek_scrub: Option<(f64, bool)>,
     pub volume_dragging: bool,
+    pub resizing_pane: Option<(ResizingPane, f32, f32)>,
     pub cast_vol_hold_until: Option<Instant>,
     pub last_cast_vol_sent: Option<Instant>,
     pub muted: bool,
@@ -1031,6 +1038,7 @@ impl MusyncApp {
             duration_sec: 0.0,
             seek_scrub: None,
             volume_dragging: false,
+            resizing_pane: None,
             cast_vol_hold_until: None,
             last_cast_vol_sent: None,
             muted: false,
@@ -1148,6 +1156,97 @@ impl MusyncApp {
         } else {
             self.narrow_sidebar_open
         }
+    }
+
+    pub fn effective_sidebar_width(&self) -> f32 {
+        if !self.is_sidebar_inline() {
+            return self
+                .settings
+                .sidebar_width
+                .clamp(210.0, (self.viewport_w * 0.82).clamp(210.0, 360.0));
+        }
+        let right_reserved = if self.side_panel != SidePanel::None {
+            self.settings.side_panel_width.clamp(220.0, 520.0) + 8.0
+        } else {
+            0.0
+        };
+        let max_w = (self.viewport_w - right_reserved - 340.0).clamp(180.0, 480.0);
+        self.settings.sidebar_width.clamp(180.0, max_w)
+    }
+
+    pub fn effective_side_panel_width(&self) -> f32 {
+        let left_reserved = if self.is_sidebar_inline() {
+            self.settings.sidebar_width.clamp(180.0, 480.0) + 8.0
+        } else {
+            0.0
+        };
+        let max_w = (self.viewport_w - left_reserved - 340.0).clamp(220.0, 520.0);
+        self.settings.side_panel_width.clamp(220.0, max_w)
+    }
+
+    pub fn start_pane_resize(&mut self, pane: ResizingPane, mouse_x: f32, cx: &mut Context<Self>) {
+        let start_w = match pane {
+            ResizingPane::Sidebar => self.effective_sidebar_width(),
+            ResizingPane::SidePanel => self.effective_side_panel_width(),
+        };
+        self.resizing_pane = Some((pane, mouse_x, start_w));
+        cx.notify();
+    }
+
+    pub fn update_pane_resize(&mut self, mouse_x: f32, cx: &mut Context<Self>) {
+        let Some((pane, start_x, start_w)) = self.resizing_pane else {
+            return;
+        };
+        let delta = mouse_x - start_x;
+        match pane {
+            ResizingPane::Sidebar => {
+                let right_reserved = if self.side_panel != SidePanel::None {
+                    self.effective_side_panel_width() + 8.0
+                } else {
+                    0.0
+                };
+                let max_w = (self.viewport_w - right_reserved - 340.0).clamp(180.0, 480.0);
+                let next = (start_w + delta).clamp(180.0, max_w);
+                if (self.settings.sidebar_width - next).abs() > 0.25 {
+                    self.settings.sidebar_width = next;
+                    cx.notify();
+                }
+            }
+            ResizingPane::SidePanel => {
+                let left_reserved = if self.is_sidebar_inline() {
+                    self.effective_sidebar_width() + 8.0
+                } else {
+                    0.0
+                };
+                let max_w = (self.viewport_w - left_reserved - 340.0).clamp(220.0, 520.0);
+                let next = (start_w - delta).clamp(220.0, max_w);
+                if (self.settings.side_panel_width - next).abs() > 0.25 {
+                    self.settings.side_panel_width = next;
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    pub fn commit_pane_resize(&mut self, cx: &mut Context<Self>) {
+        if self.resizing_pane.take().is_some() {
+            self.save_settings();
+            cx.notify();
+        }
+    }
+
+    pub fn reset_pane_width(&mut self, pane: ResizingPane, cx: &mut Context<Self>) {
+        self.resizing_pane = None;
+        match pane {
+            ResizingPane::Sidebar => {
+                self.settings.sidebar_width = crate::theme::PLAYLIST_SIDEBAR_W;
+            }
+            ResizingPane::SidePanel => {
+                self.settings.side_panel_width = crate::theme::PANEL_W;
+            }
+        }
+        self.save_settings();
+        cx.notify();
     }
 
     pub fn clear_text_focus(&mut self) {

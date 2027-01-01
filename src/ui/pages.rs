@@ -637,12 +637,12 @@ fn render_home(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -
     let jump_section = if !jump_items.is_empty() {
         let inner_est = app.viewport_w
             - if app.is_sidebar_inline() {
-                crate::theme::PLAYLIST_SIDEBAR_W + 24.0
+                app.effective_sidebar_width() + 24.0
             } else {
                 24.0
             }
             - if app.side_panel != crate::ui::state::SidePanel::None {
-                crate::theme::PANEL_W + 24.0
+                app.effective_side_panel_width() + 24.0
             } else {
                 0.0
             };

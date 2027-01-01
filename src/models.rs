@@ -462,6 +462,14 @@ fn default_true() -> bool {
     true
 }
 
+fn default_sidebar_width() -> f32 {
+    crate::theme::PLAYLIST_SIDEBAR_W
+}
+
+fn default_side_panel_width() -> f32 {
+    crate::theme::PANEL_W
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CastProtocol {
@@ -541,6 +549,10 @@ pub struct AppSettings {
     pub playlists_sidebar_open: bool,
     #[serde(default = "default_true")]
     pub autoplay_similar: bool,
+    #[serde(default = "default_sidebar_width")]
+    pub sidebar_width: f32,
+    #[serde(default = "default_side_panel_width")]
+    pub side_panel_width: f32,
 }
 
 impl Default for AppSettings {
@@ -569,6 +581,8 @@ impl Default for AppSettings {
             cast: CastSettings::default(),
             playlists_sidebar_open: true,
             autoplay_similar: true,
+            sidebar_width: crate::theme::PLAYLIST_SIDEBAR_W,
+            side_panel_width: crate::theme::PANEL_W,
         }
     }
 }

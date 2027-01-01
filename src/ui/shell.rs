@@ -12,9 +12,7 @@ use crate::discord::{
     DISCORD_DEV_PORTAL_URL, DiscordBotStatus, bot_invite_url, extract_app_id_from_token,
 };
 use crate::models::{CastProtocol, DiscordOutputMode, RepeatMode, format_time};
-use crate::theme::{
-    FS_BODY, FS_EYEBROW, FS_HEADING, FS_META, PANEL_W, PLAYER_H, Palette, TOPBAR_H,
-};
+use crate::theme::{FS_BODY, FS_EYEBROW, FS_HEADING, FS_META, PLAYER_H, Palette, TOPBAR_H};
 use crate::ui::fullscreen;
 use crate::ui::icons::{Icon, render_icon};
 use crate::ui::pages;
@@ -22,8 +20,8 @@ use crate::ui::scroll::smooth_scroll_container;
 use crate::ui::sidebar;
 use crate::ui::state::{
     CastMenuState, CastProbeHint, ContextMenuAction, DiscordMenuState, FocusZone, InputCursor,
-    ModalState, MusyncApp, PlaybackSource, PlaylistMenuAction, PlaylistSubmenuState, Route,
-    SidePanel,
+    ModalState, MusyncApp, PlaybackSource, PlaylistMenuAction, PlaylistSubmenuState, ResizingPane,
+    Route, SidePanel,
 };
 use crate::ui::widgets::{
     cover_tile, icon_btn, icon_btn_tip, make_tooltip, pill_btn, playing_wave, scrub_bar, seek_bar,
@@ -89,12 +87,23 @@ pub fn render_root(
                 });
             }
         })
+        .on_mouse_move({
+            let e = entity.clone();
+            move |ev, _, cx| {
+                e.update(cx, |a, cx| {
+                    if a.resizing_pane.is_some() {
+                        a.update_pane_resize(ev.position.x.into(), cx);
+                    }
+                });
+            }
+        })
         .on_mouse_up(MouseButton::Left, {
             let e = entity.clone();
             move |_, _, cx| {
                 e.update(cx, |a, cx| {
                     a.commit_seek_scrub(cx);
                     a.commit_volume_drag(cx);
+                    a.commit_pane_resize(cx);
                 });
             }
         })
@@ -104,6 +113,7 @@ pub fn render_root(
                 e.update(cx, |a, cx| {
                     a.commit_seek_scrub(cx);
                     a.commit_volume_drag(cx);
+                    a.commit_pane_resize(cx);
                 });
             }
         })
@@ -137,9 +147,16 @@ pub fn render_root(
                 .w_full()
                 .px(px(10.0))
                 .flex()
-                .gap(px(8.0))
                 .when(app.is_sidebar_inline(), |d| {
                     d.child(sidebar::render_playlist_sidebar(app, pal, cx))
+                        .child(render_pane_resize_handle(
+                            "resize-sidebar",
+                            ResizingPane::Sidebar,
+                            app.resizing_pane
+                                .is_some_and(|(p, _, _)| p == ResizingPane::Sidebar),
+                            pal,
+                            cx,
+                        ))
                 })
                 .child(
                     div()
@@ -158,7 +175,17 @@ pub fn render_root(
                             ),
                         ),
                 )
-                .when_some(side_panel, |d, sp| d.child(sp))
+                .when_some(side_panel, |d, sp| {
+                    d.child(render_pane_resize_handle(
+                        "resize-side-panel",
+                        ResizingPane::SidePanel,
+                        app.resizing_pane
+                            .is_some_and(|(p, _, _)| p == ResizingPane::SidePanel),
+                        pal,
+                        cx,
+                    ))
+                    .child(sp)
+                })
                 .when(!app.is_sidebar_inline() && app.narrow_sidebar_open, |d| {
                     let close_scrim_e = entity.clone();
                     d.child(
@@ -199,6 +226,26 @@ pub fn render_root(
             d.child(render_casting_banner(app, pal, &dev, cx))
         })
         .child(player_bar);
+
+    if app.resizing_pane.is_some() {
+        let move_e = entity.clone();
+        let up_e = entity.clone();
+        root = root.child(
+            div()
+                .id("pane-resize-scrim")
+                .absolute()
+                .inset_0()
+                .cursor(gpui::CursorStyle::ResizeLeftRight)
+                .on_mouse_move(move |ev, _, cx| {
+                    cx.stop_propagation();
+                    move_e.update(cx, |a, cx| a.update_pane_resize(ev.position.x.into(), cx));
+                })
+                .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    up_e.update(cx, |a, cx| a.commit_pane_resize(cx));
+                }),
+        );
+    }
 
     if app.spotlight_open && !app.search_query.trim().is_empty() && !app.fullscreen {
         root = root.child(render_search_spotlight(app, pal, cx));
@@ -1380,11 +1427,59 @@ fn render_player_bar(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
         .into_any_element()
 }
 
+fn render_pane_resize_handle(
+    id: &'static str,
+    pane: ResizingPane,
+    active: bool,
+    pal: Palette,
+    cx: &mut Context<MusyncApp>,
+) -> AnyElement {
+    let entity = cx.entity().clone();
+    let bar_color = if active {
+        Palette::alpha(pal.primary, 0.9)
+    } else {
+        Palette::alpha(pal.border, 0.0)
+    };
+    let hover_bar_color = if active {
+        Palette::alpha(pal.primary, 0.95)
+    } else {
+        Palette::alpha(pal.muted, 0.55)
+    };
+    div()
+        .id(id)
+        .w(px(8.0))
+        .h_full()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor(gpui::CursorStyle::ResizeLeftRight)
+        .group(id)
+        .on_mouse_down(MouseButton::Left, move |ev, _, cx| {
+            cx.stop_propagation();
+            if ev.click_count >= 2 {
+                entity.update(cx, |a, cx| a.reset_pane_width(pane, cx));
+            } else {
+                let x: f32 = ev.position.x.into();
+                entity.update(cx, |a, cx| a.start_pane_resize(pane, x, cx));
+            }
+        })
+        .child(
+            div()
+                .w(px(2.0))
+                .h(px(48.0))
+                .rounded(px(999.0))
+                .bg(bar_color)
+                .group_hover(id, move |s| s.bg(hover_bar_color)),
+        )
+        .into_any_element()
+}
+
 fn render_side_panel(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> AnyElement {
     let entity = cx.entity().clone();
     let is_queue = app.side_panel == SidePanel::Queue;
 
-    let panel_w = PANEL_W.min((app.viewport_w * 0.42).max(220.0));
+    let panel_w = app.effective_side_panel_width();
     let mut panel = div()
         .w(px(panel_w))
         .h_full()

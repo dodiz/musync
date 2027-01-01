@@ -5,7 +5,7 @@ use gpui::{
 };
 use std::sync::Arc;
 
-use crate::theme::{FS_EYEBROW, FS_HEADING, FS_META, PLAYLIST_SIDEBAR_W, Palette};
+use crate::theme::{FS_EYEBROW, FS_HEADING, FS_META, Palette};
 use crate::ui::icons::{Icon, render_icon};
 use crate::ui::pages::DraggedTrack;
 use crate::ui::scroll::smooth_scroll_container;
@@ -80,7 +80,7 @@ pub fn render_playlist_sidebar(
     cx: &mut Context<MusyncApp>,
 ) -> AnyElement {
     let entity = cx.entity().clone();
-    let sidebar_w = PLAYLIST_SIDEBAR_W.min((app.viewport_w * 0.34).max(210.0));
+    let sidebar_w = app.effective_sidebar_width();
     let all_count = app.all_playlists().len();
     let pls = app.visible_playlists();
     let active_route_pl = match &app.route {
