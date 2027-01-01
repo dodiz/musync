@@ -402,6 +402,7 @@ mod tests {
             album_title: "Live '91".into(),
             album_artist: "AC/DC".into(),
             release_date: None,
+            genre: None,
             track_number: Some(1),
             disc_number: Some(1),
             duration: 245.0,

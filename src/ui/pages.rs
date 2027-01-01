@@ -12,20 +12,16 @@ use crate::models::{
     AppFont, AppTheme, DiscordOutputMode, EQ_FREQS, NowPlayingPostMode, PlaylistOrigin,
     ReplayGainMode, SlashAccessMode, Track, format_bytes, format_time,
 };
-use crate::theme::{
-    FS_BODY, FS_EYEBROW, FS_HEADING, FS_META, FS_SECTION, FS_TITLE, PANEL_W, Palette,
-};
+use crate::theme::{FS_BODY, FS_EYEBROW, FS_META, FS_SECTION, FS_TITLE, Palette};
 use crate::ui::icons::{Icon, render_icon};
 use crate::ui::scroll::smooth_scroll_container;
 use crate::ui::shell::render_input_text;
 use crate::ui::sidebar::render_cover_mosaic;
-use crate::ui::state::{
-    FocusZone, LibraryTab, ModalState, MusyncApp, PlaybackSource, Route, SidePanel,
-};
+use crate::ui::state::{FocusZone, JumpBackInItem, ModalState, MusyncApp, PlaybackSource, Route};
 use crate::ui::undo::SettingCoalesceKey;
 use crate::ui::widgets::{
     DragGhost, cover_tile, empty_state, icon_btn, icon_btn_tip, make_tooltip, pill_btn,
-    playing_wave, primary_icon_btn_tip, seek_bar, toggle_switch,
+    playing_wave, seek_bar, toggle_switch,
 };
 
 #[derive(Clone, Debug)]
@@ -40,7 +36,7 @@ pub struct DraggedTrack {
 
 pub fn render_page(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> AnyElement {
     match app.route.clone() {
-        Route::Library => render_library(app, pal, cx),
+        Route::Library => render_home(app, pal, cx),
         Route::Playlist(id) => render_playlist_detail(app, pal, &id, cx),
         Route::Album(id) => render_album_detail(app, pal, &id, cx),
         Route::Artist(id) => render_artist_detail(app, pal, &id, cx),
@@ -72,176 +68,978 @@ fn page_header(
         )
 }
 
-fn render_library(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> AnyElement {
+fn render_home_album_card(
+    app: &mut MusyncApp,
+    album_idx: usize,
+    key_prefix: &str,
+    pal: Palette,
+    cx: &mut Context<MusyncApp>,
+) -> Option<AnyElement> {
+    let alb = app.library.albums.get(album_idx)?.clone();
+    let cover = app.covers.get_thumb(
+        alb.cover_track_id.as_deref(),
+        alb.sibling_cover_path.as_deref(),
+    );
     let entity = cx.entity().clone();
-    let track_count = app.library.tracks.len();
-    let album_count = app.library.albums.len();
-    let artist_count = app.library.artists.len();
-    let source_count = app.library.sources.len();
+    let nav_e = entity.clone();
+    let play_e = entity;
+    let nav_id = alb.id.clone();
+    let play_id = alb.id.clone();
+    let play_tracks = alb.tracks.clone();
+    let is_playing_this = app.is_source_playing(&PlaybackSource::Album(alb.id.clone()));
 
-    let mut tabs_row = div()
-        .flex_1()
-        .min_w_0()
+    Some(
+        div()
+            .id(format!("{key_prefix}-alb-{album_idx}"))
+            .w(px(164.0))
+            .flex_shrink_0()
+            .p(px(11.0))
+            .rounded(px(12.0))
+            .bg(pal.card)
+            .border_1()
+            .border_color(Palette::alpha(pal.border, 0.7))
+            .flex()
+            .flex_col()
+            .gap(px(9.0))
+            .cursor_pointer()
+            .hover(move |s| s.bg(pal.card_hover))
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                let id_c = nav_id.clone();
+                nav_e.update(cx, |a, cx| a.navigate(Route::Album(id_c), cx));
+            })
+            .child(
+                div()
+                    .relative()
+                    .w(px(140.0))
+                    .h(px(140.0))
+                    .child(cover_tile(cover, 140.0, 8.0, pal))
+                    .child(
+                        div()
+                            .id(format!("{key_prefix}-alb-play-{album_idx}"))
+                            .absolute()
+                            .right(px(6.0))
+                            .bottom(px(6.0))
+                            .w(px(32.0))
+                            .h(px(32.0))
+                            .rounded(px(999.0))
+                            .bg(pal.primary)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(Palette::alpha(pal.primary, 0.88)))
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                let src = PlaybackSource::Album(play_id.clone());
+                                let trs = play_tracks.clone();
+                                play_e.update(cx, |a, cx| a.toggle_or_play_source(src, trs, cx));
+                            })
+                            .child(render_icon(
+                                if is_playing_this {
+                                    Icon::PauseFilled
+                                } else {
+                                    Icon::PlayFilled
+                                },
+                                13.0,
+                                pal.primary_fg,
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .truncate()
+                            .text_size(px(FS_META))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(pal.fg)
+                            .child(alb.title),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .truncate()
+                            .text_size(px(FS_EYEBROW))
+                            .text_color(pal.muted)
+                            .child(alb.artist),
+                    ),
+            )
+            .into_any_element(),
+    )
+}
+
+fn render_home_track_card(
+    app: &mut MusyncApp,
+    track_idx: usize,
+    pal: Palette,
+    cx: &mut Context<MusyncApp>,
+) -> Option<AnyElement> {
+    let track = app.library.tracks.get(track_idx)?.clone();
+    let cover_key = track.cover_cache_key();
+    let cover = app
+        .covers
+        .get_thumb(cover_key.as_deref(), track.sibling_cover_path.as_deref());
+    let is_cur = app.current_track.as_ref().is_some_and(|c| c.id == track.id);
+    let is_playing_this = is_cur && app.playing;
+    let entity = cx.entity().clone();
+    let play_e = entity.clone();
+    let ctx_e = entity;
+    let t_play = track.clone();
+    let t_ctx = track.clone();
+    let track_artists = track.display_artists();
+
+    Some(
+        div()
+            .id(format!("home-recent-track-{track_idx}"))
+            .w(px(164.0))
+            .flex_shrink_0()
+            .p(px(11.0))
+            .rounded(px(12.0))
+            .bg(if is_cur { pal.card_hover } else { pal.card })
+            .border_1()
+            .border_color(if is_cur {
+                Palette::alpha(pal.primary, 0.75)
+            } else {
+                Palette::alpha(pal.border, 0.7)
+            })
+            .flex()
+            .flex_col()
+            .gap(px(9.0))
+            .cursor_pointer()
+            .hover(move |s| s.bg(pal.card_hover))
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                let tc = t_play.clone();
+                play_e.update(cx, |a, cx| {
+                    if a.current_track.as_ref().is_some_and(|c| c.id == tc.id) {
+                        a.toggle_play(cx);
+                    } else {
+                        a.play_single_track(tc, cx);
+                    }
+                });
+            })
+            .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
+                cx.stop_propagation();
+                let tc = t_ctx.clone();
+                let x: f32 = ev.position.x.into();
+                let y: f32 = ev.position.y.into();
+                ctx_e.update(cx, |a, cx| a.open_context_menu(x, y, tc, cx));
+            })
+            .child(
+                div()
+                    .relative()
+                    .w(px(140.0))
+                    .h(px(140.0))
+                    .child(cover_tile(cover, 140.0, 8.0, pal))
+                    .child(
+                        div()
+                            .absolute()
+                            .right(px(6.0))
+                            .bottom(px(6.0))
+                            .w(px(32.0))
+                            .h(px(32.0))
+                            .rounded(px(999.0))
+                            .bg(pal.primary)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(render_icon(
+                                if is_playing_this {
+                                    Icon::PauseFilled
+                                } else {
+                                    Icon::PlayFilled
+                                },
+                                13.0,
+                                pal.primary_fg,
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .truncate()
+                            .text_size(px(FS_META))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(if is_cur { pal.primary } else { pal.fg })
+                            .child(track.title),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .truncate()
+                            .text_size(px(FS_EYEBROW))
+                            .text_color(pal.muted)
+                            .child(track_artists),
+                    ),
+            )
+            .into_any_element(),
+    )
+}
+
+fn render_home_section_header(
+    title: &'static str,
+    badge: Option<&'static str>,
+    right_action: Option<AnyElement>,
+    pal: Palette,
+) -> gpui::Div {
+    div()
+        .w_full()
         .flex()
-        .flex_wrap()
         .items_center()
-        .gap(px(4.0));
-    for tab in LibraryTab::ALL {
-        let active = app.library_tab == tab;
-        let is_focused = active && app.focus_zone == FocusZone::Tabs;
-        let label = match tab {
-            LibraryTab::Tracks => format!("Tracks ({track_count})"),
-            LibraryTab::Albums => format!("Albums ({album_count})"),
-            LibraryTab::Artists => format!("Artists ({artist_count})"),
-            LibraryTab::Sources => format!("Sources ({source_count})"),
-        };
-        let e = entity.clone();
-        tabs_row = tabs_row.child(
+        .justify_between()
+        .gap(px(12.0))
+        .child(
             div()
-                .p(px(2.0))
-                .rounded(px(10.0))
-                .border_2()
-                .border_color(if is_focused {
-                    Palette::alpha(pal.primary, 1.0)
-                } else {
-                    Palette::alpha(pal.primary, 0.0)
-                })
+                .flex()
+                .items_center()
+                .gap(px(8.0))
                 .child(
                     div()
-                        .id(format!("lib-tab-{}", tab.label()))
-                        .px(px(14.0))
-                        .py(px(7.0))
-                        .rounded(px(8.0))
-                        .bg(if active {
-                            Palette::alpha(pal.primary, 1.0)
-                        } else {
-                            Palette::alpha(pal.card, 1.0)
-                        })
-                        .border_1()
-                        .border_color(if active {
-                            Palette::alpha(pal.primary, 1.0)
-                        } else {
-                            Palette::alpha(pal.border, 1.0)
-                        })
-                        .text_size(px(FS_META))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(if active { pal.primary_fg } else { pal.muted })
-                        .cursor_pointer()
-                        .hover(move |s| {
-                            if active {
-                                s
+                        .text_size(px(FS_SECTION))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(pal.fg)
+                        .child(title),
+                )
+                .when_some(badge, |d, b| {
+                    d.child(
+                        div()
+                            .px(px(7.0))
+                            .py(px(2.0))
+                            .rounded(px(999.0))
+                            .bg(Palette::alpha(pal.primary, 0.14))
+                            .text_size(px(11.0))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(pal.primary)
+                            .child(b),
+                    )
+                }),
+        )
+        .when_some(right_action, |d, el| d.child(el))
+}
+
+fn render_home(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> AnyElement {
+    let entity = cx.entity().clone();
+    let pad_x = if app.viewport_w < 700.0 { 16.0 } else { 28.0 };
+
+    if app.library.tracks.is_empty() {
+        let add_e = entity.clone();
+        let set_e = entity.clone();
+        let scroll_e = entity;
+        let onboarding = div()
+            .w_full()
+            .px(px(pad_x))
+            .py(px(56.0))
+            .flex()
+            .flex_col()
+            .items_center()
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(520.0))
+                    .p(px(28.0))
+                    .rounded(px(16.0))
+                    .bg(pal.card)
+                    .border_1()
+                    .border_color(pal.border)
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(14.0))
+                    .child(
+                        div()
+                            .w(px(54.0))
+                            .h(px(54.0))
+                            .rounded(px(14.0))
+                            .bg(Palette::alpha(pal.primary, 0.14))
+                            .border_1()
+                            .border_color(Palette::alpha(pal.primary, 0.3))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(render_icon(Icon::Music, 24.0, pal.primary)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FS_TITLE))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(pal.fg)
+                            .child(if app.scanning {
+                                "Scanning your library…"
                             } else {
-                                s.bg(pal.card_hover).text_color(pal.fg)
-                            }
-                        })
-                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                            e.update(cx, |a, cx| {
-                                a.focus_zone = FocusZone::Tabs;
-                                a.switch_library_tab(tab, cx);
-                                cx.notify();
-                            });
-                        })
-                        .child(label),
-                ),
+                                "Welcome to Musync"
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_center()
+                            .text_size(px(FS_BODY))
+                            .text_color(pal.muted)
+                            .child(if app.library.sources.is_empty() {
+                                "Add a local music folder or connect an OpenSubsonic / Navidrome server to populate Home and Spotlight Search."
+                            } else {
+                                "Your configured sources don't have any indexed tracks yet. Try rescanning or managing sources in Settings."
+                            }),
+                    )
+                    .child(
+                        div()
+                            .mt(px(4.0))
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .id("home-empty-add-source")
+                                    .h(px(36.0))
+                                    .px(px(16.0))
+                                    .rounded(px(999.0))
+                                    .bg(pal.primary)
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(7.0))
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(Palette::alpha(pal.primary, 0.88)))
+                                    .on_mouse_down(MouseButton::Left, move |ev, _, cx| {
+                                        cx.stop_propagation();
+                                        let x: f32 = ev.position.x.into();
+                                        let y: f32 = ev.position.y.into();
+                                        add_e.update(cx, |a, cx| {
+                                            a.open_add_source_menu(x, y + 8.0, cx)
+                                        });
+                                    })
+                                    .child(render_icon(Icon::Plus, 15.0, pal.primary_fg))
+                                    .child(
+                                        div()
+                                            .text_size(px(FS_META))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(pal.primary_fg)
+                                            .child("Add Music Source"),
+                                    ),
+                            )
+                            .child(pill_btn(
+                                "home-empty-settings",
+                                "Open Sources in Settings",
+                                false,
+                                pal,
+                                move |_, cx| {
+                                    set_e.update(cx, |a, cx| a.navigate(Route::Settings, cx));
+                                },
+                            )),
+                    ),
+            );
+        return smooth_scroll_container(
+            "home-scroll",
+            app.page_scroll.clone(),
+            app.page_spring.overscroll_y(),
+            onboarding,
+            move |ev, window, cx| {
+                cx.stop_propagation();
+                scroll_e.update(cx, |a, cx| {
+                    a.page_spring.on_wheel(&a.page_scroll, ev, window);
+                    cx.notify();
+                });
+            },
         );
     }
 
-    let has_query = !app.search_query.trim().is_empty();
-    let body = match app.library_tab {
-        LibraryTab::Tracks => {
-            let has_tracks = if has_query {
-                !app.search_track_hits.is_empty()
-            } else {
-                !app.library.tracks.is_empty()
-            };
-            if !has_tracks {
-                empty_state(
-                    if has_query {
-                        "No matching tracks"
-                    } else {
-                        "Your library is empty"
-                    },
-                    if has_query {
-                        "Try another search query."
-                    } else {
-                        "Add a local folder or OpenSubsonic server in the Sources tab to start indexing."
-                    },
-                    pal,
-                )
-                .into_any_element()
-            } else {
-                let backing = if has_query {
-                    TrackListBacking::LibraryHits(app.search_track_hits.clone())
-                } else {
-                    TrackListBacking::LibraryAll(app.library.tracks.len())
-                };
-                render_virtual_track_list_backing(app, pal, backing, cx)
-            }
-        }
-        LibraryTab::Albums => {
-            let indices = app.visible_album_indices();
-            render_album_grid(app, pal, indices, cx)
-        }
-        LibraryTab::Artists => {
-            let indices = app.visible_artist_indices();
-            render_artist_grid(app, pal, indices, cx)
-        }
-        LibraryTab::Sources => render_sources(app, pal, cx),
+    let active_genre = app.active_home_genre.clone();
+    let shuffle_count = if let Some(ref g) = active_genre {
+        let gl = g.to_lowercase();
+        app.library
+            .tracks
+            .iter()
+            .filter(|t| {
+                t.genre
+                    .as_deref()
+                    .is_some_and(|tg| tg.trim().to_lowercase() == gl)
+            })
+            .count()
+    } else {
+        app.library.tracks.len()
+    };
+    let shuffle_label = if let Some(ref g) = active_genre {
+        format!("Shuffle {g} ({shuffle_count})")
+    } else {
+        format!("Shuffle All ({shuffle_count})")
     };
 
-    let sel_bar = render_selection_bar(app, pal, cx);
-    let add_source_e = entity;
-    let show_add_source = app.library_tab == LibraryTab::Sources;
+    let shuf_e = entity.clone();
+    let recent_mix_e = entity.clone();
+    let sim_mix_e = entity.clone();
 
-    div()
-        .size_full()
-        .px(px(28.0))
-        .pt(px(14.0))
+    let header_row = div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(px(26.0))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(pal.fg)
+                        .child("Welcome back"),
+                )
+                .when_some(active_genre.clone(), |d, g| {
+                    d.child(
+                        div()
+                            .text_size(px(FS_EYEBROW))
+                            .text_color(pal.muted)
+                            .child(format!("Showing {g} · {shuffle_count} tracks")),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .id("home-shuffle-all")
+                        .h(px(34.0))
+                        .px(px(14.0))
+                        .rounded(px(999.0))
+                        .bg(pal.primary)
+                        .flex()
+                        .items_center()
+                        .gap(px(7.0))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(Palette::alpha(pal.primary, 0.88)))
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            shuf_e.update(cx, |a, cx| a.shuffle_all_library(cx));
+                        })
+                        .child(render_icon(Icon::Shuffle, 14.0, pal.primary_fg))
+                        .child(
+                            div()
+                                .text_size(px(FS_META))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(pal.primary_fg)
+                                .child(shuffle_label),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("home-recent-mix")
+                        .h(px(34.0))
+                        .px(px(13.0))
+                        .rounded(px(999.0))
+                        .bg(pal.card)
+                        .border_1()
+                        .border_color(pal.border)
+                        .flex()
+                        .items_center()
+                        .gap(px(7.0))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(pal.card_hover))
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            recent_mix_e.update(cx, |a, cx| a.play_recent_mix(cx));
+                        })
+                        .child(render_icon(Icon::PlayFilled, 12.0, pal.fg))
+                        .child(
+                            div()
+                                .text_size(px(FS_META))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(pal.fg)
+                                .child("Play Recent Mix"),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("home-instant-mix")
+                        .h(px(34.0))
+                        .px(px(13.0))
+                        .rounded(px(999.0))
+                        .bg(pal.card)
+                        .border_1()
+                        .border_color(pal.border)
+                        .flex()
+                        .items_center()
+                        .gap(px(7.0))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(pal.card_hover))
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            sim_mix_e.update(cx, |a, cx| a.start_home_instant_mix(cx));
+                        })
+                        .child(render_icon(Icon::Music, 13.0, pal.primary))
+                        .child(
+                            div()
+                                .text_size(px(FS_META))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(pal.fg)
+                                .child("Similar Mix"),
+                        ),
+                ),
+        );
+
+    let genre_bar = if !app.library.genres.is_empty() {
+        let mut strip = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.0));
+        let all_e = entity.clone();
+        strip = strip.child(pill_btn(
+            "home-genre-all",
+            "All",
+            active_genre.is_none(),
+            pal,
+            move |_, cx| {
+                all_e.update(cx, |a, cx| a.set_home_genre(None, cx));
+            },
+        ));
+        for (idx, (gname, _count)) in app.library.genres.iter().take(14).enumerate() {
+            let is_active = active_genre
+                .as_deref()
+                .is_some_and(|ag| ag.eq_ignore_ascii_case(gname));
+            let g_owned = gname.clone();
+            let e = entity.clone();
+            strip = strip.child(pill_btn(
+                format!("home-genre-{idx}"),
+                gname.clone(),
+                is_active,
+                pal,
+                move |_, cx| {
+                    let next = if is_active {
+                        None
+                    } else {
+                        Some(g_owned.clone())
+                    };
+                    e.update(cx, |a, cx| a.set_home_genre(next, cx));
+                },
+            ));
+        }
+        Some(strip)
+    } else {
+        None
+    };
+
+    let jump_items = app.home_shelves.jump_back_in.clone();
+    let jump_section = if !jump_items.is_empty() {
+        let inner_est = app.viewport_w
+            - if app.is_sidebar_inline() {
+                crate::theme::PLAYLIST_SIDEBAR_W + 24.0
+            } else {
+                24.0
+            }
+            - if app.side_panel != crate::ui::state::SidePanel::None {
+                crate::theme::PANEL_W + 24.0
+            } else {
+                0.0
+            };
+        let cols = if inner_est >= 820.0 {
+            3
+        } else if inner_est >= 520.0 {
+            2
+        } else {
+            1
+        };
+        let mut grid = div().w_full().flex().flex_col().gap(px(10.0));
+        for (row_idx, chunk) in jump_items.chunks(cols).enumerate() {
+            let mut row = div().w_full().flex().items_center().gap(px(10.0));
+            for (col_idx, item) in chunk.iter().enumerate() {
+                let card_idx = row_idx * cols + col_idx;
+                match item {
+                    JumpBackInItem::Playlist(pid) => {
+                        let Some(pl) = app.find_playlist(pid) else {
+                            continue;
+                        };
+                        let thumbs = app.playlist_covers(&pl);
+                        let tracks = app.playlist_tracks(pid);
+                        let is_playing =
+                            app.is_source_playing(&PlaybackSource::Playlist(pid.clone()));
+                        let nav_e = entity.clone();
+                        let play_e = entity.clone();
+                        let nav_id = pid.clone();
+                        let play_id = pid.clone();
+                        let sub = format!("{} tracks", pl.track_ids.len());
+                        row = row.child(
+                            div()
+                                .id(format!("home-jump-{card_idx}"))
+                                .flex_1()
+                                .min_w_0()
+                                .h(px(58.0))
+                                .pr(px(10.0))
+                                .rounded(px(10.0))
+                                .overflow_hidden()
+                                .bg(pal.card)
+                                .border_1()
+                                .border_color(Palette::alpha(pal.border, 0.7))
+                                .flex()
+                                .items_center()
+                                .gap(px(12.0))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(pal.card_hover))
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    let id_c = nav_id.clone();
+                                    nav_e.update(cx, |a, cx| a.navigate(Route::Playlist(id_c), cx));
+                                })
+                                .child(render_cover_mosaic(thumbs, 58.0, 0.0, 20.0, pal))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(px(FS_META))
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(pal.fg)
+                                                .child(pl.name),
+                                        )
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(px(FS_EYEBROW))
+                                                .text_color(pal.muted)
+                                                .child(sub),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .id(format!("home-jump-play-{card_idx}"))
+                                        .w(px(30.0))
+                                        .h(px(30.0))
+                                        .flex_shrink_0()
+                                        .rounded(px(999.0))
+                                        .bg(if is_playing {
+                                            Palette::alpha(pal.primary, 1.0)
+                                        } else {
+                                            Palette::alpha(pal.fg, 0.1)
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(pal.primary))
+                                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            let src = PlaybackSource::Playlist(play_id.clone());
+                                            let trs = tracks.clone();
+                                            play_e.update(cx, |a, cx| {
+                                                a.toggle_or_play_source(src, trs, cx)
+                                            });
+                                        })
+                                        .child(render_icon(
+                                            if is_playing {
+                                                Icon::PauseFilled
+                                            } else {
+                                                Icon::PlayFilled
+                                            },
+                                            12.0,
+                                            if is_playing { pal.primary_fg } else { pal.fg },
+                                        )),
+                                ),
+                        );
+                    }
+                    JumpBackInItem::Album(aid) => {
+                        let Some(&aidx) = app.library.album_by_id.get(aid) else {
+                            continue;
+                        };
+                        let alb = app.library.albums[aidx].clone();
+                        let cover = app.covers.get_thumb(
+                            alb.cover_track_id.as_deref(),
+                            alb.sibling_cover_path.as_deref(),
+                        );
+                        let is_playing = app.is_source_playing(&PlaybackSource::Album(aid.clone()));
+                        let nav_e = entity.clone();
+                        let play_e = entity.clone();
+                        let nav_id = aid.clone();
+                        let play_id = aid.clone();
+                        let tracks = alb.tracks.clone();
+                        row = row.child(
+                            div()
+                                .id(format!("home-jump-{card_idx}"))
+                                .flex_1()
+                                .min_w_0()
+                                .h(px(58.0))
+                                .pr(px(10.0))
+                                .rounded(px(10.0))
+                                .overflow_hidden()
+                                .bg(pal.card)
+                                .border_1()
+                                .border_color(Palette::alpha(pal.border, 0.7))
+                                .flex()
+                                .items_center()
+                                .gap(px(12.0))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(pal.card_hover))
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    let id_c = nav_id.clone();
+                                    nav_e.update(cx, |a, cx| a.navigate(Route::Album(id_c), cx));
+                                })
+                                .child(cover_tile(cover, 58.0, 0.0, pal))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(px(FS_META))
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(pal.fg)
+                                                .child(alb.title),
+                                        )
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(px(FS_EYEBROW))
+                                                .text_color(pal.muted)
+                                                .child(alb.artist),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .id(format!("home-jump-play-{card_idx}"))
+                                        .w(px(30.0))
+                                        .h(px(30.0))
+                                        .flex_shrink_0()
+                                        .rounded(px(999.0))
+                                        .bg(if is_playing {
+                                            Palette::alpha(pal.primary, 1.0)
+                                        } else {
+                                            Palette::alpha(pal.fg, 0.1)
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(pal.primary))
+                                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            let src = PlaybackSource::Album(play_id.clone());
+                                            let trs = tracks.clone();
+                                            play_e.update(cx, |a, cx| {
+                                                a.toggle_or_play_source(src, trs, cx)
+                                            });
+                                        })
+                                        .child(render_icon(
+                                            if is_playing {
+                                                Icon::PauseFilled
+                                            } else {
+                                                Icon::PlayFilled
+                                            },
+                                            12.0,
+                                            if is_playing { pal.primary_fg } else { pal.fg },
+                                        )),
+                                ),
+                        );
+                    }
+                }
+            }
+            for _ in chunk.len()..cols {
+                row = row.child(div().flex_1().min_w_0());
+            }
+            grid = grid.child(row);
+        }
+        Some(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(render_home_section_header("Jump Back In", None, None, pal))
+                .child(grid),
+        )
+    } else {
+        None
+    };
+
+    let recent_tracks = app.home_shelves.recently_played.clone();
+    let recent_section = if !recent_tracks.is_empty() {
+        let mut cards = div().w_full().flex().flex_wrap().gap(px(14.0));
+        for tidx in recent_tracks.into_iter().take(10) {
+            if let Some(card) = render_home_track_card(app, tidx, pal, cx) {
+                cards = cards.child(card);
+            }
+        }
+        Some(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(render_home_section_header(
+                    "Recently Played",
+                    None,
+                    None,
+                    pal,
+                ))
+                .child(cards),
+        )
+    } else {
+        None
+    };
+
+    let heavy_albums = app.home_shelves.heavy_rotation.clone();
+    let heavy_section = if !heavy_albums.is_empty() {
+        let mut cards = div().w_full().flex().flex_wrap().gap(px(14.0));
+        for aidx in heavy_albums.into_iter().take(10) {
+            if let Some(card) = render_home_album_card(app, aidx, "heavy", pal, cx) {
+                cards = cards.child(card);
+            }
+        }
+        Some(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(render_home_section_header(
+                    "Heavy Rotation",
+                    Some("Navidrome"),
+                    None,
+                    pal,
+                ))
+                .child(cards),
+        )
+    } else {
+        None
+    };
+
+    let added_albums = app.home_shelves.recently_added.clone();
+    let added_section = if !added_albums.is_empty() {
+        let mut cards = div().w_full().flex().flex_wrap().gap(px(14.0));
+        for aidx in added_albums.into_iter().take(10) {
+            if let Some(card) = render_home_album_card(app, aidx, "added", pal, cx) {
+                cards = cards.child(card);
+            }
+        }
+        Some(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(render_home_section_header(
+                    "Recently Added",
+                    None,
+                    None,
+                    pal,
+                ))
+                .child(cards),
+        )
+    } else {
+        None
+    };
+
+    let rediscover_albums = app.home_shelves.rediscover_albums.clone();
+    let rediscover_section = if !rediscover_albums.is_empty() {
+        let reroll_e = entity.clone();
+        let shuffle_picks_btn = div()
+            .id("home-shuffle-picks")
+            .h(px(28.0))
+            .px(px(11.0))
+            .rounded(px(999.0))
+            .bg(pal.card)
+            .border_1()
+            .border_color(pal.border)
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .cursor_pointer()
+            .hover(move |s| s.bg(pal.card_hover))
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                reroll_e.update(cx, |a, cx| a.shuffle_rediscover(cx));
+            })
+            .child(render_icon(Icon::Shuffle, 12.0, pal.muted))
+            .child(
+                div()
+                    .text_size(px(FS_EYEBROW))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(pal.fg)
+                    .child("Shuffle picks"),
+            )
+            .into_any_element();
+
+        let mut cards = div().w_full().flex().flex_wrap().gap(px(14.0));
+        for aidx in rediscover_albums.into_iter().take(10) {
+            if let Some(card) = render_home_album_card(app, aidx, "rediscover", pal, cx) {
+                cards = cards.child(card);
+            }
+        }
+        Some(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(render_home_section_header(
+                    "Rediscover Albums",
+                    None,
+                    Some(shuffle_picks_btn),
+                    pal,
+                ))
+                .child(cards),
+        )
+    } else {
+        None
+    };
+
+    let scroll_e = entity;
+    let body = div()
+        .w_full()
+        .px(px(pad_x))
+        .py(px(22.0))
+        .pb(px(36.0))
         .flex()
         .flex_col()
+        .items_center()
         .child(
             div()
                 .w_full()
-                .mt(px(10.0))
-                .mb(px(14.0))
+                .max_w(px(1080.0))
                 .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(12.0))
-                .child(tabs_row)
-                .when(show_add_source, |d| {
-                    d.child(primary_icon_btn_tip(
-                        "lib-add-source",
-                        Icon::Plus,
-                        pal,
-                        34.0,
-                        17.0,
-                        "Add Source",
-                        None,
-                        move |_, cx| {
-                            cx.stop_propagation();
-                            add_source_e.update(cx, |a, cx| {
-                                if a.add_source_menu.is_some() {
-                                    a.add_source_menu = None;
-                                    cx.notify();
-                                    return;
-                                }
-                                let side_w = if a.side_panel != SidePanel::None {
-                                    PANEL_W + 8.0
-                                } else {
-                                    0.0
-                                };
-                                let x = (a.viewport_w - side_w - 266.0).max(16.0);
-                                let y = 114.0;
-                                a.open_add_source_menu(x, y, cx);
-                            });
-                        },
-                    ))
-                }),
-        )
-        .when_some(sel_bar, |d, bar| d.child(bar))
-        .child(div().flex_1().min_h_0().w_full().child(body))
-        .into_any_element()
+                .flex_col()
+                .gap(px(24.0))
+                .child(header_row)
+                .when_some(genre_bar, |d, g| d.child(g))
+                .when_some(jump_section, |d, s| d.child(s))
+                .when_some(recent_section, |d, s| d.child(s))
+                .when_some(heavy_section, |d, s| d.child(s))
+                .when_some(added_section, |d, s| d.child(s))
+                .when_some(rediscover_section, |d, s| d.child(s)),
+        );
+
+    smooth_scroll_container(
+        "home-scroll",
+        app.page_scroll.clone(),
+        app.page_spring.overscroll_y(),
+        body,
+        move |ev, window, cx| {
+            cx.stop_propagation();
+            scroll_e.update(cx, |a, cx| {
+                a.page_spring.on_wheel(&a.page_scroll, ev, window);
+                cx.notify();
+            });
+        },
+    )
 }
 
 fn render_selection_bar(
@@ -335,22 +1133,6 @@ fn render_selection_bar(
 
 pub const TRACK_ROW_H: f32 = 56.0;
 
-enum TrackListBacking {
-    LibraryAll(usize),
-    LibraryHits(Vec<usize>),
-    Owned(Vec<Track>),
-}
-
-impl TrackListBacking {
-    fn len(&self) -> usize {
-        match self {
-            Self::LibraryAll(n) => *n,
-            Self::LibraryHits(h) => h.len(),
-            Self::Owned(v) => v.len(),
-        }
-    }
-}
-
 /// Virtualized track list with NO track numbers, matching user preference.
 fn render_virtual_track_list(
     app: &mut MusyncApp,
@@ -358,18 +1140,9 @@ fn render_virtual_track_list(
     tracks: Vec<Track>,
     cx: &mut Context<MusyncApp>,
 ) -> AnyElement {
-    render_virtual_track_list_backing(app, pal, TrackListBacking::Owned(tracks), cx)
-}
-
-fn render_virtual_track_list_backing(
-    app: &mut MusyncApp,
-    pal: Palette,
-    backing: TrackListBacking,
-    cx: &mut Context<MusyncApp>,
-) -> AnyElement {
     let show_album = app.viewport_w >= 860.0;
     let entity = cx.entity().clone();
-    let count = backing.len();
+    let count = tracks.len();
     let current_id = app.current_track.as_ref().map(|t| t.id.clone());
     let playback_active = app.playing;
     let content_focused = app.focus_zone == FocusZone::Content;
@@ -389,14 +1162,7 @@ fn render_virtual_track_list_backing(
         let mut row_pl_names: Vec<Vec<String>> = vec![Vec::new(); range.len()];
         entity.update(cx, |a, _| {
             for i in range.clone() {
-                let track_opt = match &backing {
-                    TrackListBacking::LibraryAll(_) => a.library.tracks.get(i).cloned(),
-                    TrackListBacking::LibraryHits(hits) => hits
-                        .get(i)
-                        .and_then(|&idx| a.library.tracks.get(idx).cloned()),
-                    TrackListBacking::Owned(v) => v.get(i).cloned(),
-                };
-                if let Some(t) = track_opt {
+                if let Some(t) = tracks.get(i).cloned() {
                     let cover_key = t.cover_cache_key();
                     row_covers.push(
                         a.covers
@@ -750,272 +1516,120 @@ fn render_virtual_track_list_backing(
         .into_any_element()
 }
 
-#[derive(Clone, Copy)]
-enum GridKind {
-    Album,
-    Artist,
-}
-
-#[derive(Clone)]
-struct GridCardData {
-    idx: usize,
-    id: String,
-    title: String,
-    subtitle: String,
-    cover: Option<std::sync::Arc<gpui::RenderImage>>,
-}
-
-fn render_virtual_grid(
-    app: &mut MusyncApp,
+fn render_sources_settings_body(
+    app: &MusyncApp,
     pal: Palette,
-    indices: Vec<usize>,
-    kind: GridKind,
     cx: &mut Context<MusyncApp>,
-) -> AnyElement {
+) -> gpui::Div {
     let entity = cx.entity().clone();
-    if indices.is_empty() {
-        let has_query = !app.search_query.trim().is_empty();
-        let (empty_match, empty_all, empty_hint) = match kind {
-            GridKind::Album => (
-                "No matching albums",
-                "No albums yet",
-                "Add a local folder or OpenSubsonic server in Sources to index albums.",
-            ),
-            GridKind::Artist => (
-                "No matching artists",
-                "No artists yet",
-                "Add a local folder or OpenSubsonic server in Sources to index artists.",
-            ),
-        };
-        return empty_state(
-            if has_query { empty_match } else { empty_all },
-            if has_query {
-                "Try another search query."
-            } else {
-                empty_hint
-            },
-            pal,
-        )
-        .into_any_element();
-    }
+    let add_e = entity.clone();
+    let rescan_e = entity.clone();
+    let sources = app.visible_sources();
 
-    let cols = app.grid_columns().max(1);
-    let row_count = indices.len().div_ceil(cols);
-    let (list_id, row_h, card_h) = match kind {
-        GridKind::Album => ("album-grid", 238.0, 222.0),
-        GridKind::Artist => ("artist-grid", 232.0, 216.0),
-    };
-    let content_focused = app.focus_zone == FocusZone::Content;
-    let active_idx = app.active_index;
-    let scroll_handle = app.grid_scroll.clone();
-
-    let list_el = uniform_list(list_id, row_count, move |range, _window, cx| {
-        let vis_start = (range.start * cols).min(indices.len());
-        let vis_end = (range.end * cols).min(indices.len());
-        let mut items: Vec<Option<GridCardData>> =
-            Vec::with_capacity(vis_end.saturating_sub(vis_start));
-        entity.update(cx, |a, _| {
-            for &idx in &indices[vis_start..vis_end] {
-                let card = match kind {
-                    GridKind::Album => a.library.albums.get(idx).map(|alb| {
-                        let cover = a.covers.get_thumb(
-                            alb.cover_track_id.as_deref(),
-                            alb.sibling_cover_path.as_deref(),
-                        );
-                        GridCardData {
-                            idx,
-                            id: alb.id.clone(),
-                            title: alb.title.clone(),
-                            subtitle: alb.artist.clone(),
-                            cover,
-                        }
-                    }),
-                    GridKind::Artist => a.library.artists.get(idx).map(|art| {
-                        let cover = a.covers.get_thumb(
-                            art.cover_track_id.as_deref(),
-                            art.sibling_cover_path.as_deref(),
-                        );
-                        GridCardData {
-                            idx,
-                            id: art.id.clone(),
-                            title: art.name.clone(),
-                            subtitle: format!("{} tracks", art.tracks.len()),
-                            cover,
-                        }
-                    }),
-                };
-                items.push(card);
-            }
-        });
-
-        range
-            .map(|row_idx| {
-                let row_start = row_idx * cols;
-                let row_end = (row_start + cols).min(indices.len());
-                let scroll_e = entity.clone();
-                let mut row = div()
-                    .id(format!("{list_id}-row-{row_idx}"))
-                    .w_full()
-                    .h(px(row_h))
-                    .pb(px(16.0))
-                    .flex()
-                    .items_start()
-                    .gap(px(16.0))
-                    .on_scroll(move |ev, window, cx| {
-                        cx.stop_propagation();
-                        scroll_e.update(cx, |a, cx| {
-                            let base = a.grid_scroll.0.borrow().base_handle.clone();
-                            a.grid_spring.on_wheel(&base, ev, window);
-                            cx.notify();
-                        });
-                    });
-
-                for vis_idx in row_start..row_end {
-                    let local_i = vis_idx - vis_start;
-                    let Some(GridCardData {
-                        idx,
-                        id,
-                        title,
-                        subtitle,
-                        cover,
-                    }) = items[local_i].clone()
-                    else {
-                        continue;
-                    };
-                    let is_focused = content_focused && vis_idx == active_idx;
-                    let e = entity.clone();
-                    let is_artist = matches!(kind, GridKind::Artist);
-                    let card_id = if is_artist {
-                        format!("art-card-{idx}")
-                    } else {
-                        format!("alb-card-{idx}")
-                    };
-                    let cover_el = if is_artist {
-                        cover_tile(cover, 136.0, 68.0, pal)
-                    } else {
-                        cover_tile(cover, 152.0, 8.0, pal)
-                    };
-                    let text_box = div()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .when(is_artist, |d| d.items_center())
-                        .child(
-                            div()
-                                .w_full()
-                                .when(is_artist, |d| d.text_center())
-                                .truncate()
-                                .text_size(px(FS_META))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(pal.fg)
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .when(is_artist, |d| d.text_center())
-                                .truncate()
-                                .text_size(px(FS_EYEBROW))
-                                .text_color(pal.muted)
-                                .child(subtitle),
-                        );
-
-                    row = row.child(
-                        div()
-                            .id(card_id)
-                            .w(px(176.0))
-                            .h(px(card_h))
-                            .flex_shrink_0()
-                            .p(px(12.0))
-                            .rounded(px(12.0))
-                            .bg(if is_focused { pal.card_hover } else { pal.card })
-                            .border_1()
-                            .border_color(if is_focused {
-                                Palette::alpha(pal.primary, 1.0)
-                            } else {
-                                Palette::alpha(pal.border, 0.7)
-                            })
-                            .flex()
-                            .flex_col()
-                            .when(is_artist, |d| d.items_center())
-                            .gap(px(10.0))
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(pal.card_hover))
-                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                e.update(cx, |a, cx| {
-                                    let route = if is_artist {
-                                        Route::Artist(id.clone())
-                                    } else {
-                                        Route::Album(id.clone())
-                                    };
-                                    a.navigate(route, cx);
-                                });
-                            })
-                            .child(cover_el)
-                            .child(text_box),
-                    );
-                }
-                row
-            })
-            .collect()
-    })
-    .track_scroll(&scroll_handle)
-    .size_full();
-
-    div()
-        .size_full()
-        .overflow_hidden()
+    let header_actions = div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(10.0))
+        .pb(px(10.0))
         .child(
             div()
-                .size_full()
-                .mt(px(app.grid_spring.overscroll_y()))
-                .child(list_el),
+                .text_size(px(FS_EYEBROW))
+                .text_color(pal.muted)
+                .child("Local music folders and OpenSubsonic / Navidrome servers"),
         )
-        .into_any_element()
-}
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .when(!sources.is_empty(), |d| {
+                    d.child(pill_btn(
+                        "settings-sources-rescan",
+                        if app.scanning {
+                            "Scanning…"
+                        } else {
+                            "Rescan All"
+                        },
+                        false,
+                        pal,
+                        move |_, cx| {
+                            rescan_e.update(cx, |a, cx| a.rescan_all(true, cx));
+                        },
+                    ))
+                })
+                .child(
+                    div()
+                        .id("settings-add-source")
+                        .h(px(30.0))
+                        .px(px(12.0))
+                        .rounded(px(8.0))
+                        .bg(pal.primary)
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(Palette::alpha(pal.primary, 0.88)))
+                        .on_mouse_down(MouseButton::Left, move |ev, _, cx| {
+                            cx.stop_propagation();
+                            let x: f32 = ev.position.x.into();
+                            let y: f32 = ev.position.y.into();
+                            add_e.update(cx, |a, cx| {
+                                if a.add_source_menu.is_some() {
+                                    a.add_source_menu = None;
+                                    cx.notify();
+                                    return;
+                                }
+                                a.open_add_source_menu((x - 140.0).max(16.0), y + 8.0, cx);
+                            });
+                        })
+                        .child(render_icon(Icon::Plus, 14.0, pal.primary_fg))
+                        .child(
+                            div()
+                                .text_size(px(FS_EYEBROW))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(pal.primary_fg)
+                                .child("Add Source"),
+                        ),
+                ),
+        );
 
-fn render_album_grid(
-    app: &mut MusyncApp,
-    pal: Palette,
-    indices: Vec<usize>,
-    cx: &mut Context<MusyncApp>,
-) -> AnyElement {
-    render_virtual_grid(app, pal, indices, GridKind::Album, cx)
-}
+    let mut cards = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .child(header_actions);
 
-fn render_artist_grid(
-    app: &mut MusyncApp,
-    pal: Palette,
-    indices: Vec<usize>,
-    cx: &mut Context<MusyncApp>,
-) -> AnyElement {
-    render_virtual_grid(app, pal, indices, GridKind::Artist, cx)
-}
-
-fn render_sources(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> AnyElement {
-    let entity = cx.entity().clone();
-
-    let mut cards = div().flex().flex_col().gap(px(12.0)).pb(px(24.0));
-    let q_lower = app.search_query.trim().to_lowercase();
-    let sources = app.visible_sources();
     if sources.is_empty() {
-        cards = cards.child(empty_state(
-            if q_lower.is_empty() {
-                "No sources yet"
-            } else {
-                "No matching sources"
-            },
-            if q_lower.is_empty() {
-                "Click \"+\" to add a local music folder or connect an OpenSubsonic / Navidrome server."
-            } else {
-                "Try another search query."
-            },
-            pal,
-        ));
+        cards = cards.child(
+            div()
+                .w_full()
+                .py(px(20.0))
+                .px(px(16.0))
+                .rounded(px(10.0))
+                .bg(Palette::alpha(pal.fg, 0.03))
+                .border_1()
+                .border_color(Palette::alpha(pal.border, 0.6))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .text_size(px(FS_META))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(pal.fg)
+                        .child("No sources yet"),
+                )
+                .child(div().text_size(px(FS_EYEBROW)).text_color(pal.muted).child(
+                    "Click \"Add Source\" above to attach a local folder or connect Navidrome.",
+                )),
+        );
     } else {
-        for (vis_idx, src) in sources.into_iter().enumerate() {
-            let is_focused = app.focus_zone == FocusZone::Content && vis_idx == app.active_index;
+        for src in sources {
             let open_e = entity.clone();
             let scan_e = entity.clone();
             let edit_e = entity.clone();
@@ -1045,15 +1659,15 @@ fn render_sources(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) ->
             cards = cards.child(
                 div()
                     .w_full()
-                    .p(px(18.0))
-                    .rounded(px(12.0))
-                    .bg(if is_focused { pal.card_hover } else { pal.card })
+                    .p(px(14.0))
+                    .rounded(px(10.0))
+                    .bg(Palette::alpha(pal.fg, 0.03))
                     .border_1()
-                    .border_color(if is_focused { pal.primary } else { pal.border })
+                    .border_color(Palette::alpha(pal.border, 0.7))
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(16.0))
+                    .gap(px(12.0))
                     .child(
                         div()
                             .id(format!("source-hdr-{}", src.id))
@@ -1061,28 +1675,26 @@ fn render_sources(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) ->
                             .min_w_0()
                             .flex()
                             .items_center()
-                            .gap(px(14.0))
+                            .gap(px(12.0))
                             .cursor_pointer()
                             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                 open_e.update(cx, |a, cx| {
-                                    a.switch_library_tab(LibraryTab::Tracks, cx);
-                                    a.focus_zone = FocusZone::Content;
-                                    cx.notify();
+                                    a.navigate(Route::Library, cx);
                                 });
                             })
                             .child(
                                 div()
-                                    .w(px(38.0))
-                                    .h(px(38.0))
+                                    .w(px(36.0))
+                                    .h(px(36.0))
                                     .flex_shrink_0()
-                                    .rounded(px(10.0))
+                                    .rounded(px(9.0))
                                     .bg(Palette::alpha(pal.primary, 0.12))
                                     .border_1()
                                     .border_color(Palette::alpha(pal.primary, 0.25))
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .child(render_icon(icon, 18.0, pal.primary)),
+                                    .child(render_icon(icon, 17.0, pal.primary)),
                             )
                             .child(
                                 div()
@@ -1090,7 +1702,7 @@ fn render_sources(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) ->
                                     .min_w_0()
                                     .flex()
                                     .flex_col()
-                                    .gap(px(4.0))
+                                    .gap(px(3.0))
                                     .child(
                                         div()
                                             .flex()
@@ -1099,7 +1711,7 @@ fn render_sources(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) ->
                                             .child(
                                                 div()
                                                     .truncate()
-                                                    .text_size(px(FS_HEADING))
+                                                    .text_size(px(FS_BODY))
                                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                                     .text_color(pal.fg)
                                                     .child(src.name.clone()),
@@ -1129,7 +1741,7 @@ fn render_sources(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) ->
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(px(6.0))
                             .child(pill_btn(
                                 format!("source-sync-{}", src.id),
                                 sync_label,
@@ -1176,20 +1788,7 @@ fn render_sources(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) ->
         }
     }
 
-    let scroll_e = entity;
-    smooth_scroll_container(
-        "sources-scroll",
-        app.page_scroll.clone(),
-        app.page_spring.overscroll_y(),
-        cards,
-        move |ev, window, cx| {
-            cx.stop_propagation();
-            scroll_e.update(cx, |a, cx| {
-                a.page_spring.on_wheel(&a.page_scroll, ev, window);
-                cx.notify();
-            });
-        },
-    )
+    cards
 }
 
 fn render_playlist_detail(
@@ -1831,9 +2430,23 @@ fn render_settings(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -
         ));
     }
 
+    let autoplay_e = entity.clone();
     let audio_body = div()
         .flex()
         .flex_col()
+        .child(settings_row(
+            "Autoplay Similar Songs",
+            "Automatically play a similar song when the queue ends outside playlists",
+            pal,
+            toggle_switch(
+                "st-autoplay",
+                app.settings.autoplay_similar,
+                pal,
+                move |_, cx| {
+                    autoplay_e.update(cx, |a, cx| a.toggle_autoplay_similar(cx));
+                },
+            ),
+        ))
         .child(settings_row(
             "ReplayGain",
             "Normalize loudness from tags",
@@ -2479,6 +3092,7 @@ fn render_settings(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -
                 .child(cast_saved_box),
         ));
 
+    let sources_body = render_sources_settings_body(app, pal, cx);
     let pad_x = if app.viewport_w < 700.0 { 16.0 } else { 28.0 };
     let scroll_e = cx.entity().clone();
     let content = div()
@@ -2521,6 +3135,7 @@ fn render_settings(app: &MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -
                                 .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
                         ),
                 )
+                .child(settings_card("Music Sources", pal, sources_body))
                 .child(settings_card("Appearance", pal, appearance))
                 .child(settings_card("Audio & Playback", pal, audio_body))
                 .child(settings_card("Streaming & Cache", pal, streaming_body))

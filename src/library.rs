@@ -65,6 +65,15 @@ pub enum ScanEvent {
     },
 }
 
+pub struct SpotlightSlice {
+    pub track_indices: Vec<usize>,
+    pub total_tracks: usize,
+    pub album_indices: Vec<usize>,
+    pub total_albums: usize,
+    pub artist_indices: Vec<usize>,
+    pub total_artists: usize,
+}
+
 pub struct LibrarySnapshot {
     pub sources: Vec<Source>,
     pub tracks: Vec<Track>,
@@ -74,6 +83,12 @@ pub struct LibrarySnapshot {
     pub artists: Vec<Artist>,
     pub artist_by_id: HashMap<String, usize>,
     pub source_playlists: Vec<Playlist>,
+    /// Top genres sorted descending by track count: `(display_genre, track_count)`.
+    pub genres: Vec<(String, usize)>,
+    /// Canonical lowercase genre list per `album.id` for fast Home genre filtering.
+    pub album_genres: HashMap<String, Vec<String>>,
+    /// Indices into `albums` sorted descending by newest track `last_modified`.
+    pub recently_added_albums: Vec<usize>,
 }
 
 impl LibrarySnapshot {
@@ -206,6 +221,54 @@ impl LibrarySnapshot {
 
         source_playlists.sort_by_key(|a| a.name.to_lowercase());
 
+        // Aggregate genre counts (case-insensitive, keeping first-seen display casing)
+        let mut genre_counts: HashMap<String, (String, usize)> = HashMap::new();
+        for t in &tracks {
+            if let Some(g) = t.genre.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let key = g.to_lowercase();
+                let entry = genre_counts
+                    .entry(key)
+                    .or_insert_with(|| (g.to_string(), 0));
+                entry.1 += 1;
+            }
+        }
+        let mut genres: Vec<(String, usize)> = genre_counts.into_values().collect();
+        genres.sort_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
+        });
+
+        let mut album_genres: HashMap<String, Vec<String>> = HashMap::with_capacity(albums.len());
+        let mut album_recency: Vec<(usize, i64)> = Vec::with_capacity(albums.len());
+        for (idx, a) in albums.iter().enumerate() {
+            let mut gset: Vec<String> = Vec::new();
+            let mut max_mod = i64::MIN;
+            for t in &a.tracks {
+                if t.last_modified > max_mod {
+                    max_mod = t.last_modified;
+                }
+                if let Some(g) = t.genre.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    let key = g.to_lowercase();
+                    if !gset.contains(&key) {
+                        gset.push(key);
+                    }
+                }
+            }
+            if !gset.is_empty() {
+                album_genres.insert(a.id.clone(), gset);
+            }
+            album_recency.push((idx, max_mod));
+        }
+        album_recency.sort_by(|(ia, ma), (ib, mb)| {
+            mb.cmp(ma).then_with(|| {
+                albums[*ia]
+                    .title
+                    .to_lowercase()
+                    .cmp(&albums[*ib].title.to_lowercase())
+            })
+        });
+        let recently_added_albums: Vec<usize> = album_recency.into_iter().map(|(i, _)| i).collect();
+
         Self {
             sources,
             tracks,
@@ -215,7 +278,135 @@ impl LibrarySnapshot {
             artists,
             artist_by_id,
             source_playlists,
+            genres,
+            album_genres,
+            recently_added_albums,
         }
+    }
+
+    pub fn search_spotlight(
+        &self,
+        query: &str,
+        max_tracks: usize,
+        max_albums: usize,
+        max_artists: usize,
+    ) -> SpotlightSlice {
+        let (tracks, albums, artists) = self.search(query);
+        let total_tracks = tracks.len();
+        let total_albums = albums.len();
+        let total_artists = artists.len();
+        SpotlightSlice {
+            track_indices: tracks.into_iter().take(max_tracks).collect(),
+            total_tracks,
+            album_indices: albums.into_iter().take(max_albums).collect(),
+            total_albums,
+            artist_indices: artists.into_iter().take(max_artists).collect(),
+            total_artists,
+        }
+    }
+
+    pub fn album_matches_genre(&self, album_id: &str, genre_lower: &str) -> bool {
+        self.album_genres
+            .get(album_id)
+            .is_some_and(|gs| gs.iter().any(|g| g == genre_lower))
+    }
+
+    pub fn pick_similar_tracks(
+        &self,
+        seed: &Track,
+        exclude_ids: &HashSet<String>,
+        recent_artists: &[String],
+        limit: usize,
+        salt: u64,
+    ) -> Vec<Track> {
+        if limit == 0 || self.tracks.is_empty() {
+            return Vec::new();
+        }
+        let seed_genre = seed
+            .genre
+            .as_deref()
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty());
+        let seed_artists: HashSet<String> = seed
+            .artists
+            .iter()
+            .map(|a| a.trim().to_lowercase())
+            .filter(|s| !s.is_empty() && s != "unknown artist")
+            .collect();
+        let seed_year = parse_track_year(seed.release_date.as_deref());
+        let recent_artist_set: HashSet<String> = recent_artists
+            .iter()
+            .map(|a| a.trim().to_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        let mut scored: Vec<(i64, usize)> = Vec::new();
+        for (idx, cand) in self.tracks.iter().enumerate() {
+            if cand.id == seed.id || exclude_ids.contains(&cand.id) {
+                continue;
+            }
+            let mut score: i64 = 0;
+
+            if let (Some(sg), Some(cg)) = (
+                seed_genre.as_deref(),
+                cand.genre
+                    .as_deref()
+                    .map(|s| s.trim().to_lowercase())
+                    .filter(|s| !s.is_empty()),
+            ) && sg == cg
+            {
+                score += 40;
+            }
+
+            let shared_artist = cand.artists.iter().any(|a| {
+                let lower = a.trim().to_lowercase();
+                !lower.is_empty() && seed_artists.contains(&lower)
+            });
+            if shared_artist {
+                score += 30;
+            }
+
+            if cand.album_id == seed.album_id {
+                score += 18;
+            }
+
+            if let (Some(sy), Some(cy)) =
+                (seed_year, parse_track_year(cand.release_date.as_deref()))
+            {
+                let diff = (sy - cy).abs();
+                if diff <= 3 {
+                    score += 12;
+                } else if diff <= 8 {
+                    score += 6;
+                }
+            }
+
+            if seed.duration > 0.0 && cand.duration > 0.0 {
+                let dur_diff = (seed.duration - cand.duration).abs();
+                if dur_diff <= 45.0 {
+                    score += 6;
+                } else if dur_diff >= 900.0 {
+                    // Avoid jumping from a normal song into a 30+ min mix/podcast
+                    score -= 18;
+                }
+            }
+
+            let cand_artist_lower = cand.artist.trim().to_lowercase();
+            if !cand_artist_lower.is_empty() && recent_artist_set.contains(&cand_artist_lower) {
+                score -= 25;
+            }
+
+            // Deterministic tie-breaker so repeated plays don't bounce A <-> B forever
+            let tie = (fnv1a_pair(&seed.id, &cand.id, salt) % 7) as i64;
+            scored.push((score * 10 + tie, idx));
+        }
+
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        scored
+            .into_iter()
+            .take(limit)
+            .map(|(_, idx)| self.tracks[idx].clone())
+            .collect()
     }
 
     pub fn search(&self, query: &str) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
@@ -455,6 +646,7 @@ fn read_track_tags(
         album_title: "Unknown Album".to_string(),
         album_artist: "Unknown Artist".to_string(),
         release_date: None,
+        genre: None,
         track_number: None,
         disc_number: None,
         duration: 0.0,
@@ -500,6 +692,17 @@ fn read_track_tags(
                 && !date.trim().is_empty()
             {
                 track.release_date = Some(date.trim().to_string());
+            }
+            if let Some(g) = tag.genre() {
+                let primary = g
+                    .as_ref()
+                    .split([';', '/', ','])
+                    .next()
+                    .unwrap_or("")
+                    .trim();
+                if !primary.is_empty() {
+                    track.genre = Some(primary.to_string());
+                }
             }
             if let Some(aa) = tag.get_string(lofty::tag::ItemKey::AlbumArtist)
                 && !aa.trim().is_empty()
@@ -946,5 +1149,166 @@ pub fn make_subsonic_source(
         added_at: now_ms(),
         track_count: 0,
         last_synced_at: None,
+    }
+}
+
+fn parse_track_year(raw: Option<&str>) -> Option<i32> {
+    let s = raw?.trim();
+    if s.len() < 4 {
+        return None;
+    }
+    s[..4]
+        .parse::<i32>()
+        .ok()
+        .filter(|&y| (1900..=2100).contains(&y))
+}
+
+fn fnv1a_pair(a: &str, b: &str, salt: u64) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325 ^ salt.wrapping_mul(0x9e3779b97f4a7c15);
+    for byte in a.bytes().chain([0xff]).chain(b.bytes()) {
+        h ^= byte as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[allow(clippy::too_many_arguments)]
+    fn mk_test_track(
+        id: &str,
+        title: &str,
+        artist: &str,
+        album: &str,
+        genre: Option<&str>,
+        year: Option<&str>,
+        duration: f64,
+        last_modified: i64,
+    ) -> Track {
+        Track {
+            id: id.into(),
+            source_id: "src-1".into(),
+            source_name: "Local".into(),
+            relative_path: format!("{id}.mp3"),
+            file_path: format!("/music/{id}.mp3"),
+            dir_path: String::new(),
+            size: 1000,
+            last_modified,
+            title: title.into(),
+            artist: artist.into(),
+            artists: vec![artist.into()],
+            album_id: format!("album:{}::{}", artist.to_lowercase(), album.to_lowercase()),
+            album_title: album.into(),
+            album_artist: artist.into(),
+            release_date: year.map(ToString::to_string),
+            genre: genre.map(ToString::to_string),
+            track_number: Some(1),
+            disc_number: Some(1),
+            duration,
+            replay_gain: None,
+            lyrics: None,
+            lrc_path: None,
+            has_embedded_cover: false,
+            sibling_cover_path: None,
+            remote_id: None,
+            remote_cover_id: None,
+            content_ext: Some("mp3".into()),
+        }
+    }
+
+    #[test]
+    fn spotlight_caps_and_genre_aggregation() {
+        let mut tracks = Vec::new();
+        for i in 0..10 {
+            tracks.push(mk_test_track(
+                &format!("t-{i}"),
+                &format!("Outer Track {i}"),
+                "Andrew Prahlow",
+                &format!("Outer Album {i}"),
+                Some(if i < 7 { "Soundtrack" } else { "Ambient" }),
+                Some("2019"),
+                200.0,
+                i as i64 * 100,
+            ));
+        }
+        let snap = LibrarySnapshot::build(Vec::new(), tracks, Vec::new());
+        assert_eq!(
+            snap.genres,
+            vec![("Soundtrack".to_string(), 7), ("Ambient".to_string(), 3)]
+        );
+        // Newest album (last_modified = 900) appears first.
+        assert_eq!(
+            snap.albums[snap.recently_added_albums[0]].title,
+            "Outer Album 9"
+        );
+
+        let slice = snap.search_spotlight("outer", 6, 4, 4);
+        assert_eq!(slice.track_indices.len(), 6);
+        assert_eq!(slice.total_tracks, 10);
+        assert_eq!(slice.album_indices.len(), 4);
+        assert_eq!(slice.total_albums, 10);
+        assert_eq!(slice.artist_indices.len(), 0);
+    }
+
+    #[test]
+    fn similarity_scorer_prefers_genre_artist_and_avoids_excluded() {
+        let seed = mk_test_track(
+            "t-seed",
+            "Timber Hearth",
+            "Andrew Prahlow",
+            "Outer Wilds",
+            Some("Soundtrack"),
+            Some("2019"),
+            200.0,
+            10,
+        );
+        let best = mk_test_track(
+            "t-best",
+            "Travelers",
+            "Andrew Prahlow",
+            "Outer Wilds",
+            Some("Soundtrack"),
+            Some("2019"),
+            210.0,
+            20,
+        );
+        let same_genre = mk_test_track(
+            "t-genre",
+            "Greenpath",
+            "Christopher Larkin",
+            "Hollow Knight",
+            Some("Soundtrack"),
+            Some("2017"),
+            220.0,
+            30,
+        );
+        let long_mix = mk_test_track(
+            "t-long",
+            "Hogwarts Ambience",
+            "Unknown Artist",
+            "Ambient",
+            Some("Ambient"),
+            None,
+            10_800.0,
+            40,
+        );
+        let snap = LibrarySnapshot::build(
+            Vec::new(),
+            vec![seed.clone(), best.clone(), same_genre.clone(), long_mix],
+            Vec::new(),
+        );
+
+        let picks = snap.pick_similar_tracks(&seed, &HashSet::new(), &[], 3, 0);
+        assert_eq!(picks[0].id, "t-best");
+        assert_eq!(picks[1].id, "t-genre");
+        assert_eq!(picks[2].id, "t-long");
+
+        // Excluding t-best should immediately promote t-genre to #1.
+        let mut excl = HashSet::new();
+        excl.insert("t-best".to_string());
+        let picks2 = snap.pick_similar_tracks(&seed, &excl, &[], 2, 0);
+        assert_eq!(picks2[0].id, "t-genre");
     }
 }

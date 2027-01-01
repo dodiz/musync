@@ -387,6 +387,79 @@ impl SubsonicClient {
         )?;
         Ok(())
     }
+
+    fn fetch_album_list_keys(&self, list_type: &str, size: u32) -> Result<Vec<String>> {
+        let size_s = size.to_string();
+        let resp = self.get_json(
+            "getAlbumList2",
+            &[("type", list_type), ("size", &size_s), ("offset", "0")],
+        )?;
+        let list = resp.album_list2.map(|l| l.album).unwrap_or_default();
+        Ok(list
+            .into_iter()
+            .filter_map(|a| canonical_album_key_from_summary(&a))
+            .collect())
+    }
+
+    pub fn fetch_home_insights(&self) -> Result<SubsonicHomeInsights> {
+        let recent_album_ids = self.fetch_album_list_keys("recent", 16).unwrap_or_default();
+        let frequent_album_ids = self
+            .fetch_album_list_keys("frequent", 16)
+            .unwrap_or_default();
+        let newest_album_ids = self.fetch_album_list_keys("newest", 16).unwrap_or_default();
+        Ok(SubsonicHomeInsights {
+            recent_album_ids,
+            frequent_album_ids,
+            newest_album_ids,
+        })
+    }
+
+    pub fn get_similar_songs(&self, song_or_artist_id: &str, count: u32) -> Result<Vec<String>> {
+        let count_s = count.clamp(1, 200).to_string();
+        let resp = self.get_json(
+            "getSimilarSongs2",
+            &[("id", song_or_artist_id), ("count", &count_s)],
+        )?;
+        let songs = resp.similar_songs2.map(|s| s.song).unwrap_or_default();
+        Ok(songs.into_iter().map(|s| s.id).collect())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SubsonicHomeInsights {
+    /// Canonical album IDs (`album:<artist>::<title>`) in server order.
+    pub recent_album_ids: Vec<String>,
+    pub frequent_album_ids: Vec<String>,
+    pub newest_album_ids: Vec<String>,
+}
+
+fn normalize_primary_genre(raw: Option<&str>, list: Option<&[SubsonicGenreRef]>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| list.and_then(|v| v.iter().map(|g| g.name.trim()).find(|s| !s.is_empty())))
+        .map(|g| {
+            g.split([';', '/', ','])
+                .next()
+                .unwrap_or(g)
+                .trim()
+                .to_string()
+        })
+        .filter(|s| !s.is_empty())
+}
+
+fn canonical_album_key_from_summary(a: &SubsonicAlbumSummary) -> Option<String> {
+    let title = a.name.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+    let artist = a
+        .artist
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Unknown Artist");
+    Some(format!(
+        "album:{}::{}",
+        artist.to_lowercase(),
+        title.to_lowercase()
+    ))
 }
 
 fn is_local_or_lan_host(raw: &str) -> bool {
@@ -590,6 +663,8 @@ fn map_subsonic_song(
         album_title.to_lowercase()
     );
 
+    let genre = normalize_primary_genre(song.genre.as_deref(), song.genres.as_deref());
+
     Track {
         id: format!("subsonic:{}:{}", source.id, song.id),
         source_id: source.id.clone(),
@@ -610,6 +685,7 @@ fn map_subsonic_song(
         album_title,
         album_artist,
         release_date: song.year.filter(|&y| y > 0).map(|y| y.to_string()),
+        genre,
         track_number: song.track,
         disc_number: song.disc_number,
         duration: song.duration.unwrap_or(0.0),
@@ -651,6 +727,20 @@ struct SubsonicResponse {
     playlists: Option<SubsonicPlaylistsWrap>,
     #[serde(default)]
     playlist: Option<SubsonicPlaylistDetail>,
+    #[serde(rename = "similarSongs2", default)]
+    similar_songs2: Option<SubsonicSimilarSongs2>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SubsonicSimilarSongs2 {
+    #[serde(default)]
+    song: Vec<SubsonicSong>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SubsonicGenreRef {
+    #[serde(default)]
+    name: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -741,6 +831,10 @@ struct SubsonicSong {
     cover_art: Option<String>,
     #[serde(default)]
     created: Option<String>,
+    #[serde(default)]
+    genre: Option<String>,
+    #[serde(default)]
+    genres: Option<Vec<SubsonicGenreRef>>,
     #[serde(rename = "replayGain", default)]
     replay_gain: Option<SubsonicReplayGain>,
 }
@@ -923,5 +1017,63 @@ mod tests {
         }"#;
         let err = parse_subsonic_json(err_json).unwrap_err();
         assert!(err.to_string().contains("Wrong username or password"));
+    }
+
+    #[test]
+    fn parse_home_insights_and_similar_songs() {
+        let album_list_json = r#"{
+            "subsonic-response": {
+                "status": "ok",
+                "version": "1.16.1",
+                "albumList2": {
+                    "album": [
+                        {"id": "al-1", "name": "Outer Wilds", "artist": "Andrew Prahlow"},
+                        {"id": "al-2", "name": "Discovery", "artist": "Daft Punk"}
+                    ]
+                }
+            }
+        }"#;
+        let resp = parse_subsonic_json(album_list_json).unwrap();
+        let keys: Vec<String> = resp
+            .album_list2
+            .unwrap()
+            .album
+            .iter()
+            .filter_map(canonical_album_key_from_summary)
+            .collect();
+        assert_eq!(
+            keys,
+            vec![
+                "album:andrew prahlow::outer wilds".to_string(),
+                "album:daft punk::discovery".to_string()
+            ]
+        );
+
+        let sim_json = r#"{
+            "subsonic-response": {
+                "status": "ok",
+                "version": "1.16.1",
+                "similarSongs2": {
+                    "song": [
+                        {"id": "s-10", "title": "Timber Hearth", "genre": "Soundtrack"},
+                        {"id": "s-20", "title": "Travelers", "genres": [{"name": "Ambient"}]}
+                    ]
+                }
+            }
+        }"#;
+        let sim_resp = parse_subsonic_json(sim_json).unwrap();
+        let songs = sim_resp.similar_songs2.unwrap().song;
+        assert_eq!(songs.len(), 2);
+        assert_eq!(songs[0].id, "s-10");
+        assert_eq!(
+            normalize_primary_genre(songs[0].genre.as_deref(), songs[0].genres.as_deref())
+                .as_deref(),
+            Some("Soundtrack")
+        );
+        assert_eq!(
+            normalize_primary_genre(songs[1].genre.as_deref(), songs[1].genres.as_deref())
+                .as_deref(),
+            Some("Ambient")
+        );
     }
 }

@@ -65,11 +65,14 @@ pub fn render_root(
                 e.update(cx, |a, cx| {
                     if a.context_menu.take().is_some()
                         || a.playlist_menu.take().is_some()
-                        || a.tab_menu.take().is_some()
                         || a.add_source_menu.take().is_some()
                         || a.discord_menu.take().is_some()
                         || a.cast_menu.take().is_some()
                     {
+                        cx.notify();
+                    }
+                    if a.spotlight_open {
+                        a.spotlight_open = false;
                         cx.notify();
                     }
                     if a.search_focused || a.sidebar_pl_focused || a.playlist_filter_focused {
@@ -110,11 +113,14 @@ pub fn render_root(
                 e.update(cx, |a, cx| {
                     if a.context_menu.take().is_some()
                         || a.playlist_menu.take().is_some()
-                        || a.tab_menu.take().is_some()
                         || a.add_source_menu.take().is_some()
                         || a.discord_menu.take().is_some()
                         || a.cast_menu.take().is_some()
                     {
+                        cx.notify();
+                    }
+                    if a.spotlight_open {
+                        a.spotlight_open = false;
                         cx.notify();
                     }
                 });
@@ -194,6 +200,9 @@ pub fn render_root(
         })
         .child(player_bar);
 
+    if app.spotlight_open && !app.search_query.trim().is_empty() && !app.fullscreen {
+        root = root.child(render_search_spotlight(app, pal, cx));
+    }
     if let Some(menu) = app.context_menu.clone() {
         if !menu.direct_submenu {
             root = root.child(render_context_menu(app, pal, menu.clone(), cx));
@@ -204,9 +213,6 @@ pub fn render_root(
     }
     if let Some(pmenu) = app.playlist_menu.clone() {
         root = root.child(render_playlist_menu(app, pal, pmenu, cx));
-    }
-    if let Some(tmenu) = app.tab_menu.clone() {
-        root = root.child(render_tab_menu(app, pal, tmenu, cx));
     }
     if let Some(smenu) = app.add_source_menu.clone() {
         root = root.child(render_add_source_menu(app, pal, smenu, cx));
@@ -559,18 +565,13 @@ fn render_topbar(
         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
             cx.stop_propagation();
             search_e.update(cx, |a, cx| {
-                a.clear_text_focus();
-                a.focus_zone = FocusZone::Topbar;
-                a.topbar_index = 4;
-                a.search_focused = true;
-                a.search_input.focus_end(&a.search_query);
-                cx.notify();
+                a.open_spotlight(cx);
             });
         })
         .child(render_icon(Icon::Search, 15.0, pal.muted))
         .child(render_input_text(
             &app.search_query,
-            "Search library…",
+            "Search tracks, albums, artists, playlists…",
             app.search_input,
             app.search_focused,
             FS_META,
@@ -1396,21 +1397,40 @@ fn render_side_panel(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
         .gap(px(10.0));
 
     let clear_e = entity.clone();
+    let autoplay_e = entity.clone();
     panel = panel.child(
         div()
             .flex()
             .items_center()
             .justify_between()
+            .gap(px(6.0))
             .child(
                 div()
                     .text_size(px(FS_HEADING))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(if is_queue { "Queue" } else { "Lyrics" }),
             )
-            .when(is_queue && !app.queue.is_empty(), |d| {
-                d.child(pill_btn("q-clear", "Clear", false, pal, move |_, cx| {
-                    clear_e.update(cx, |a, cx| a.clear_queue(cx));
-                }))
+            .when(is_queue, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(pill_btn(
+                            "q-autoplay",
+                            "Autoplay",
+                            app.settings.autoplay_similar,
+                            pal,
+                            move |_, cx| {
+                                autoplay_e.update(cx, |a, cx| a.toggle_autoplay_similar(cx));
+                            },
+                        ))
+                        .when(!app.queue.is_empty(), |d2| {
+                            d2.child(pill_btn("q-clear", "Clear", false, pal, move |_, cx| {
+                                clear_e.update(cx, |a, cx| a.clear_queue(cx));
+                            }))
+                        }),
+                )
             }),
     );
 
@@ -1503,6 +1523,101 @@ fn render_side_panel(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                             e_rm.update(cx, |a, cx| a.remove_queue_at(i, cx));
                         },
                     )),
+            );
+        }
+        if app.is_autoplay_eligible()
+            && let Some(next_sim) = app.autoplay_next.clone()
+        {
+            let cover_key = next_sim.cover_cache_key();
+            let sim_cover = app
+                .covers
+                .get_thumb(cover_key.as_deref(), next_sim.sibling_cover_path.as_deref());
+            let play_sim_e = entity.clone();
+            let reroll_sim_e = entity.clone();
+            let sim_artists = next_sim.display_artists();
+            list = list.child(
+                div()
+                    .mt(px(8.0))
+                    .pt(px(8.0))
+                    .border_t_1()
+                    .border_color(Palette::alpha(pal.border, 0.7))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(pal.muted)
+                                    .child(if app.autoplay_fetching {
+                                        "AUTOPLAY · FINDING SIMILAR…"
+                                    } else {
+                                        "AUTOPLAY · NEXT SIMILAR"
+                                    }),
+                            )
+                            .child(icon_btn_tip(
+                                "q-autoplay-reroll",
+                                Icon::Shuffle,
+                                false,
+                                pal,
+                                22.0,
+                                12.0,
+                                "Pick another similar song",
+                                None,
+                                move |_, cx| {
+                                    cx.stop_propagation();
+                                    reroll_sim_e.update(cx, |a, cx| a.reroll_autoplay_next(cx));
+                                },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id("q-autoplay-next")
+                            .w_full()
+                            .px(px(8.0))
+                            .py(px(6.0))
+                            .rounded(px(8.0))
+                            .bg(Palette::alpha(pal.primary, 0.08))
+                            .border_1()
+                            .border_color(Palette::alpha(pal.primary, 0.25))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(Palette::alpha(pal.primary, 0.15)))
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                play_sim_e.update(cx, |a, cx| a.play_autoplay_next_now(cx));
+                            })
+                            .child(cover_tile(sim_cover, 32.0, 5.0, pal))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(FS_META))
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(pal.fg)
+                                            .child(next_sim.title),
+                                    )
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(FS_EYEBROW))
+                                            .text_color(pal.muted)
+                                            .child(sim_artists),
+                                    ),
+                            )
+                            .child(render_icon(Icon::PlayFilled, 11.0, pal.primary)),
+                    ),
             );
         }
         if app.queue.is_empty() {
@@ -1629,6 +1744,7 @@ fn context_menu_item_icon(action: &ContextMenuAction) -> Icon {
     match action {
         ContextMenuAction::PlayNext => Icon::SkipForwardFilled,
         ContextMenuAction::AddToQueue => Icon::Queue,
+        ContextMenuAction::StartSimilarMix => Icon::Shuffle,
         ContextMenuAction::AddToPlaylist => Icon::Plus,
         ContextMenuAction::GoToAlbum => Icon::Music,
         ContextMenuAction::GoToArtist => Icon::Lyrics,
@@ -1639,7 +1755,7 @@ fn context_menu_item_icon(action: &ContextMenuAction) -> Icon {
 fn context_menu_group(action: &ContextMenuAction) -> u8 {
     match action {
         ContextMenuAction::PlayNext | ContextMenuAction::AddToQueue => 0,
-        ContextMenuAction::AddToPlaylist => 1,
+        ContextMenuAction::StartSimilarMix | ContextMenuAction::AddToPlaylist => 1,
         ContextMenuAction::GoToAlbum | ContextMenuAction::GoToArtist => 2,
         ContextMenuAction::RemoveFromPlaylist(_) | ContextMenuAction::RemoveFromQueue(_) => 3,
     }
@@ -2151,76 +2267,460 @@ fn render_playlist_menu(
         .into_any_element()
 }
 
-fn render_tab_menu(
-    app: &MusyncApp,
+fn render_search_spotlight(
+    app: &mut MusyncApp,
     pal: Palette,
-    menu: crate::ui::state::TabMenuState,
     cx: &mut Context<MusyncApp>,
 ) -> AnyElement {
     let entity = cx.entity().clone();
-    let is_active = menu.active_index == 0;
-    let max_x = (app.viewport_w - 196.0).max(12.0);
-    let max_y = (app.viewport_h - 80.0).max(12.0);
+    let spot = app.spotlight.clone();
+    let active_idx = app
+        .spotlight_index
+        .min(spot.shown_count().saturating_sub(1));
+    let pop_w = (app.viewport_w - 24.0).clamp(280.0, 580.0);
+    let left_x = ((app.viewport_w - pop_w) * 0.5).max(12.0);
+    let max_body_h = (app.viewport_h - TOPBAR_H - PLAYER_H - 96.0).max(180.0);
+
+    let mut flat_idx: usize = 0;
+    let mut body = div()
+        .w_full()
+        .max_h(px(max_body_h))
+        .overflow_hidden()
+        .p(px(10.0))
+        .flex()
+        .flex_col()
+        .gap(px(10.0));
+
+    let section_label = |label: &'static str| {
+        div()
+            .px(px(6.0))
+            .text_size(px(10.0))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(pal.muted)
+            .child(label)
+    };
+
+    if spot.is_empty() {
+        body = body.child(
+            div()
+                .w_full()
+                .py(px(28.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .text_size(px(FS_META))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(pal.fg)
+                        .child(format!("No matches for \"{}\"", app.search_query.trim())),
+                )
+                .child(
+                    div()
+                        .text_size(px(FS_EYEBROW))
+                        .text_color(pal.muted)
+                        .child("Try searching a track title, artist, album, or playlist name."),
+                ),
+        );
+    } else {
+        // 1. Playlists
+        if !spot.playlists.is_empty() {
+            let mut sec = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(section_label("PLAYLISTS"));
+            for hit in &spot.playlists {
+                let idx = flat_idx;
+                flat_idx += 1;
+                let selected = idx == active_idx;
+                let thumbs = app
+                    .find_playlist(&hit.id)
+                    .map(|p| app.playlist_covers(&p))
+                    .unwrap_or_default();
+                let click_e = entity.clone();
+                let hover_e = entity.clone();
+                let sub = format!("{} tracks", hit.track_count);
+                sec = sec.child(
+                    div()
+                        .id(format!("spot-pl-{idx}"))
+                        .w_full()
+                        .px(px(8.0))
+                        .py(px(6.0))
+                        .rounded(px(8.0))
+                        .bg(if selected {
+                            Palette::alpha(pal.primary, 0.16)
+                        } else {
+                            Palette::alpha(pal.fg, 0.03)
+                        })
+                        .border_1()
+                        .border_color(if selected {
+                            Palette::alpha(pal.primary, 0.85)
+                        } else {
+                            Palette::alpha(pal.border, 0.5)
+                        })
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .cursor_pointer()
+                        .on_mouse_move(move |_, _, cx| {
+                            hover_e.update(cx, |a, cx| {
+                                if a.spotlight_index != idx {
+                                    a.spotlight_index = idx;
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            cx.stop_propagation();
+                            click_e.update(cx, |a, cx| a.activate_spotlight_entry(idx, cx));
+                        })
+                        .child(sidebar::render_cover_mosaic(thumbs, 32.0, 5.0, 14.0, pal))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(FS_META))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(pal.fg)
+                                .child(hit.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(FS_EYEBROW))
+                                .text_color(pal.muted)
+                                .child(sub),
+                        ),
+                );
+            }
+            body = body.child(sec);
+        }
+
+        // 2. Tracks
+        if !spot.tracks.is_empty() {
+            let show_album = pop_w >= 460.0;
+            let mut sec = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(3.0))
+                .child(section_label("TRACKS"));
+            for &tidx in &spot.tracks {
+                let idx = flat_idx;
+                flat_idx += 1;
+                let Some(track) = app.library.tracks.get(tidx).cloned() else {
+                    continue;
+                };
+                let selected = idx == active_idx;
+                let cover_key = track.cover_cache_key();
+                let cover = app
+                    .covers
+                    .get_thumb(cover_key.as_deref(), track.sibling_cover_path.as_deref());
+                let click_e = entity.clone();
+                let hover_e = entity.clone();
+                sec = sec.child(
+                    div()
+                        .id(format!("spot-tr-{idx}"))
+                        .w_full()
+                        .px(px(8.0))
+                        .py(px(6.0))
+                        .rounded(px(8.0))
+                        .bg(if selected {
+                            Palette::alpha(pal.primary, 0.16)
+                        } else {
+                            Palette::alpha(pal.card, 0.0)
+                        })
+                        .border_1()
+                        .border_color(if selected {
+                            Palette::alpha(pal.primary, 0.85)
+                        } else {
+                            Palette::alpha(pal.primary, 0.0)
+                        })
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .cursor_pointer()
+                        .on_mouse_move(move |_, _, cx| {
+                            hover_e.update(cx, |a, cx| {
+                                if a.spotlight_index != idx {
+                                    a.spotlight_index = idx;
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            cx.stop_propagation();
+                            click_e.update(cx, |a, cx| a.activate_spotlight_entry(idx, cx));
+                        })
+                        .child(cover_tile(cover, 34.0, 5.0, pal))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(FS_META))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(if selected { pal.primary } else { pal.fg })
+                                        .child(track.title.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(FS_EYEBROW))
+                                        .text_color(pal.muted)
+                                        .child(track.display_artists()),
+                                ),
+                        )
+                        .when(show_album, |d| {
+                            d.child(
+                                div()
+                                    .w(px(130.0))
+                                    .truncate()
+                                    .text_size(px(FS_EYEBROW))
+                                    .text_color(pal.muted)
+                                    .child(track.album_title.clone()),
+                            )
+                        })
+                        .child(
+                            div()
+                                .text_size(px(FS_EYEBROW))
+                                .text_color(pal.muted)
+                                .child(format_time(track.duration)),
+                        ),
+                );
+            }
+            body = body.child(sec);
+        }
+
+        // 3. Albums (2-up grid)
+        if !spot.albums.is_empty() {
+            let mut sec = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(5.0))
+                .child(section_label("ALBUMS"));
+            for chunk in spot.albums.chunks(2) {
+                let mut row = div().w_full().flex().items_center().gap(px(6.0));
+                for &aidx in chunk {
+                    let idx = flat_idx;
+                    flat_idx += 1;
+                    let Some(alb) = app.library.albums.get(aidx).cloned() else {
+                        continue;
+                    };
+                    let selected = idx == active_idx;
+                    let cover = app.covers.get_thumb(
+                        alb.cover_track_id.as_deref(),
+                        alb.sibling_cover_path.as_deref(),
+                    );
+                    let click_e = entity.clone();
+                    let hover_e = entity.clone();
+                    row = row.child(
+                        div()
+                            .id(format!("spot-alb-{idx}"))
+                            .flex_1()
+                            .min_w_0()
+                            .px(px(8.0))
+                            .py(px(6.0))
+                            .rounded(px(8.0))
+                            .bg(if selected {
+                                Palette::alpha(pal.primary, 0.16)
+                            } else {
+                                Palette::alpha(pal.fg, 0.03)
+                            })
+                            .border_1()
+                            .border_color(if selected {
+                                Palette::alpha(pal.primary, 0.85)
+                            } else {
+                                Palette::alpha(pal.border, 0.5)
+                            })
+                            .flex()
+                            .items_center()
+                            .gap(px(9.0))
+                            .cursor_pointer()
+                            .on_mouse_move(move |_, _, cx| {
+                                hover_e.update(cx, |a, cx| {
+                                    if a.spotlight_index != idx {
+                                        a.spotlight_index = idx;
+                                        cx.notify();
+                                    }
+                                });
+                            })
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                click_e.update(cx, |a, cx| a.activate_spotlight_entry(idx, cx));
+                            })
+                            .child(cover_tile(cover, 34.0, 5.0, pal))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(FS_META))
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(pal.fg)
+                                            .child(alb.title),
+                                    )
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(FS_EYEBROW))
+                                            .text_color(pal.muted)
+                                            .child(alb.artist),
+                                    ),
+                            ),
+                    );
+                }
+                if chunk.len() == 1 {
+                    row = row.child(div().flex_1().min_w_0());
+                }
+                sec = sec.child(row);
+            }
+            body = body.child(sec);
+        }
+
+        // 4. Artists
+        if !spot.artists.is_empty() {
+            let mut sec = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(section_label("ARTISTS"));
+            for &aridx in &spot.artists {
+                let idx = flat_idx;
+                flat_idx += 1;
+                let Some(art) = app.library.artists.get(aridx).cloned() else {
+                    continue;
+                };
+                let selected = idx == active_idx;
+                let cover = app.covers.get_thumb(
+                    art.cover_track_id.as_deref(),
+                    art.sibling_cover_path.as_deref(),
+                );
+                let click_e = entity.clone();
+                let hover_e = entity.clone();
+                sec = sec.child(
+                    div()
+                        .id(format!("spot-art-{idx}"))
+                        .w_full()
+                        .px(px(8.0))
+                        .py(px(6.0))
+                        .rounded(px(8.0))
+                        .bg(if selected {
+                            Palette::alpha(pal.primary, 0.16)
+                        } else {
+                            Palette::alpha(pal.fg, 0.03)
+                        })
+                        .border_1()
+                        .border_color(if selected {
+                            Palette::alpha(pal.primary, 0.85)
+                        } else {
+                            Palette::alpha(pal.border, 0.5)
+                        })
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .cursor_pointer()
+                        .on_mouse_move(move |_, _, cx| {
+                            hover_e.update(cx, |a, cx| {
+                                if a.spotlight_index != idx {
+                                    a.spotlight_index = idx;
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            cx.stop_propagation();
+                            click_e.update(cx, |a, cx| a.activate_spotlight_entry(idx, cx));
+                        })
+                        .child(cover_tile(cover, 30.0, 15.0, pal))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(FS_META))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(pal.fg)
+                                .child(art.name),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(FS_EYEBROW))
+                                .text_color(pal.muted)
+                                .child(format!("{} tracks", art.tracks.len())),
+                        ),
+                );
+            }
+            body = body.child(sec);
+        }
+    }
+
+    let summary = if spot.total_matches() > spot.shown_count() {
+        format!(
+            "Showing top {} of {} matches",
+            spot.shown_count(),
+            spot.total_matches()
+        )
+    } else if spot.shown_count() > 0 {
+        format!("{} matches", spot.shown_count())
+    } else {
+        String::new()
+    };
+
     div()
+        .id("search-spotlight")
         .absolute()
-        .left(px(menu.x.clamp(12.0, max_x)))
-        .top(px(menu.y.clamp(12.0, max_y)))
-        .w(px(184.0))
-        .p(px(5.0))
-        .rounded(px(12.0))
+        .left(px(left_x))
+        .top(px(TOPBAR_H + 4.0))
+        .w(px(pop_w))
+        .rounded(px(14.0))
         .bg(pal.card)
         .border_1()
-        .border_color(Palette::alpha(pal.border, 0.9))
+        .border_color(Palette::alpha(pal.border, 0.95))
         .shadow_lg()
         .flex()
         .flex_col()
-        .gap(px(1.0))
+        .overflow_hidden()
         .on_mouse_down(MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         })
         .on_mouse_down(MouseButton::Right, |_, _, cx| {
             cx.stop_propagation();
         })
+        .child(body)
         .child(
             div()
-                .id("tctx-new-pl")
                 .w_full()
-                .px(px(9.0))
-                .py(px(6.0))
-                .rounded(px(7.0))
-                .bg(if is_active {
-                    Palette::alpha(pal.primary, 0.16)
-                } else {
-                    Palette::alpha(pal.card, 0.0)
-                })
+                .px(px(12.0))
+                .py(px(8.0))
+                .border_t_1()
+                .border_color(Palette::alpha(pal.border, 0.7))
+                .bg(Palette::alpha(pal.bg, 0.45))
                 .flex()
                 .items_center()
-                .gap(px(9.0))
-                .text_size(px(FS_META))
-                .font_weight(if is_active {
-                    gpui::FontWeight::MEDIUM
-                } else {
-                    gpui::FontWeight::NORMAL
-                })
-                .text_color(pal.fg)
-                .cursor_pointer()
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    cx.stop_propagation();
-                    entity.update(cx, |a, cx| {
-                        a.activate_tab_menu_item(0, cx);
-                    });
-                })
-                .child(render_icon(
-                    Icon::Plus,
-                    14.0,
-                    if is_active { pal.primary } else { pal.muted },
-                ))
-                .child("New Playlist…"),
+                .justify_between()
+                .text_size(px(11.0))
+                .text_color(pal.muted)
+                .child("↑↓ Navigate · Enter Play/Open · Esc Close")
+                .child(summary),
         )
         .with_animation(
-            "tab-ctx-menu-in",
+            "spotlight-in",
             Animation::new(Duration::from_millis(130)).with_easing(ease_out_quint()),
-            move |d, t| d.opacity(t).mt(px((1.0 - t) * 5.0)),
+            move |d, t| d.opacity(t).mt(px((1.0 - t) * 4.0)),
         )
         .into_any_element()
 }

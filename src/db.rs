@@ -530,6 +530,24 @@ impl Store {
             .execute("DELETE FROM pinned WHERE id = ?1", params![id])?;
         Ok(())
     }
+
+    pub fn record_play(&self, track_id: &str, played_at: i64) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO history (track_id, played_at) VALUES (?1, ?2)",
+            params![track_id, played_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_recent_track_ids(&self, limit: usize) -> Result<Vec<(String, i64)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT track_id, played_at FROM history ORDER BY played_at DESC LIMIT ?1")?;
+        let rows = stmt.query_map(params![limit as i64], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
 }
 
 pub fn now_ms() -> i64 {
@@ -640,6 +658,28 @@ mod tests {
 
         store.delete_pin(&pin.id).unwrap();
         assert!(store.get_pinned().unwrap().is_empty());
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+    }
+
+    #[test]
+    fn history_records_and_returns_recent_order() {
+        let path = temp_db_path("history");
+        let store = Store::open(path.clone()).unwrap();
+        store.record_play("t1", 100).unwrap();
+        store.record_play("t2", 200).unwrap();
+        store.record_play("t3", 300).unwrap();
+        // Re-playing t1 moves it to the top instead of duplicating.
+        store.record_play("t1", 400).unwrap();
+
+        let recent = store.get_recent_track_ids(2).unwrap();
+        assert_eq!(recent, vec![("t1".into(), 400), ("t3".into(), 300)]);
+
+        let all = store.get_recent_track_ids(10).unwrap();
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[2], ("t2".into(), 200));
 
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(format!("{}-wal", path.display()));

@@ -811,6 +811,7 @@ mod tests {
             album_title: "Album".into(),
             album_artist: "Artist".into(),
             release_date: None,
+            genre: None,
             track_number: Some(1),
             disc_number: Some(1),
             duration: 10.0,

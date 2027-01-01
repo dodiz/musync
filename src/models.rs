@@ -143,6 +143,8 @@ pub struct Track {
     pub album_title: String,
     pub album_artist: String,
     pub release_date: Option<String>,
+    #[serde(default)]
+    pub genre: Option<String>,
     pub track_number: Option<u32>,
     pub disc_number: Option<u32>,
     pub duration: f64,
@@ -537,6 +539,8 @@ pub struct AppSettings {
     pub cast: CastSettings,
     #[serde(default = "default_true")]
     pub playlists_sidebar_open: bool,
+    #[serde(default = "default_true")]
+    pub autoplay_similar: bool,
 }
 
 impl Default for AppSettings {
@@ -564,6 +568,7 @@ impl Default for AppSettings {
             discord: DiscordSettings::default(),
             cast: CastSettings::default(),
             playlists_sidebar_open: true,
+            autoplay_similar: true,
         }
     }
 }

@@ -363,10 +363,17 @@ pub fn render_playlist_sidebar(
         .flex_col()
         .p(px(12.0))
         .gap(px(10.0))
-        .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
+        .on_mouse_down(MouseButton::Right, move |_, _, cx| {
             cx.stop_propagation();
             bg_e.update(cx, |a, cx| {
-                a.open_tab_menu(ev.position.x.into(), ev.position.y.into(), cx);
+                a.modal_input.reset();
+                a.modal_text_undo.clear();
+                a.modal = Some(crate::ui::state::ModalState::NewPlaylist {
+                    name: String::new(),
+                    tracks: Vec::new(),
+                    target_source_id: None,
+                });
+                cx.notify();
             });
         })
         .child(
