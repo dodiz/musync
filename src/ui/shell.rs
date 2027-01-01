@@ -1520,6 +1520,7 @@ fn render_side_panel(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncA
                         24.0,
                         14.0,
                         move |_, cx| {
+                            cx.stop_propagation();
                             e_rm.update(cx, |a, cx| a.remove_queue_at(i, cx));
                         },
                     )),
@@ -2342,6 +2343,8 @@ fn render_search_spotlight(
                     .unwrap_or_default();
                 let click_e = entity.clone();
                 let hover_e = entity.clone();
+                let rclick_e = entity.clone();
+                let pl_id_menu = hit.id.clone();
                 let sub = format!("{} tracks", hit.track_count);
                 sec = sec.child(
                     div()
@@ -2375,7 +2378,21 @@ fn render_search_spotlight(
                         })
                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                             cx.stop_propagation();
-                            click_e.update(cx, |a, cx| a.activate_spotlight_entry(idx, cx));
+                            click_e.update(cx, |a, cx| {
+                                a.context_menu = None;
+                                a.playlist_menu = None;
+                                a.activate_spotlight_entry(idx, cx);
+                            });
+                        })
+                        .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
+                            cx.stop_propagation();
+                            let x: f32 = ev.position.x.into();
+                            let y: f32 = ev.position.y.into();
+                            let pid = pl_id_menu.clone();
+                            rclick_e.update(cx, |a, cx| {
+                                a.spotlight_index = idx;
+                                a.open_spotlight_playlist_menu(x, y, pid, cx);
+                            });
                         })
                         .child(sidebar::render_cover_mosaic(thumbs, 32.0, 5.0, 14.0, pal))
                         .child(
@@ -2421,6 +2438,8 @@ fn render_search_spotlight(
                     .get_thumb(cover_key.as_deref(), track.sibling_cover_path.as_deref());
                 let click_e = entity.clone();
                 let hover_e = entity.clone();
+                let rclick_e = entity.clone();
+                let menu_track = track.clone();
                 sec = sec.child(
                     div()
                         .id(format!("spot-tr-{idx}"))
@@ -2453,7 +2472,21 @@ fn render_search_spotlight(
                         })
                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                             cx.stop_propagation();
-                            click_e.update(cx, |a, cx| a.activate_spotlight_entry(idx, cx));
+                            click_e.update(cx, |a, cx| {
+                                a.context_menu = None;
+                                a.playlist_menu = None;
+                                a.activate_spotlight_entry(idx, cx);
+                            });
+                        })
+                        .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
+                            cx.stop_propagation();
+                            let x: f32 = ev.position.x.into();
+                            let y: f32 = ev.position.y.into();
+                            let t = menu_track.clone();
+                            rclick_e.update(cx, |a, cx| {
+                                a.spotlight_index = idx;
+                                a.open_spotlight_track_menu(x, y, t, cx);
+                            });
                         })
                         .child(cover_tile(cover, 34.0, 5.0, pal))
                         .child(
@@ -2522,6 +2555,8 @@ fn render_search_spotlight(
                     );
                     let click_e = entity.clone();
                     let hover_e = entity.clone();
+                    let rclick_e = entity.clone();
+                    let alb_tracks = alb.tracks.clone();
                     row = row.child(
                         div()
                             .id(format!("spot-alb-{idx}"))
@@ -2555,7 +2590,21 @@ fn render_search_spotlight(
                             })
                             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                 cx.stop_propagation();
-                                click_e.update(cx, |a, cx| a.activate_spotlight_entry(idx, cx));
+                                click_e.update(cx, |a, cx| {
+                                    a.context_menu = None;
+                                    a.playlist_menu = None;
+                                    a.activate_spotlight_entry(idx, cx);
+                                });
+                            })
+                            .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
+                                cx.stop_propagation();
+                                let x: f32 = ev.position.x.into();
+                                let y: f32 = ev.position.y.into();
+                                let trs = alb_tracks.clone();
+                                rclick_e.update(cx, |a, cx| {
+                                    a.spotlight_index = idx;
+                                    a.open_spotlight_batch_menu(x, y, trs, cx);
+                                });
                             })
                             .child(cover_tile(cover, 34.0, 5.0, pal))
                             .child(
@@ -2694,8 +2743,16 @@ fn render_search_spotlight(
         .flex()
         .flex_col()
         .overflow_hidden()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-            cx.stop_propagation();
+        .on_mouse_down(MouseButton::Left, {
+            let dismiss_e = entity.clone();
+            move |_, _, cx| {
+                cx.stop_propagation();
+                dismiss_e.update(cx, |a, cx| {
+                    if a.context_menu.take().is_some() || a.playlist_menu.take().is_some() {
+                        cx.notify();
+                    }
+                });
+            }
         })
         .on_mouse_down(MouseButton::Right, |_, _, cx| {
             cx.stop_propagation();
@@ -2714,7 +2771,7 @@ fn render_search_spotlight(
                 .justify_between()
                 .text_size(px(11.0))
                 .text_color(pal.muted)
-                .child("↑↓ Navigate · Enter Play/Open · Esc Close")
+                .child("↑↓ Navigate · Enter Play/Open · Right-click Menu · Esc Close")
                 .child(summary),
         )
         .with_animation(

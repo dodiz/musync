@@ -1798,7 +1798,8 @@ impl MusyncApp {
             && self.settings.repeat == RepeatMode::Off
             && !matches!(self.playback_source, Some(PlaybackSource::Playlist(_)))
             && self.current_track.is_some()
-            && self.queue_index.is_some_and(|i| i + 1 >= self.queue.len())
+            && (self.queue.is_empty()
+                || self.queue_index.is_some_and(|i| i + 1 >= self.queue.len()))
     }
 
     pub fn maybe_prefetch_autoplay(&mut self, extra_exclude: Option<&str>, cx: &mut Context<Self>) {
@@ -2793,6 +2794,9 @@ impl MusyncApp {
 
     pub fn play_next(&mut self, cx: &mut Context<Self>) {
         if self.queue.is_empty() {
+            if self.is_autoplay_eligible() {
+                self.play_autoplay_or_pause(cx);
+            }
             return;
         }
         let next = if self.settings.repeat == RepeatMode::One
@@ -2810,40 +2814,7 @@ impl MusyncApp {
             } else if self.settings.repeat == RepeatMode::All {
                 0
             } else if self.is_autoplay_eligible() {
-                let next_track = self.autoplay_next.take().or_else(|| {
-                    let seed = self.current_track.as_ref()?;
-                    let excl = self.autoplay_exclude_ids(None);
-                    let recent_artists = self.recent_artist_names();
-                    self.library
-                        .pick_similar_tracks(seed, &excl, &recent_artists, 1, self.autoplay_salt)
-                        .into_iter()
-                        .next()
-                });
-                if let Some(t) = next_track {
-                    if let Some(cur_id) = self.current_track.as_ref().map(|x| x.id.clone())
-                        && self.play_history.last().map(String::as_str) != Some(cur_id.as_str())
-                    {
-                        self.play_history.push(cur_id);
-                        if self.play_history.len() > 200 {
-                            self.play_history.remove(0);
-                        }
-                    }
-                    self.autoplay_salt = self.autoplay_salt.wrapping_add(1);
-                    self.autoplay_next_seed_id = None;
-                    self.queue.push(t.clone());
-                    self.queue_index = Some(self.queue.len() - 1);
-                    self.playback_source = Some(PlaybackSource::Autoplay);
-                    self.load_and_play(t, true, cx);
-                    return;
-                }
-                if self.cast_ui.active_device.is_some() {
-                    self.cast.pause();
-                } else {
-                    self.audio.pause();
-                }
-                self.playing = false;
-                self.sync_desktop_meta(false);
-                cx.notify();
+                self.play_autoplay_or_pause(cx);
                 return;
             } else {
                 if self.cast_ui.active_device.is_some() {
@@ -2868,6 +2839,43 @@ impl MusyncApp {
         self.queue_index = Some(next);
         let t = self.queue[next].clone();
         self.load_and_play(t, true, cx);
+    }
+
+    fn play_autoplay_or_pause(&mut self, cx: &mut Context<Self>) {
+        let next_track = self.autoplay_next.take().or_else(|| {
+            let seed = self.current_track.as_ref()?;
+            let excl = self.autoplay_exclude_ids(None);
+            let recent_artists = self.recent_artist_names();
+            self.library
+                .pick_similar_tracks(seed, &excl, &recent_artists, 1, self.autoplay_salt)
+                .into_iter()
+                .next()
+        });
+        if let Some(t) = next_track {
+            if let Some(cur_id) = self.current_track.as_ref().map(|x| x.id.clone())
+                && self.play_history.last().map(String::as_str) != Some(cur_id.as_str())
+            {
+                self.play_history.push(cur_id);
+                if self.play_history.len() > 200 {
+                    self.play_history.remove(0);
+                }
+            }
+            self.autoplay_salt = self.autoplay_salt.wrapping_add(1);
+            self.autoplay_next_seed_id = None;
+            self.queue.push(t.clone());
+            self.queue_index = Some(self.queue.len() - 1);
+            self.playback_source = Some(PlaybackSource::Autoplay);
+            self.load_and_play(t, true, cx);
+            return;
+        }
+        if self.cast_ui.active_device.is_some() {
+            self.cast.pause();
+        } else {
+            self.audio.pause();
+        }
+        self.playing = false;
+        self.sync_desktop_meta(false);
+        cx.notify();
     }
 
     pub fn play_prev(&mut self, cx: &mut Context<Self>) {
@@ -3163,17 +3171,37 @@ impl MusyncApp {
             return;
         }
         let before = self.snapshot_queue();
-        self.queue.clear();
-        self.queue_index = None;
-        self.playback_source = None;
-        self.queue_active_index = 0;
-        self.autoplay_next = None;
-        self.autoplay_next_seed_id = None;
-        self.autoplay_fetching = false;
-        let after = self.snapshot_queue();
-        self.undo
-            .push("Clear queue", UndoAction::QueueChanged { before, after });
-        self.toast_undoable("Queue cleared");
+        let keep_current = self
+            .current_track
+            .clone()
+            .filter(|_| self.queue.len() > 1 || self.playback_source.is_some());
+        if let Some(cur) = keep_current {
+            self.queue = vec![cur];
+            self.queue_index = Some(0);
+            self.playback_source = None;
+            self.queue_active_index = 0;
+            self.autoplay_next = None;
+            self.autoplay_next_seed_id = None;
+            self.autoplay_fetching = false;
+            let after = self.snapshot_queue();
+            self.undo
+                .push("Clear up next", UndoAction::QueueChanged { before, after });
+            self.toast_undoable("Cleared upcoming queue");
+            self.maybe_prefetch_autoplay(None, cx);
+        } else {
+            self.queue.clear();
+            self.queue_index = None;
+            self.playback_source = None;
+            self.queue_active_index = 0;
+            self.autoplay_next = None;
+            self.autoplay_next_seed_id = None;
+            self.autoplay_fetching = false;
+            let after = self.snapshot_queue();
+            self.undo
+                .push("Clear queue", UndoAction::QueueChanged { before, after });
+            self.toast_undoable("Queue cleared");
+            self.maybe_prefetch_autoplay(None, cx);
+        }
         cx.notify();
     }
 
@@ -4434,6 +4462,79 @@ impl MusyncApp {
             active_index: 0,
             submenu: None,
             direct_submenu: false,
+        });
+        cx.notify();
+    }
+
+    pub fn open_spotlight_track_menu(
+        &mut self,
+        x: f32,
+        y: f32,
+        track: Track,
+        cx: &mut Context<Self>,
+    ) {
+        self.playlist_menu = None;
+        self.add_source_menu = None;
+        self.discord_menu = None;
+        self.cast_menu = None;
+        self.context_menu = Some(ContextMenuState {
+            x,
+            y,
+            batch_tracks: vec![track.clone()],
+            track,
+            playlist_id: None,
+            queue_index: None,
+            active_index: 0,
+            submenu: None,
+            direct_submenu: false,
+        });
+        cx.notify();
+    }
+
+    pub fn open_spotlight_batch_menu(
+        &mut self,
+        x: f32,
+        y: f32,
+        tracks: Vec<Track>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(first) = tracks.first().cloned() else {
+            return;
+        };
+        self.playlist_menu = None;
+        self.add_source_menu = None;
+        self.discord_menu = None;
+        self.cast_menu = None;
+        self.context_menu = Some(ContextMenuState {
+            x,
+            y,
+            track: first,
+            batch_tracks: tracks,
+            playlist_id: None,
+            queue_index: None,
+            active_index: 0,
+            submenu: None,
+            direct_submenu: false,
+        });
+        cx.notify();
+    }
+
+    pub fn open_spotlight_playlist_menu(
+        &mut self,
+        x: f32,
+        y: f32,
+        playlist_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu = None;
+        self.add_source_menu = None;
+        self.discord_menu = None;
+        self.cast_menu = None;
+        self.playlist_menu = Some(PlaylistMenuState {
+            x,
+            y,
+            playlist_id,
+            active_index: 0,
         });
         cx.notify();
     }
