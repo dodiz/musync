@@ -195,6 +195,7 @@ pub fn render_root(
                             .inset_0()
                             .px(px(10.0))
                             .bg(Palette::alpha(gpui::rgb(0x000000), 0.45))
+                            .occlude()
                             .flex()
                             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                 cx.stop_propagation();
@@ -235,6 +236,7 @@ pub fn render_root(
                 .id("pane-resize-scrim")
                 .absolute()
                 .inset_0()
+                .occlude()
                 .cursor(gpui::CursorStyle::ResizeLeftRight)
                 .on_mouse_move(move |ev, _, cx| {
                     cx.stop_propagation();
@@ -296,6 +298,7 @@ pub fn render_root(
                 .bg(pal.card_hover)
                 .border_1()
                 .border_color(pal.border)
+                .occlude()
                 .flex()
                 .items_center()
                 .gap(px(10.0))
@@ -1880,6 +1883,7 @@ fn render_context_menu(
         .border_1()
         .border_color(Palette::alpha(pal.border, 0.9))
         .shadow_lg()
+        .occlude()
         .flex()
         .flex_col()
         .gap(px(1.0))
@@ -2223,6 +2227,7 @@ fn render_playlist_submenu(
         .border_1()
         .border_color(Palette::alpha(pal.border, 0.9))
         .shadow_lg()
+        .occlude()
         .flex()
         .flex_col()
         .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -2265,6 +2270,7 @@ fn render_playlist_menu(
         .border_1()
         .border_color(Palette::alpha(pal.border, 0.9))
         .shadow_lg()
+        .occlude()
         .flex()
         .flex_col()
         .gap(px(1.0))
@@ -2465,7 +2471,10 @@ fn render_search_spotlight(
                         .cursor_pointer()
                         .on_mouse_move(move |_, _, cx| {
                             hover_e.update(cx, |a, cx| {
-                                if a.spotlight_index != idx {
+                                if a.context_menu.is_none()
+                                    && a.playlist_menu.is_none()
+                                    && a.spotlight_index != idx
+                                {
                                     a.spotlight_index = idx;
                                     cx.notify();
                                 }
@@ -2559,7 +2568,10 @@ fn render_search_spotlight(
                         .cursor_pointer()
                         .on_mouse_move(move |_, _, cx| {
                             hover_e.update(cx, |a, cx| {
-                                if a.spotlight_index != idx {
+                                if a.context_menu.is_none()
+                                    && a.playlist_menu.is_none()
+                                    && a.spotlight_index != idx
+                                {
                                     a.spotlight_index = idx;
                                     cx.notify();
                                 }
@@ -2779,7 +2791,10 @@ fn render_search_spotlight(
                         .cursor_pointer()
                         .on_mouse_move(move |_, _, cx| {
                             hover_e.update(cx, |a, cx| {
-                                if a.spotlight_index != idx {
+                                if a.context_menu.is_none()
+                                    && a.playlist_menu.is_none()
+                                    && a.spotlight_index != idx
+                                {
                                     a.spotlight_index = idx;
                                     cx.notify();
                                 }
@@ -2835,6 +2850,7 @@ fn render_search_spotlight(
         .border_1()
         .border_color(Palette::alpha(pal.border, 0.95))
         .shadow_lg()
+        .occlude()
         .flex()
         .flex_col()
         .overflow_hidden()
@@ -2912,6 +2928,7 @@ fn render_add_source_menu(
         .border_1()
         .border_color(Palette::alpha(pal.border, 0.9))
         .shadow_lg()
+        .occlude()
         .flex()
         .flex_col()
         .gap(px(2.0))
@@ -3023,6 +3040,7 @@ fn render_discord_menu(
         .border_1()
         .border_color(Palette::alpha(pal.border, 0.9))
         .shadow_lg()
+        .occlude()
         .flex()
         .flex_col()
         .gap(px(10.0))
@@ -3624,6 +3642,7 @@ fn render_cast_menu(
         .border_1()
         .border_color(Palette::alpha(pal.border, 0.9))
         .shadow_lg()
+        .occlude()
         .flex()
         .flex_col()
         .gap(px(10.0))
@@ -5280,10 +5299,12 @@ fn render_modal(
         .absolute()
         .inset_0()
         .bg(Palette::alpha(gpui::rgb(0x000000), 0.62))
+        .occlude()
         .flex()
         .items_center()
         .justify_center()
         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            cx.stop_propagation();
             close_e.update(cx, |a, cx| {
                 #[cfg(target_os = "windows")]
                 if matches!(a.modal, Some(ModalState::UpdateDownloading { .. })) {
