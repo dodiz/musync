@@ -97,7 +97,7 @@ makepkg -si
 Or install the `.pkg.tar.zst` artifact built by GitHub Actions:
 
 ```bash
-sudo pacman -U musync-1.4-1-x86_64.pkg.tar.zst
+sudo pacman -U musync-1.5-1-x86_64.pkg.tar.zst
 ```
 
 ### Checks

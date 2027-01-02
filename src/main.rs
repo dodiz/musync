@@ -37,6 +37,7 @@ pub fn show_or_open_window(cx: &mut App) {
         return;
     };
     let options = gpui::WindowOptions {
+        app_id: Some("musync".to_string()),
         window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::centered(
             None,
             gpui::size(gpui::px(1280.0), gpui::px(820.0)),
@@ -65,6 +66,7 @@ fn main() {
     let activate_rx = instance.activate_rx.clone();
     let app = gpui_platform::application().with_quit_mode(gpui::QuitMode::Explicit);
     app.run(move |cx| {
+        cx.set_app_identity("musync", "Musync");
         let entity = cx.new(MusyncApp::new);
         cx.set_global(AppRoot(entity));
         cx.spawn(async move |cx| {
