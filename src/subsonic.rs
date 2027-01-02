@@ -1027,7 +1027,8 @@ fn parse_subsonic_json(raw: &str) -> Result<SubsonicResponse> {
         if let Some(err) = r.error {
             let msg = match err.code {
                 40 => "Wrong username or password".to_string(),
-                50 => "User is not authorized for this operation".to_string(),
+                50 if !err.message.is_empty() => err.message,
+                50 => "Not authorized (or playlist is read-only / auto-imported)".to_string(),
                 _ if !err.message.is_empty() => err.message,
                 code => format!("Server error (code {code})"),
             };

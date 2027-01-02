@@ -65,15 +65,6 @@ pub enum ScanEvent {
     },
 }
 
-pub struct SpotlightSlice {
-    pub track_indices: Vec<usize>,
-    pub total_tracks: usize,
-    pub album_indices: Vec<usize>,
-    pub total_albums: usize,
-    pub artist_indices: Vec<usize>,
-    pub total_artists: usize,
-}
-
 pub struct LibrarySnapshot {
     pub sources: Vec<Source>,
     pub tracks: Vec<Track>,
@@ -281,27 +272,6 @@ impl LibrarySnapshot {
             genres,
             album_genres,
             recently_added_albums,
-        }
-    }
-
-    pub fn search_spotlight(
-        &self,
-        query: &str,
-        max_tracks: usize,
-        max_albums: usize,
-        max_artists: usize,
-    ) -> SpotlightSlice {
-        let (tracks, albums, artists) = self.search(query);
-        let total_tracks = tracks.len();
-        let total_albums = albums.len();
-        let total_artists = artists.len();
-        SpotlightSlice {
-            track_indices: tracks.into_iter().take(max_tracks).collect(),
-            total_tracks,
-            album_indices: albums.into_iter().take(max_albums).collect(),
-            total_albums,
-            artist_indices: artists.into_iter().take(max_artists).collect(),
-            total_artists,
         }
     }
 
@@ -1219,7 +1189,7 @@ mod tests {
     }
 
     #[test]
-    fn spotlight_caps_and_genre_aggregation() {
+    fn search_and_genre_aggregation() {
         let mut tracks = Vec::new();
         for i in 0..10 {
             tracks.push(mk_test_track(
@@ -1244,12 +1214,10 @@ mod tests {
             "Outer Album 9"
         );
 
-        let slice = snap.search_spotlight("outer", 6, 4, 4);
-        assert_eq!(slice.track_indices.len(), 6);
-        assert_eq!(slice.total_tracks, 10);
-        assert_eq!(slice.album_indices.len(), 4);
-        assert_eq!(slice.total_albums, 10);
-        assert_eq!(slice.artist_indices.len(), 0);
+        let (matched_tracks, matched_albums, matched_artists) = snap.search("outer");
+        assert_eq!(matched_tracks.len(), 10);
+        assert_eq!(matched_albums.len(), 10);
+        assert!(matched_artists.is_empty());
     }
 
     #[test]

@@ -17,7 +17,9 @@ use crate::ui::icons::{Icon, render_icon};
 use crate::ui::scroll::smooth_scroll_container;
 use crate::ui::shell::render_input_text;
 use crate::ui::sidebar::render_cover_mosaic;
-use crate::ui::state::{FocusZone, JumpBackInItem, ModalState, MusyncApp, PlaybackSource, Route};
+use crate::ui::state::{
+    FocusZone, JumpBackInItem, ModalState, MusyncApp, PlaybackSource, Route, SpotlightFilter,
+};
 use crate::ui::undo::SettingCoalesceKey;
 use crate::ui::widgets::{
     DragGhost, cover_tile, empty_state, icon_btn, icon_btn_tip, make_tooltip, pill_btn,
@@ -37,6 +39,7 @@ pub struct DraggedTrack {
 pub fn render_page(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -> AnyElement {
     match app.route.clone() {
         Route::Library => render_home(app, pal, cx),
+        Route::Search(q) => render_search_page(app, pal, &q, cx),
         Route::Playlist(id) => render_playlist_detail(app, pal, &id, cx),
         Route::Album(id) => render_album_detail(app, pal, &id, cx),
         Route::Artist(id) => render_artist_detail(app, pal, &id, cx),
@@ -1029,6 +1032,1048 @@ fn render_home(app: &mut MusyncApp, pal: Palette, cx: &mut Context<MusyncApp>) -
 
     smooth_scroll_container(
         "home-scroll",
+        app.page_scroll.clone(),
+        app.page_spring.overscroll_y(),
+        body,
+        move |ev, window, cx| {
+            cx.stop_propagation();
+            scroll_e.update(cx, |a, cx| {
+                a.page_spring.on_wheel(&a.page_scroll, ev, window);
+                cx.notify();
+            });
+        },
+    )
+}
+
+fn render_search_section_header(
+    title: &'static str,
+    total: usize,
+    shown: usize,
+    target_filter: SpotlightFilter,
+    btn_id: &'static str,
+    pal: Palette,
+    cx: &mut Context<MusyncApp>,
+) -> gpui::Div {
+    let entity = cx.entity().clone();
+    div()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex()
+                .items_baseline()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_size(px(FS_SECTION))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(pal.fg)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(px(FS_EYEBROW))
+                        .text_color(pal.muted)
+                        .child(format!("{total}")),
+                ),
+        )
+        .when(total > shown, |d| {
+            d.child(
+                div()
+                    .id(btn_id)
+                    .px(px(10.0))
+                    .py(px(4.0))
+                    .rounded(px(8.0))
+                    .text_size(px(FS_META))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(pal.primary)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(Palette::alpha(pal.primary, 0.14)))
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        cx.stop_propagation();
+                        entity.update(cx, |a, cx| a.set_search_page_filter(target_filter, cx));
+                    })
+                    .child(format!("See all {total} ›")),
+            )
+        })
+}
+
+fn render_search_album_card(
+    app: &mut MusyncApp,
+    album_idx: usize,
+    pal: Palette,
+    cx: &mut Context<MusyncApp>,
+) -> Option<AnyElement> {
+    let alb = app.library.albums.get(album_idx)?.clone();
+    let cover = app.covers.get_thumb(
+        alb.cover_track_id.as_deref(),
+        alb.sibling_cover_path.as_deref(),
+    );
+    let entity = cx.entity().clone();
+    let nav_e = entity.clone();
+    let play_e = entity.clone();
+    let rclick_e = entity;
+    let nav_id = alb.id.clone();
+    let play_id = alb.id.clone();
+    let play_tracks = alb.tracks.clone();
+    let menu_tracks = alb.tracks.clone();
+    let is_playing_this = app.is_source_playing(&PlaybackSource::Album(alb.id.clone()));
+
+    Some(
+        div()
+            .id(format!("srch-alb-{album_idx}"))
+            .w(px(164.0))
+            .flex_shrink_0()
+            .p(px(11.0))
+            .rounded(px(12.0))
+            .bg(pal.card)
+            .border_1()
+            .border_color(Palette::alpha(pal.border, 0.7))
+            .flex()
+            .flex_col()
+            .gap(px(9.0))
+            .cursor_pointer()
+            .hover(move |s| s.bg(pal.card_hover))
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                let id_c = nav_id.clone();
+                nav_e.update(cx, |a, cx| a.navigate(Route::Album(id_c), cx));
+            })
+            .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
+                cx.stop_propagation();
+                let x: f32 = ev.position.x.into();
+                let y: f32 = ev.position.y.into();
+                let trs = menu_tracks.clone();
+                rclick_e.update(cx, |a, cx| a.open_spotlight_batch_menu(x, y, trs, cx));
+            })
+            .child(
+                div()
+                    .relative()
+                    .w(px(140.0))
+                    .h(px(140.0))
+                    .child(cover_tile(cover, 140.0, 8.0, pal))
+                    .child(
+                        div()
+                            .id(format!("srch-alb-play-{album_idx}"))
+                            .absolute()
+                            .right(px(6.0))
+                            .bottom(px(6.0))
+                            .w(px(32.0))
+                            .h(px(32.0))
+                            .rounded(px(999.0))
+                            .bg(pal.primary)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(Palette::alpha(pal.primary, 0.88)))
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                let src = PlaybackSource::Album(play_id.clone());
+                                let trs = play_tracks.clone();
+                                play_e.update(cx, |a, cx| a.toggle_or_play_source(src, trs, cx));
+                            })
+                            .child(render_icon(
+                                if is_playing_this {
+                                    Icon::PauseFilled
+                                } else {
+                                    Icon::PlayFilled
+                                },
+                                13.0,
+                                pal.primary_fg,
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .truncate()
+                            .text_size(px(FS_META))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(pal.fg)
+                            .child(alb.title),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .truncate()
+                            .text_size(px(FS_EYEBROW))
+                            .text_color(pal.muted)
+                            .child(alb.artist),
+                    ),
+            )
+            .into_any_element(),
+    )
+}
+
+fn render_search_artist_card(
+    app: &mut MusyncApp,
+    artist_idx: usize,
+    pal: Palette,
+    cx: &mut Context<MusyncApp>,
+) -> Option<AnyElement> {
+    let art = app.library.artists.get(artist_idx)?.clone();
+    let cover = app.covers.get_thumb(
+        art.cover_track_id.as_deref(),
+        art.sibling_cover_path.as_deref(),
+    );
+    let entity = cx.entity().clone();
+    let nav_e = entity.clone();
+    let play_e = entity;
+    let nav_id = art.id.clone();
+    let play_id = art.id.clone();
+    let play_tracks = art.tracks.clone();
+    let is_playing_this = app.is_source_playing(&PlaybackSource::Artist(art.id.clone()));
+    let album_word = if art.albums.len() == 1 {
+        "album"
+    } else {
+        "albums"
+    };
+    let track_word = if art.tracks.len() == 1 {
+        "track"
+    } else {
+        "tracks"
+    };
+    let meta = format!(
+        "{} {album_word} · {} {track_word}",
+        art.albums.len(),
+        art.tracks.len()
+    );
+
+    Some(
+        div()
+            .id(format!("srch-art-{artist_idx}"))
+            .w(px(156.0))
+            .flex_shrink_0()
+            .p(px(12.0))
+            .rounded(px(12.0))
+            .bg(pal.card)
+            .border_1()
+            .border_color(Palette::alpha(pal.border, 0.7))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(10.0))
+            .cursor_pointer()
+            .hover(move |s| s.bg(pal.card_hover))
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                let id_c = nav_id.clone();
+                nav_e.update(cx, |a, cx| a.navigate(Route::Artist(id_c), cx));
+            })
+            .child(
+                div()
+                    .relative()
+                    .w(px(112.0))
+                    .h(px(112.0))
+                    .child(cover_tile(cover, 112.0, 56.0, pal))
+                    .child(
+                        div()
+                            .id(format!("srch-art-play-{artist_idx}"))
+                            .absolute()
+                            .right(px(2.0))
+                            .bottom(px(2.0))
+                            .w(px(32.0))
+                            .h(px(32.0))
+                            .rounded(px(999.0))
+                            .bg(pal.primary)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(Palette::alpha(pal.primary, 0.88)))
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                let src = PlaybackSource::Artist(play_id.clone());
+                                let trs = play_tracks.clone();
+                                play_e.update(cx, |a, cx| a.toggle_or_play_source(src, trs, cx));
+                            })
+                            .child(render_icon(
+                                if is_playing_this {
+                                    Icon::PauseFilled
+                                } else {
+                                    Icon::PlayFilled
+                                },
+                                13.0,
+                                pal.primary_fg,
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .text_center()
+                            .truncate()
+                            .text_size(px(FS_META))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(pal.fg)
+                            .child(art.name),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .text_center()
+                            .truncate()
+                            .text_size(px(FS_EYEBROW))
+                            .text_color(pal.muted)
+                            .child(meta),
+                    ),
+            )
+            .into_any_element(),
+    )
+}
+
+fn render_search_playlist_card(
+    app: &mut MusyncApp,
+    playlist_id: &str,
+    card_idx: usize,
+    pal: Palette,
+    cx: &mut Context<MusyncApp>,
+) -> Option<AnyElement> {
+    let pl = app.find_playlist(playlist_id)?;
+    let thumbs = app.playlist_covers(&pl);
+    let play_tracks = app.playlist_tracks(playlist_id);
+    let entity = cx.entity().clone();
+    let nav_e = entity.clone();
+    let play_e = entity.clone();
+    let rclick_e = entity;
+    let nav_id = pl.id.clone();
+    let play_id = pl.id.clone();
+    let menu_id = pl.id.clone();
+    let is_playing_this = app.is_source_playing(&PlaybackSource::Playlist(pl.id.clone()));
+    let track_word = if pl.track_ids.len() == 1 {
+        "track"
+    } else {
+        "tracks"
+    };
+    let sub = format!("{} {track_word}", pl.track_ids.len());
+
+    Some(
+        div()
+            .id(format!("srch-pl-{card_idx}"))
+            .w(px(164.0))
+            .flex_shrink_0()
+            .p(px(11.0))
+            .rounded(px(12.0))
+            .bg(pal.card)
+            .border_1()
+            .border_color(Palette::alpha(pal.border, 0.7))
+            .flex()
+            .flex_col()
+            .gap(px(9.0))
+            .cursor_pointer()
+            .hover(move |s| s.bg(pal.card_hover))
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                let id_c = nav_id.clone();
+                nav_e.update(cx, |a, cx| a.navigate(Route::Playlist(id_c), cx));
+            })
+            .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
+                cx.stop_propagation();
+                let x: f32 = ev.position.x.into();
+                let y: f32 = ev.position.y.into();
+                let pid = menu_id.clone();
+                rclick_e.update(cx, |a, cx| a.open_playlist_menu(x, y, pid, cx));
+            })
+            .child(
+                div()
+                    .relative()
+                    .w(px(140.0))
+                    .h(px(140.0))
+                    .child(render_cover_mosaic(thumbs, 140.0, 8.0, 36.0, pal))
+                    .child(
+                        div()
+                            .id(format!("srch-pl-play-{card_idx}"))
+                            .absolute()
+                            .right(px(6.0))
+                            .bottom(px(6.0))
+                            .w(px(32.0))
+                            .h(px(32.0))
+                            .rounded(px(999.0))
+                            .bg(pal.primary)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(Palette::alpha(pal.primary, 0.88)))
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                let src = PlaybackSource::Playlist(play_id.clone());
+                                let trs = play_tracks.clone();
+                                play_e.update(cx, |a, cx| a.toggle_or_play_source(src, trs, cx));
+                            })
+                            .child(render_icon(
+                                if is_playing_this {
+                                    Icon::PauseFilled
+                                } else {
+                                    Icon::PlayFilled
+                                },
+                                13.0,
+                                pal.primary_fg,
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .truncate()
+                            .text_size(px(FS_META))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(pal.fg)
+                            .child(pl.name),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .truncate()
+                            .text_size(px(FS_EYEBROW))
+                            .text_color(pal.muted)
+                            .child(sub),
+                    ),
+            )
+            .into_any_element(),
+    )
+}
+
+fn render_search_track_row(
+    app: &mut MusyncApp,
+    track_idx: usize,
+    row_idx: usize,
+    show_album: bool,
+    pal: Palette,
+    cx: &mut Context<MusyncApp>,
+) -> Option<AnyElement> {
+    let t = app.library.tracks.get(track_idx)?.clone();
+    let cover_key = t.cover_cache_key();
+    let cover = app
+        .covers
+        .get_thumb(cover_key.as_deref(), t.sibling_cover_path.as_deref());
+    let is_playing = app.current_track.as_ref().is_some_and(|cur| cur.id == t.id);
+    let playback_active = app.playing;
+    let entity = cx.entity().clone();
+    let click_e = entity.clone();
+    let rclick_e = entity.clone();
+    let menu_btn_e = entity;
+    let click_t = t.clone();
+    let rclick_t = t.clone();
+    let menu_btn_t = t.clone();
+    let drag_payload = DraggedTrack {
+        source_playlist_id: None,
+        track_ids: vec![t.id.clone()],
+        from_index: row_idx,
+        title: t.title.clone(),
+        artist: t.display_artists(),
+        pal,
+    };
+
+    Some(
+        div()
+            .id(format!("srch-trk-{row_idx}"))
+            .w_full()
+            .h(px(TRACK_ROW_H))
+            .px(px(12.0))
+            .rounded(px(8.0))
+            .bg(if is_playing {
+                Palette::alpha(pal.primary, 0.1)
+            } else {
+                Palette::alpha(pal.card, 0.0)
+            })
+            .flex()
+            .items_center()
+            .gap(px(12.0))
+            .cursor_pointer()
+            .hover(move |s| s.bg(pal.card_hover))
+            .on_click(move |_, _, cx| {
+                let tr = click_t.clone();
+                click_e.update(cx, |a, cx| {
+                    if a.current_track.as_ref().is_some_and(|cur| cur.id == tr.id) {
+                        a.toggle_play(cx);
+                    } else {
+                        a.play_single_track(tr, cx);
+                    }
+                });
+            })
+            .on_drag(drag_payload, |drag, _, _, cx| {
+                cx.new(|_| DragGhost::new(drag.title.clone(), drag.artist.clone(), drag.pal))
+            })
+            .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
+                cx.stop_propagation();
+                let x: f32 = ev.position.x.into();
+                let y: f32 = ev.position.y.into();
+                let tr = rclick_t.clone();
+                rclick_e.update(cx, |a, cx| a.open_context_menu(x, y, tr, cx));
+            })
+            .child({
+                let tile = cover_tile(cover, 40.0, 6.0, pal);
+                if is_playing {
+                    let lum = 0.299 * pal.primary.r + 0.587 * pal.primary.g + 0.114 * pal.primary.b;
+                    let wave_color = if lum > 0.38 {
+                        pal.primary
+                    } else {
+                        gpui::rgb(0xffffff)
+                    };
+                    div()
+                        .relative()
+                        .w(px(40.0))
+                        .h(px(40.0))
+                        .flex_shrink_0()
+                        .child(tile)
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .rounded(px(6.0))
+                                .bg(Palette::alpha(gpui::rgb(0x000000), 0.56))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(playing_wave(
+                                    format!("srch-wave-{row_idx}"),
+                                    playback_active,
+                                    wave_color,
+                                    3.0,
+                                    16.0,
+                                )),
+                        )
+                        .into_any_element()
+                } else {
+                    tile.into_any_element()
+                }
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(FS_BODY))
+                            .font_weight(if is_playing {
+                                gpui::FontWeight::SEMIBOLD
+                            } else {
+                                gpui::FontWeight::MEDIUM
+                            })
+                            .text_color(if is_playing { pal.primary } else { pal.fg })
+                            .child(t.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(FS_META))
+                            .text_color(pal.muted)
+                            .child(t.display_artists()),
+                    ),
+            )
+            .when(show_album, |d| {
+                d.child(
+                    div()
+                        .w(px(200.0))
+                        .flex_shrink_0()
+                        .truncate()
+                        .text_size(px(FS_META))
+                        .text_color(pal.muted)
+                        .child(t.album_title.clone()),
+                )
+            })
+            .child(
+                div()
+                    .w(px(48.0))
+                    .flex_shrink_0()
+                    .text_right()
+                    .text_size(px(FS_META))
+                    .text_color(pal.muted)
+                    .child(format_time(t.duration)),
+            )
+            .child(
+                div()
+                    .id(format!("srch-trk-more-{row_idx}"))
+                    .w(px(28.0))
+                    .h(px(28.0))
+                    .flex_shrink_0()
+                    .rounded(px(6.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(pal.muted)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(Palette::alpha(pal.fg, 0.1)).text_color(pal.fg))
+                    .on_mouse_down(MouseButton::Left, move |ev, _, cx| {
+                        cx.stop_propagation();
+                        let x: f32 = ev.position.x.into();
+                        let y: f32 = ev.position.y.into();
+                        let tr = menu_btn_t.clone();
+                        menu_btn_e.update(cx, |a, cx| {
+                            a.open_context_menu((x - 190.0).max(16.0), y, tr, cx);
+                        });
+                    })
+                    .child(render_icon(Icon::Ellipsis, 16.0, pal.muted)),
+            )
+            .into_any_element(),
+    )
+}
+
+fn render_search_page(
+    app: &mut MusyncApp,
+    pal: Palette,
+    query: &str,
+    cx: &mut Context<MusyncApp>,
+) -> AnyElement {
+    let entity = cx.entity().clone();
+    let pad_x = if app.viewport_w < 540.0 {
+        14.0
+    } else if app.viewport_w < 860.0 {
+        20.0
+    } else {
+        28.0
+    };
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return empty_state(
+            "Search your library",
+            "Press Ctrl+K or use the search bar above to find tracks, albums, artists, and playlists.",
+            pal,
+        )
+        .into_any_element();
+    }
+
+    let res = app.search_page_results.clone();
+    let filter = app.search_page_filter;
+    let limit = app.search_page_limit;
+    let show_album = app.viewport_w >= 860.0;
+
+    let mut stat_parts = Vec::new();
+    let total = res.total_matches();
+    stat_parts.push(format!(
+        "{total} {}",
+        if total == 1 { "match" } else { "matches" }
+    ));
+    if !res.tracks.is_empty() {
+        let n = res.tracks.len();
+        stat_parts.push(format!("{n} {}", if n == 1 { "track" } else { "tracks" }));
+    }
+    if !res.albums.is_empty() {
+        let n = res.albums.len();
+        stat_parts.push(format!("{n} {}", if n == 1 { "album" } else { "albums" }));
+    }
+    if !res.artists.is_empty() {
+        let n = res.artists.len();
+        stat_parts.push(format!("{n} {}", if n == 1 { "artist" } else { "artists" }));
+    }
+    if !res.playlists.is_empty() {
+        let n = res.playlists.len();
+        stat_parts.push(format!(
+            "{n} {}",
+            if n == 1 { "playlist" } else { "playlists" }
+        ));
+    }
+
+    let header = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(
+            div()
+                .text_size(px(11.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(pal.muted)
+                .child("SEARCH RESULTS"),
+        )
+        .child(page_header(
+            format!("“{trimmed}”"),
+            stat_parts.join(" · "),
+            pal,
+        ));
+
+    if res.is_empty() {
+        return div()
+            .size_full()
+            .px(px(pad_x))
+            .pt(px(22.0))
+            .flex()
+            .flex_col()
+            .gap(px(16.0))
+            .child(header)
+            .child(div().flex_1().child(empty_state(
+                format!("No results for “{trimmed}”"),
+                "Try a different track title, artist, album, or playlist name.",
+                pal,
+            )))
+            .into_any_element();
+    }
+
+    let make_tab = |id: &'static str, label: String, target: SpotlightFilter| {
+        let active = filter == target;
+        let tab_e = entity.clone();
+        div()
+            .id(id)
+            .h(px(30.0))
+            .px(px(13.0))
+            .rounded(px(999.0))
+            .bg(if active {
+                Palette::alpha(pal.primary, 1.0)
+            } else {
+                Palette::alpha(pal.fg, 0.07)
+            })
+            .flex()
+            .items_center()
+            .text_size(px(FS_META))
+            .font_weight(if active {
+                gpui::FontWeight::SEMIBOLD
+            } else {
+                gpui::FontWeight::MEDIUM
+            })
+            .text_color(if active { pal.primary_fg } else { pal.fg })
+            .cursor_pointer()
+            .hover(move |s| {
+                if active {
+                    s
+                } else {
+                    s.bg(Palette::alpha(pal.fg, 0.13))
+                }
+            })
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                cx.stop_propagation();
+                tab_e.update(cx, |a, cx| a.set_search_page_filter(target, cx));
+            })
+            .child(label)
+    };
+
+    let mut tabs = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(8.0))
+        .child(make_tab(
+            "srch-tab-all",
+            format!("All ({total})"),
+            SpotlightFilter::All,
+        ));
+    if !res.tracks.is_empty() {
+        tabs = tabs.child(make_tab(
+            "srch-tab-tracks",
+            format!("Tracks ({})", res.tracks.len()),
+            SpotlightFilter::Tracks,
+        ));
+    }
+    if !res.albums.is_empty() {
+        tabs = tabs.child(make_tab(
+            "srch-tab-albums",
+            format!("Albums ({})", res.albums.len()),
+            SpotlightFilter::Albums,
+        ));
+    }
+    if !res.artists.is_empty() {
+        tabs = tabs.child(make_tab(
+            "srch-tab-artists",
+            format!("Artists ({})", res.artists.len()),
+            SpotlightFilter::Artists,
+        ));
+    }
+    if !res.playlists.is_empty() {
+        tabs = tabs.child(make_tab(
+            "srch-tab-playlists",
+            format!("Playlists ({})", res.playlists.len()),
+            SpotlightFilter::Playlists,
+        ));
+    }
+
+    // Tracks tab uses virtualized uniform_list so hundreds of matches scroll at 60fps
+    if filter == SpotlightFilter::Tracks {
+        let tracks = app.current_visible_tracks();
+        let play_all_tracks = tracks.clone();
+        let shuf_tracks = tracks.clone();
+        let play_e = entity.clone();
+        let shuf_e = entity;
+        let sel_bar = render_selection_bar(app, pal, cx);
+        let tab_bar = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(10.0))
+            .child(tabs)
+            .when(!tracks.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(pill_btn(
+                            "srch-play-all",
+                            "Play All",
+                            true,
+                            pal,
+                            move |_, cx| {
+                                let trs = play_all_tracks.clone();
+                                play_e.update(cx, |a, cx| a.play_queue_from(trs, 0, None, cx));
+                            },
+                        ))
+                        .child(icon_btn_tip(
+                            "srch-shuffle-all",
+                            Icon::Shuffle,
+                            false,
+                            pal,
+                            34.0,
+                            16.0,
+                            "Shuffle matching tracks",
+                            None,
+                            move |_, cx| {
+                                let trs = shuf_tracks.clone();
+                                shuf_e.update(cx, |a, cx| {
+                                    a.shuffle_play_source(PlaybackSource::Library, trs, cx);
+                                });
+                            },
+                        )),
+                )
+            });
+
+        return div()
+            .size_full()
+            .px(px(pad_x))
+            .pt(px(22.0))
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(header)
+            .child(tab_bar)
+            .when_some(sel_bar, |d, b| d.child(b))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(render_virtual_track_list(app, pal, tracks, cx)),
+            )
+            .into_any_element();
+    }
+
+    // All / Albums / Artists / Playlists tabs scroll as a unified smooth page
+    let mut content = div()
+        .w_full()
+        .max_w(px(1080.0))
+        .flex()
+        .flex_col()
+        .gap(px(24.0))
+        .child(header)
+        .child(tabs);
+
+    match filter {
+        SpotlightFilter::All => {
+            if !res.tracks.is_empty() {
+                let preview = &res.tracks[..res.tracks.len().min(6)];
+                let mut rows = div().w_full().flex().flex_col().gap(px(2.0));
+                for (row_idx, &track_idx) in preview.iter().enumerate() {
+                    if let Some(el) =
+                        render_search_track_row(app, track_idx, row_idx, show_album, pal, cx)
+                    {
+                        rows = rows.child(el);
+                    }
+                }
+                content = content.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .child(render_search_section_header(
+                            "Tracks",
+                            res.tracks.len(),
+                            preview.len(),
+                            SpotlightFilter::Tracks,
+                            "srch-see-tracks",
+                            pal,
+                            cx,
+                        ))
+                        .child(rows),
+                );
+            }
+            if !res.albums.is_empty() {
+                let preview = &res.albums[..res.albums.len().min(10)];
+                let mut grid = div().w_full().flex().flex_wrap().gap(px(12.0));
+                for &alb_idx in preview {
+                    if let Some(card) = render_search_album_card(app, alb_idx, pal, cx) {
+                        grid = grid.child(card);
+                    }
+                }
+                content = content.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.0))
+                        .child(render_search_section_header(
+                            "Albums",
+                            res.albums.len(),
+                            preview.len(),
+                            SpotlightFilter::Albums,
+                            "srch-see-albums",
+                            pal,
+                            cx,
+                        ))
+                        .child(grid),
+                );
+            }
+            if !res.artists.is_empty() {
+                let preview = &res.artists[..res.artists.len().min(10)];
+                let mut grid = div().w_full().flex().flex_wrap().gap(px(12.0));
+                for &art_idx in preview {
+                    if let Some(card) = render_search_artist_card(app, art_idx, pal, cx) {
+                        grid = grid.child(card);
+                    }
+                }
+                content = content.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.0))
+                        .child(render_search_section_header(
+                            "Artists",
+                            res.artists.len(),
+                            preview.len(),
+                            SpotlightFilter::Artists,
+                            "srch-see-artists",
+                            pal,
+                            cx,
+                        ))
+                        .child(grid),
+                );
+            }
+            if !res.playlists.is_empty() {
+                let preview = &res.playlists[..res.playlists.len().min(8)];
+                let mut grid = div().w_full().flex().flex_wrap().gap(px(12.0));
+                for (i, hit) in preview.iter().enumerate() {
+                    if let Some(card) = render_search_playlist_card(app, &hit.id, i, pal, cx) {
+                        grid = grid.child(card);
+                    }
+                }
+                content = content.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.0))
+                        .child(render_search_section_header(
+                            "Playlists",
+                            res.playlists.len(),
+                            preview.len(),
+                            SpotlightFilter::Playlists,
+                            "srch-see-playlists",
+                            pal,
+                            cx,
+                        ))
+                        .child(grid),
+                );
+            }
+        }
+        SpotlightFilter::Albums => {
+            let shown = res.albums.len().min(limit);
+            let mut grid = div().w_full().flex().flex_wrap().gap(px(12.0));
+            for &alb_idx in &res.albums[..shown] {
+                if let Some(card) = render_search_album_card(app, alb_idx, pal, cx) {
+                    grid = grid.child(card);
+                }
+            }
+            content = content.child(grid);
+            if shown < res.albums.len() {
+                let rem = res.albums.len() - shown;
+                let more_e = entity.clone();
+                content = content.child(div().w_full().flex().justify_center().child(pill_btn(
+                    "srch-more-albums",
+                    format!("Show more ({rem} remaining)"),
+                    false,
+                    pal,
+                    move |_, cx| {
+                        more_e.update(cx, |a, cx| a.expand_search_page_limit(cx));
+                    },
+                )));
+            }
+        }
+        SpotlightFilter::Artists => {
+            let shown = res.artists.len().min(limit);
+            let mut grid = div().w_full().flex().flex_wrap().gap(px(12.0));
+            for &art_idx in &res.artists[..shown] {
+                if let Some(card) = render_search_artist_card(app, art_idx, pal, cx) {
+                    grid = grid.child(card);
+                }
+            }
+            content = content.child(grid);
+            if shown < res.artists.len() {
+                let rem = res.artists.len() - shown;
+                let more_e = entity.clone();
+                content = content.child(div().w_full().flex().justify_center().child(pill_btn(
+                    "srch-more-artists",
+                    format!("Show more ({rem} remaining)"),
+                    false,
+                    pal,
+                    move |_, cx| {
+                        more_e.update(cx, |a, cx| a.expand_search_page_limit(cx));
+                    },
+                )));
+            }
+        }
+        SpotlightFilter::Playlists => {
+            let shown = res.playlists.len().min(limit);
+            let mut grid = div().w_full().flex().flex_wrap().gap(px(12.0));
+            for (i, hit) in res.playlists[..shown].iter().enumerate() {
+                if let Some(card) = render_search_playlist_card(app, &hit.id, i, pal, cx) {
+                    grid = grid.child(card);
+                }
+            }
+            content = content.child(grid);
+            if shown < res.playlists.len() {
+                let rem = res.playlists.len() - shown;
+                let more_e = entity.clone();
+                content = content.child(div().w_full().flex().justify_center().child(pill_btn(
+                    "srch-more-playlists",
+                    format!("Show more ({rem} remaining)"),
+                    false,
+                    pal,
+                    move |_, cx| {
+                        more_e.update(cx, |a, cx| a.expand_search_page_limit(cx));
+                    },
+                )));
+            }
+        }
+        SpotlightFilter::Tracks => {}
+    }
+
+    let scroll_e = entity;
+    let body = div()
+        .w_full()
+        .px(px(pad_x))
+        .py(px(22.0))
+        .pb(px(36.0))
+        .flex()
+        .flex_col()
+        .items_center()
+        .child(content);
+
+    smooth_scroll_container(
+        "search-scroll",
         app.page_scroll.clone(),
         app.page_spring.overscroll_y(),
         body,

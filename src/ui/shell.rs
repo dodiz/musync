@@ -21,7 +21,7 @@ use crate::ui::sidebar;
 use crate::ui::state::{
     CastMenuState, CastProbeHint, ContextMenuAction, DiscordMenuState, FocusZone, InputCursor,
     ModalState, MusyncApp, PlaybackSource, PlaylistMenuAction, PlaylistSubmenuState, ResizingPane,
-    Route, SidePanel,
+    Route, SidePanel, SpotlightFilter,
 };
 use crate::ui::widgets::{
     cover_tile, icon_btn, icon_btn_tip, make_tooltip, pill_btn, playing_wave, scrub_bar, seek_bar,
@@ -2376,34 +2376,155 @@ fn render_search_spotlight(
 ) -> AnyElement {
     let entity = cx.entity().clone();
     let spot = app.spotlight.clone();
-    let active_idx = app
-        .spotlight_index
-        .min(spot.shown_count().saturating_sub(1));
-    let pop_w = (app.viewport_w - 24.0).clamp(280.0, 580.0);
+    let filter = app.spotlight_filter;
+    let limit = app.spotlight_limit;
+    let shown_count = spot.shown_count(filter, limit);
+    let active_idx = app.spotlight_index.min(shown_count.saturating_sub(1));
+    let pop_w = (app.viewport_w - 24.0).clamp(280.0, 600.0);
     let left_x = ((app.viewport_w - pop_w) * 0.5).max(12.0);
-    let max_body_h = (app.viewport_h - TOPBAR_H - PLAYER_H - 96.0).max(180.0);
+    let max_body_h = (app.viewport_h - TOPBAR_H - PLAYER_H - 132.0).max(200.0);
+
+    let (vis_playlists, vis_tracks, vis_albums, vis_artists) = spot.visible_slices(filter, limit);
+
+    // Compact category filter strip at the top of Spotlight (All, Tracks, Albums, Artists, Playlists)
+    let filter_bar = if !spot.is_empty() {
+        let mut pills = div()
+            .w_full()
+            .px(px(10.0))
+            .py(px(8.0))
+            .border_b_1()
+            .border_color(Palette::alpha(pal.border, 0.65))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.0));
+
+        let make_pill = |id: &'static str, label: String, target: SpotlightFilter| {
+            let active = filter == target;
+            let e = entity.clone();
+            div()
+                .id(id)
+                .h(px(26.0))
+                .px(px(10.0))
+                .rounded(px(999.0))
+                .bg(if active {
+                    Palette::alpha(pal.primary, 1.0)
+                } else {
+                    Palette::alpha(pal.fg, 0.06)
+                })
+                .flex()
+                .items_center()
+                .text_size(px(12.0))
+                .font_weight(if active {
+                    gpui::FontWeight::SEMIBOLD
+                } else {
+                    gpui::FontWeight::MEDIUM
+                })
+                .text_color(if active { pal.primary_fg } else { pal.muted })
+                .cursor_pointer()
+                .hover(move |s| {
+                    if active {
+                        s
+                    } else {
+                        s.bg(Palette::alpha(pal.fg, 0.12)).text_color(pal.fg)
+                    }
+                })
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    e.update(cx, |a, cx| a.set_spotlight_filter(target, cx));
+                })
+                .child(label)
+        };
+
+        pills = pills.child(make_pill(
+            "spot-tab-all",
+            format!("All ({})", spot.total_matches()),
+            SpotlightFilter::All,
+        ));
+        if !spot.tracks.is_empty() {
+            pills = pills.child(make_pill(
+                "spot-tab-tracks",
+                format!("Tracks ({})", spot.tracks.len()),
+                SpotlightFilter::Tracks,
+            ));
+        }
+        if !spot.albums.is_empty() {
+            pills = pills.child(make_pill(
+                "spot-tab-albums",
+                format!("Albums ({})", spot.albums.len()),
+                SpotlightFilter::Albums,
+            ));
+        }
+        if !spot.artists.is_empty() {
+            pills = pills.child(make_pill(
+                "spot-tab-artists",
+                format!("Artists ({})", spot.artists.len()),
+                SpotlightFilter::Artists,
+            ));
+        }
+        if !spot.playlists.is_empty() {
+            pills = pills.child(make_pill(
+                "spot-tab-playlists",
+                format!("Playlists ({})", spot.playlists.len()),
+                SpotlightFilter::Playlists,
+            ));
+        }
+        Some(pills)
+    } else {
+        None
+    };
 
     let mut flat_idx: usize = 0;
-    let mut body = div()
-        .w_full()
-        .max_h(px(max_body_h))
-        .overflow_hidden()
-        .p(px(10.0))
-        .flex()
-        .flex_col()
-        .gap(px(10.0));
+    let mut est_h: f32 = 24.0;
+    let mut list = div().w_full().p(px(10.0)).flex().flex_col().gap(px(10.0));
 
-    let section_label = |label: &'static str| {
+    let section_header = |label: &'static str,
+                          shown: usize,
+                          total: usize,
+                          target_filter: SpotlightFilter,
+                          btn_id: &'static str| {
+        let see_all_e = entity.clone();
+        let show_see_all = filter == SpotlightFilter::All && total > shown;
         div()
+            .w_full()
             .px(px(6.0))
-            .text_size(px(10.0))
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .text_color(pal.muted)
-            .child(label)
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(pal.muted)
+                    .child(label),
+            )
+            .when(show_see_all, |d| {
+                d.child(
+                    div()
+                        .id(btn_id)
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(px(6.0))
+                        .text_size(px(11.0))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(pal.primary)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(Palette::alpha(pal.primary, 0.14)))
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            cx.stop_propagation();
+                            see_all_e.update(cx, |a, cx| {
+                                let q = a.search_query.clone();
+                                a.open_search_page(q, target_filter, cx);
+                            });
+                        })
+                        .child(format!("See all {total} ›")),
+                )
+            })
     };
 
     if spot.is_empty() {
-        body = body.child(
+        est_h = 104.0;
+        list = list.child(
             div()
                 .w_full()
                 .py(px(28.0))
@@ -2427,14 +2548,21 @@ fn render_search_spotlight(
         );
     } else {
         // 1. Playlists
-        if !spot.playlists.is_empty() {
+        if !vis_playlists.is_empty() {
+            est_h += 24.0 + vis_playlists.len() as f32 * 48.0 + 10.0;
             let mut sec = div()
                 .w_full()
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
-                .child(section_label("PLAYLISTS"));
-            for hit in &spot.playlists {
+                .child(section_header(
+                    "PLAYLISTS",
+                    vis_playlists.len(),
+                    spot.playlists.len(),
+                    SpotlightFilter::Playlists,
+                    "spot-see-all-pl",
+                ));
+            for hit in vis_playlists {
                 let idx = flat_idx;
                 flat_idx += 1;
                 let selected = idx == active_idx;
@@ -2517,19 +2645,26 @@ fn render_search_spotlight(
                         ),
                 );
             }
-            body = body.child(sec);
+            list = list.child(sec);
         }
 
         // 2. Tracks
-        if !spot.tracks.is_empty() {
+        if !vis_tracks.is_empty() {
+            est_h += 24.0 + vis_tracks.len() as f32 * 50.0 + 10.0;
             let show_album = pop_w >= 460.0;
             let mut sec = div()
                 .w_full()
                 .flex()
                 .flex_col()
                 .gap(px(3.0))
-                .child(section_label("TRACKS"));
-            for &tidx in &spot.tracks {
+                .child(section_header(
+                    "TRACKS",
+                    vis_tracks.len(),
+                    spot.tracks.len(),
+                    SpotlightFilter::Tracks,
+                    "spot-see-all-tr",
+                ));
+            for &tidx in vis_tracks {
                 let idx = flat_idx;
                 flat_idx += 1;
                 let Some(track) = app.library.tracks.get(tidx).cloned() else {
@@ -2636,18 +2771,26 @@ fn render_search_spotlight(
                         ),
                 );
             }
-            body = body.child(sec);
+            list = list.child(sec);
         }
 
         // 3. Albums (2-up grid)
-        if !spot.albums.is_empty() {
+        if !vis_albums.is_empty() {
+            let alb_rows = vis_albums.len().div_ceil(2);
+            est_h += 24.0 + alb_rows as f32 * 54.0 + 10.0;
             let mut sec = div()
                 .w_full()
                 .flex()
                 .flex_col()
                 .gap(px(5.0))
-                .child(section_label("ALBUMS"));
-            for chunk in spot.albums.chunks(2) {
+                .child(section_header(
+                    "ALBUMS",
+                    vis_albums.len(),
+                    spot.albums.len(),
+                    SpotlightFilter::Albums,
+                    "spot-see-all-alb",
+                ));
+            for chunk in vis_albums.chunks(2) {
                 let mut row = div().w_full().flex().items_center().gap(px(6.0));
                 for &aidx in chunk {
                     let idx = flat_idx;
@@ -2689,7 +2832,10 @@ fn render_search_spotlight(
                             .cursor_pointer()
                             .on_mouse_move(move |_, _, cx| {
                                 hover_e.update(cx, |a, cx| {
-                                    if a.spotlight_index != idx {
+                                    if a.context_menu.is_none()
+                                        && a.playlist_menu.is_none()
+                                        && a.spotlight_index != idx
+                                    {
                                         a.spotlight_index = idx;
                                         cx.notify();
                                     }
@@ -2743,18 +2889,25 @@ fn render_search_spotlight(
                 }
                 sec = sec.child(row);
             }
-            body = body.child(sec);
+            list = list.child(sec);
         }
 
         // 4. Artists
-        if !spot.artists.is_empty() {
+        if !vis_artists.is_empty() {
+            est_h += 24.0 + vis_artists.len() as f32 * 46.0 + 10.0;
             let mut sec = div()
                 .w_full()
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
-                .child(section_label("ARTISTS"));
-            for &aridx in &spot.artists {
+                .child(section_header(
+                    "ARTISTS",
+                    vis_artists.len(),
+                    spot.artists.len(),
+                    SpotlightFilter::Artists,
+                    "spot-see-all-art",
+                ));
+            for &aridx in vis_artists {
                 let idx = flat_idx;
                 flat_idx += 1;
                 let Some(art) = app.library.artists.get(aridx).cloned() else {
@@ -2802,7 +2955,11 @@ fn render_search_spotlight(
                         })
                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                             cx.stop_propagation();
-                            click_e.update(cx, |a, cx| a.activate_spotlight_entry(idx, cx));
+                            click_e.update(cx, |a, cx| {
+                                a.context_menu = None;
+                                a.playlist_menu = None;
+                                a.activate_spotlight_entry(idx, cx);
+                            });
                         })
                         .child(cover_tile(cover, 30.0, 15.0, pal))
                         .child(
@@ -2823,21 +2980,82 @@ fn render_search_spotlight(
                         ),
                 );
             }
-            body = body.child(sec);
+            list = list.child(sec);
+        }
+
+        // "Show more" button when viewing a single category with > limit matches
+        let cat_total = match filter {
+            SpotlightFilter::All => spot.total_matches(),
+            SpotlightFilter::Tracks => spot.tracks.len(),
+            SpotlightFilter::Albums => spot.albums.len(),
+            SpotlightFilter::Artists => spot.artists.len(),
+            SpotlightFilter::Playlists => spot.playlists.len(),
+        };
+        if filter != SpotlightFilter::All && shown_count < cat_total {
+            let remaining = cat_total - shown_count;
+            let more_e = entity.clone();
+            est_h += 44.0;
+            list = list.child(
+                div()
+                    .w_full()
+                    .pt(px(4.0))
+                    .flex()
+                    .justify_center()
+                    .child(pill_btn(
+                        "spot-show-more",
+                        format!("Show more ({remaining} remaining)"),
+                        false,
+                        pal,
+                        move |_, cx| {
+                            cx.stop_propagation();
+                            more_e.update(cx, |a, cx| a.expand_spotlight_limit(cx));
+                        },
+                    )),
+            );
         }
     }
 
-    let summary = if spot.total_matches() > spot.shown_count() {
-        format!(
-            "Showing top {} of {} matches",
-            spot.shown_count(),
-            spot.total_matches()
-        )
-    } else if spot.shown_count() > 0 {
-        format!("{} matches", spot.shown_count())
-    } else {
-        String::new()
+    let body_h = est_h.clamp(96.0, max_body_h);
+    let scroll_e = entity.clone();
+    let scrollable_body =
+        div()
+            .w_full()
+            .h(px(body_h))
+            .overflow_hidden()
+            .child(smooth_scroll_container(
+                "spotlight-scroll",
+                app.spotlight_scroll.clone(),
+                app.spotlight_spring.overscroll_y(),
+                list,
+                move |ev, window, cx| {
+                    cx.stop_propagation();
+                    scroll_e.update(cx, |a, cx| {
+                        a.spotlight_spring.on_wheel(&a.spotlight_scroll, ev, window);
+                        cx.notify();
+                    });
+                },
+            ));
+
+    let summary = match filter {
+        SpotlightFilter::All => {
+            let total = spot.total_matches();
+            if total > shown_count {
+                format!("{shown_count} of {total}")
+            } else if shown_count > 0 {
+                format!("{shown_count} matches")
+            } else {
+                String::new()
+            }
+        }
+        SpotlightFilter::Tracks => format!("{shown_count} of {} tracks", spot.tracks.len()),
+        SpotlightFilter::Albums => format!("{shown_count} of {} albums", spot.albums.len()),
+        SpotlightFilter::Artists => format!("{shown_count} of {} artists", spot.artists.len()),
+        SpotlightFilter::Playlists => {
+            format!("{shown_count} of {} playlists", spot.playlists.len())
+        }
     };
+    let full_page_e = entity.clone();
+    let has_matches = !spot.is_empty();
 
     div()
         .id("search-spotlight")
@@ -2868,7 +3086,8 @@ fn render_search_spotlight(
         .on_mouse_down(MouseButton::Right, |_, _, cx| {
             cx.stop_propagation();
         })
-        .child(body)
+        .when_some(filter_bar, |d, fb| d.child(fb))
+        .child(scrollable_body)
         .child(
             div()
                 .w_full()
@@ -2880,10 +3099,46 @@ fn render_search_spotlight(
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(px(8.0))
                 .text_size(px(11.0))
                 .text_color(pal.muted)
-                .child("↑↓ Navigate · Enter Play/Open · Right-click Menu · Esc Close")
-                .child(summary),
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child("↑↓ Navigate · Enter Open · Shift+Enter Full page · Esc Close"),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .when(!summary.is_empty(), |d| d.child(summary))
+                        .when(has_matches, |d| {
+                            d.child(
+                                div()
+                                    .id("spot-open-full")
+                                    .px(px(8.0))
+                                    .py(px(2.0))
+                                    .rounded(px(6.0))
+                                    .bg(Palette::alpha(pal.primary, 0.14))
+                                    .text_size(px(11.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(pal.primary)
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(Palette::alpha(pal.primary, 0.24)))
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        full_page_e.update(cx, |a, cx| {
+                                            let q = a.search_query.clone();
+                                            a.open_search_page(q, filter, cx);
+                                        });
+                                    })
+                                    .child("Full page ›"),
+                            )
+                        }),
+                ),
         )
         .with_animation(
             "spotlight-in",

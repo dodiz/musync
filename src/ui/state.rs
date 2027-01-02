@@ -43,6 +43,7 @@ use super::undo::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
     Library,
+    Search(String),
     Playlist(String),
     Album(String),
     Artist(String),
@@ -53,6 +54,7 @@ impl Route {
     pub fn href(&self) -> String {
         match self {
             Self::Library => "/library".into(),
+            Self::Search(q) => format!("/search/{q}"),
             Self::Playlist(id) => format!("/playlist/{id}"),
             Self::Album(id) => format!("/album/{id}"),
             Self::Artist(id) => format!("/artist/{id}"),
@@ -92,6 +94,16 @@ pub enum FocusZone {
     Queue,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SpotlightFilter {
+    #[default]
+    All,
+    Tracks,
+    Albums,
+    Artists,
+    Playlists,
+}
+
 #[derive(Clone, Debug)]
 pub struct SpotlightPlaylistHit {
     pub id: String,
@@ -102,13 +114,9 @@ pub struct SpotlightPlaylistHit {
 #[derive(Clone, Debug, Default)]
 pub struct SpotlightResults {
     pub playlists: Vec<SpotlightPlaylistHit>,
-    pub total_playlists: usize,
     pub tracks: Vec<usize>,
-    pub total_tracks: usize,
     pub albums: Vec<usize>,
-    pub total_albums: usize,
     pub artists: Vec<usize>,
-    pub total_artists: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -120,33 +128,68 @@ pub enum SpotlightEntry {
 }
 
 impl SpotlightResults {
-    pub fn entries(&self) -> Vec<SpotlightEntry> {
-        let mut out = Vec::with_capacity(self.shown_count());
-        for p in &self.playlists {
+    pub fn visible_slices(
+        &self,
+        filter: SpotlightFilter,
+        limit: usize,
+    ) -> (&[SpotlightPlaylistHit], &[usize], &[usize], &[usize]) {
+        match filter {
+            SpotlightFilter::All => (
+                &self.playlists[..self.playlists.len().min(3)],
+                &self.tracks[..self.tracks.len().min(6)],
+                &self.albums[..self.albums.len().min(4)],
+                &self.artists[..self.artists.len().min(4)],
+            ),
+            SpotlightFilter::Tracks => {
+                (&[], &self.tracks[..self.tracks.len().min(limit)], &[], &[])
+            }
+            SpotlightFilter::Albums => {
+                (&[], &[], &self.albums[..self.albums.len().min(limit)], &[])
+            }
+            SpotlightFilter::Artists => (
+                &[],
+                &[],
+                &[],
+                &self.artists[..self.artists.len().min(limit)],
+            ),
+            SpotlightFilter::Playlists => (
+                &self.playlists[..self.playlists.len().min(limit)],
+                &[],
+                &[],
+                &[],
+            ),
+        }
+    }
+
+    pub fn visible_entries(&self, filter: SpotlightFilter, limit: usize) -> Vec<SpotlightEntry> {
+        let (pls, trs, albs, arts) = self.visible_slices(filter, limit);
+        let mut out = Vec::with_capacity(pls.len() + trs.len() + albs.len() + arts.len());
+        for p in pls {
             out.push(SpotlightEntry::Playlist(p.id.clone()));
         }
-        for &i in &self.tracks {
+        for &i in trs {
             out.push(SpotlightEntry::Track(i));
         }
-        for &i in &self.albums {
+        for &i in albs {
             out.push(SpotlightEntry::Album(i));
         }
-        for &i in &self.artists {
+        for &i in arts {
             out.push(SpotlightEntry::Artist(i));
         }
         out
     }
 
-    pub fn shown_count(&self) -> usize {
-        self.playlists.len() + self.tracks.len() + self.albums.len() + self.artists.len()
+    pub fn shown_count(&self, filter: SpotlightFilter, limit: usize) -> usize {
+        let (pls, trs, albs, arts) = self.visible_slices(filter, limit);
+        pls.len() + trs.len() + albs.len() + arts.len()
     }
 
     pub fn total_matches(&self) -> usize {
-        self.total_playlists + self.total_tracks + self.total_albums + self.total_artists
+        self.playlists.len() + self.tracks.len() + self.albums.len() + self.artists.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.shown_count() == 0
+        self.total_matches() == 0
     }
 }
 
@@ -770,7 +813,14 @@ pub struct MusyncApp {
     pub search_focused: bool,
     pub spotlight_open: bool,
     pub spotlight_index: usize,
+    pub spotlight_filter: SpotlightFilter,
+    pub spotlight_limit: usize,
     pub spotlight: SpotlightResults,
+    pub spotlight_scroll: ScrollHandle,
+    pub spotlight_spring: super::scroll::SpringScroll,
+    pub search_page_filter: SpotlightFilter,
+    pub search_page_limit: usize,
+    pub search_page_results: SpotlightResults,
     pub search_input: InputCursor,
     pub search_text_undo: TextUndoStack,
     pub sidebar_pl_query: String,
@@ -1025,7 +1075,14 @@ impl MusyncApp {
             search_focused: false,
             spotlight_open: false,
             spotlight_index: 0,
+            spotlight_filter: SpotlightFilter::All,
+            spotlight_limit: 50,
             spotlight: SpotlightResults::default(),
+            spotlight_scroll: ScrollHandle::new(),
+            spotlight_spring: super::scroll::SpringScroll::default(),
+            search_page_filter: SpotlightFilter::All,
+            search_page_limit: 60,
+            search_page_results: SpotlightResults::default(),
             search_input: InputCursor::default(),
             search_text_undo: TextUndoStack::default(),
             sidebar_pl_query: String::new(),
@@ -1358,6 +1415,25 @@ impl MusyncApp {
                 self.sidebar_active_index = pos;
             }
         }
+        if let Route::Search(q) = self.route.clone() {
+            self.search_page_results = self.compute_search_results(&q);
+            self.search_page_limit = 60;
+            if self.search_query != q {
+                self.search_query = q;
+                self.search_input.focus_end(&self.search_query);
+                self.search_input.clear_selection(&self.search_query);
+            }
+            let valid_filter = match self.search_page_filter {
+                SpotlightFilter::All => true,
+                SpotlightFilter::Tracks => !self.search_page_results.tracks.is_empty(),
+                SpotlightFilter::Albums => !self.search_page_results.albums.is_empty(),
+                SpotlightFilter::Artists => !self.search_page_results.artists.is_empty(),
+                SpotlightFilter::Playlists => !self.search_page_results.playlists.is_empty(),
+            };
+            if !valid_filter {
+                self.search_page_filter = SpotlightFilter::All;
+            }
+        }
         if self.route == Route::Settings {
             self.stream_cache_bytes = stream_cache_size_bytes();
             self.last_cache_poll = Instant::now();
@@ -1526,6 +1602,17 @@ impl MusyncApp {
         };
         match &self.route {
             Route::Library => Vec::new(),
+            Route::Search(_) => {
+                if self.search_page_filter == SpotlightFilter::Tracks {
+                    self.search_page_results
+                        .tracks
+                        .iter()
+                        .filter_map(|&i| self.library.tracks.get(i).cloned())
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            }
             Route::Album(id) => self
                 .library
                 .album_by_id
@@ -2104,6 +2191,13 @@ impl MusyncApp {
     fn content_item_count(&self) -> usize {
         match &self.route {
             Route::Library | Route::Settings => 0,
+            Route::Search(_) => {
+                if self.search_page_filter == SpotlightFilter::Tracks {
+                    self.search_page_results.tracks.len()
+                } else {
+                    0
+                }
+            }
             Route::Playlist(_) | Route::Album(_) | Route::Artist(_) => {
                 self.current_visible_tracks().len()
             }
@@ -2178,11 +2272,87 @@ impl MusyncApp {
                 .is_some_and(|cur| cur.id == vis[idx].id)
             {
                 self.toggle_play(cx);
+            } else if matches!(&self.route, Route::Search(_)) {
+                self.play_single_track(vis[idx].clone(), cx);
             } else {
                 let src = self.current_route_playback_source();
                 self.play_queue_from(vis, idx, src, cx);
             }
         }
+    }
+
+    pub fn reset_spotlight_scroll(&mut self) {
+        self.spotlight_scroll
+            .set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
+        self.spotlight_spring.reset();
+    }
+
+    pub fn set_spotlight_filter(&mut self, filter: SpotlightFilter, cx: &mut Context<Self>) {
+        if self.spotlight_filter != filter {
+            self.spotlight_filter = filter;
+            self.spotlight_limit = 50;
+            self.spotlight_index = 0;
+            self.reset_spotlight_scroll();
+            cx.notify();
+        }
+    }
+
+    pub fn expand_spotlight_limit(&mut self, cx: &mut Context<Self>) {
+        self.spotlight_limit = self.spotlight_limit.saturating_add(50);
+        cx.notify();
+    }
+
+    pub fn open_search_page(
+        &mut self,
+        query: String,
+        filter: SpotlightFilter,
+        cx: &mut Context<Self>,
+    ) {
+        let trimmed = query.trim().to_string();
+        if trimmed.is_empty() {
+            self.close_spotlight(cx);
+            return;
+        }
+        self.spotlight_open = false;
+        self.search_focused = false;
+        self.search_query = trimmed.clone();
+        self.search_input.focus_end(&self.search_query);
+        self.search_input.clear_selection(&self.search_query);
+        self.search_page_filter = filter;
+        self.search_page_limit = 60;
+        let target = Route::Search(trimmed);
+        if self.route == target {
+            self.sync_route_state_after_change();
+            self.active_index = 0;
+            self.focus_zone = FocusZone::Content;
+            self.selection_anchor = None;
+            self.selected_ids.clear();
+            self.context_menu = None;
+            self.playlist_menu = None;
+            self.reset_content_scroll();
+            cx.notify();
+        } else {
+            self.navigate(target, cx);
+        }
+    }
+
+    pub fn set_search_page_filter(&mut self, filter: SpotlightFilter, cx: &mut Context<Self>) {
+        if self.search_page_filter != filter {
+            self.search_page_filter = filter;
+            self.search_page_limit = 60;
+            self.active_index = 0;
+            self.selection_anchor = None;
+            self.selected_ids.clear();
+            self.context_menu = None;
+            self.playlist_menu = None;
+            self.reset_content_scroll();
+            cx.notify();
+        }
+    }
+
+    pub fn expand_search_page_limit(&mut self, cx: &mut Context<Self>) {
+        self.search_page_limit = self.search_page_limit.saturating_add(60);
+        cx.notify();
     }
 
     pub fn open_spotlight(&mut self, cx: &mut Context<Self>) {
@@ -2206,7 +2376,9 @@ impl MusyncApp {
     }
 
     pub fn activate_spotlight_entry(&mut self, index: usize, cx: &mut Context<Self>) {
-        let entries = self.spotlight.entries();
+        let entries = self
+            .spotlight
+            .visible_entries(self.spotlight_filter, self.spotlight_limit);
         let Some(entry) = entries.get(index).cloned() else {
             self.close_spotlight(cx);
             return;
@@ -2242,14 +2414,10 @@ impl MusyncApp {
         }
     }
 
-    pub fn run_search(&mut self) {
-        let q = self.search_query.trim();
+    pub fn compute_search_results(&self, q: &str) -> SpotlightResults {
+        let q = q.trim();
         if q.is_empty() {
-            self.search_input.reset();
-            self.spotlight = SpotlightResults::default();
-            self.spotlight_open = false;
-            self.spotlight_index = 0;
-            return;
+            return SpotlightResults::default();
         }
         let q_lower = q.to_lowercase();
         let mut pl_matches: Vec<SpotlightPlaylistHit> = self
@@ -2269,21 +2437,35 @@ impl MusyncApp {
                 .cmp(&a_starts)
                 .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         });
-        let total_playlists = pl_matches.len();
-        pl_matches.truncate(3);
 
-        let slice = self.library.search_spotlight(q, 6, 4, 4);
-        self.spotlight = SpotlightResults {
+        let (tracks, albums, artists) = self.library.search(q);
+        SpotlightResults {
             playlists: pl_matches,
-            total_playlists,
-            tracks: slice.track_indices,
-            total_tracks: slice.total_tracks,
-            albums: slice.album_indices,
-            total_albums: slice.total_albums,
-            artists: slice.artist_indices,
-            total_artists: slice.total_artists,
-        };
-        let total_shown = self.spotlight.shown_count();
+            tracks,
+            albums,
+            artists,
+        }
+    }
+
+    pub fn run_search(&mut self) {
+        let q = self.search_query.trim().to_string();
+        if q.is_empty() {
+            self.search_input.reset();
+            self.spotlight = SpotlightResults::default();
+            self.spotlight_open = false;
+            self.spotlight_index = 0;
+            self.spotlight_filter = SpotlightFilter::All;
+            self.spotlight_limit = 50;
+            self.reset_spotlight_scroll();
+            return;
+        }
+        self.spotlight = self.compute_search_results(&q);
+        self.spotlight_filter = SpotlightFilter::All;
+        self.spotlight_limit = 50;
+        self.reset_spotlight_scroll();
+        let total_shown = self
+            .spotlight
+            .shown_count(self.spotlight_filter, self.spotlight_limit);
         if total_shown == 0 {
             self.spotlight_index = 0;
         } else {
@@ -2674,6 +2856,7 @@ impl MusyncApp {
     pub fn current_route_playback_source(&self) -> Option<PlaybackSource> {
         match &self.route {
             Route::Library => Some(PlaybackSource::Library),
+            Route::Search(_) => None,
             Route::Playlist(id) => Some(PlaybackSource::Playlist(id.clone())),
             Route::Album(id) => Some(PlaybackSource::Album(id.clone())),
             Route::Artist(id) => Some(PlaybackSource::Artist(id.clone())),
@@ -4583,6 +4766,8 @@ impl MusyncApp {
                 .is_some_and(|cur| cur.id == track.id)
             {
                 self.toggle_play(cx);
+            } else if matches!(&self.route, Route::Search(_)) {
+                self.play_single_track(track.clone(), cx);
             } else {
                 let vis = self.current_visible_tracks();
                 let src = self.current_route_playback_source();
@@ -4797,7 +4982,8 @@ impl MusyncApp {
         matches!(
             &self.route,
             Route::Playlist(_) | Route::Album(_) | Route::Artist(_)
-        )
+        ) || (matches!(&self.route, Route::Search(_))
+            && self.search_page_filter == SpotlightFilter::Tracks)
     }
 
     fn open_focused_song_context_menu(&mut self, cx: &mut Context<Self>) -> bool {
@@ -6675,6 +6861,9 @@ impl MusyncApp {
                     if !self.search_query.is_empty() {
                         self.run_search();
                     }
+                    if let Route::Search(q) = self.route.clone() {
+                        self.search_page_results = self.compute_search_results(&q);
+                    }
                     dirty = true;
                 }
             }
@@ -7420,9 +7609,16 @@ impl MusyncApp {
                     self.close_spotlight(cx);
                 }
                 "enter" => {
-                    if self.spotlight_open && !self.spotlight.is_empty() {
+                    let q = self.search_query.trim().to_string();
+                    if (mods.shift || mods.control || mods.platform) && !q.is_empty() {
+                        let filter = self.spotlight_filter;
+                        self.open_search_page(q, filter, cx);
+                    } else if self.spotlight_open && !self.spotlight.is_empty() {
                         let idx = self.spotlight_index;
                         self.activate_spotlight_entry(idx, cx);
+                    } else if !q.is_empty() {
+                        let filter = self.spotlight_filter;
+                        self.open_search_page(q, filter, cx);
                     } else {
                         self.close_spotlight(cx);
                     }
@@ -7444,9 +7640,21 @@ impl MusyncApp {
                     cx.notify();
                 }
                 "down" => {
-                    let count = self.spotlight.shown_count();
+                    let count = self
+                        .spotlight
+                        .shown_count(self.spotlight_filter, self.spotlight_limit);
                     if self.spotlight_open && count > 0 {
                         self.spotlight_index = (self.spotlight_index + 1) % count;
+                        let max_y: f32 = f32::from(self.spotlight_scroll.max_offset().y).max(0.0);
+                        if max_y > 0.5 && count > 1 {
+                            let frac = self.spotlight_index as f32 / (count - 1) as f32;
+                            self.spotlight_spring.scroll_to(
+                                &self.spotlight_scroll,
+                                -(frac * max_y),
+                                cx.entity_id(),
+                                window,
+                            );
+                        }
                         cx.notify();
                     } else {
                         self.spotlight_open = false;
@@ -7462,9 +7670,21 @@ impl MusyncApp {
                     }
                 }
                 "up" => {
-                    let count = self.spotlight.shown_count();
+                    let count = self
+                        .spotlight
+                        .shown_count(self.spotlight_filter, self.spotlight_limit);
                     if self.spotlight_open && count > 0 {
                         self.spotlight_index = (self.spotlight_index + count - 1) % count;
+                        let max_y: f32 = f32::from(self.spotlight_scroll.max_offset().y).max(0.0);
+                        if max_y > 0.5 && count > 1 {
+                            let frac = self.spotlight_index as f32 / (count - 1) as f32;
+                            self.spotlight_spring.scroll_to(
+                                &self.spotlight_scroll,
+                                -(frac * max_y),
+                                cx.entity_id(),
+                                window,
+                            );
+                        }
                         cx.notify();
                     }
                 }
@@ -8517,6 +8737,8 @@ impl Render for MusyncApp {
             .step(&self.sidebar_scroll, entity_id, window);
         self.discord_spring
             .step(&self.discord_scroll, entity_id, window);
+        self.spotlight_spring
+            .step(&self.spotlight_scroll, entity_id, window);
         super::shell::render_root(self, window, cx)
     }
 }
