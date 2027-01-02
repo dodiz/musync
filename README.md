@@ -6,6 +6,9 @@ A fast, minimal desktop music player written in **Rust** with **GPUI**, built fo
 
 > [!NOTE]
 > **AI Disclaimer:** AI coding assistants were heavily used throughout the development of this project.
+> Better disclaimer: This project has become completely vibecoded slop, but I've been using it daily 
+> and it looks fine. Uses about a maximum of 260MB of RAM, somehow, but it remain constant after many use. 
+> Made it because I wanted an easy integration with discord. Enjoy.
 
 - Native GPU-accelerated UI (`gpui` + `wgpu` / Vulkan) with automatic Wayland fractional scaling
 - Minimal & self-hosted friendly — plays local folders and optional OpenSubsonic / Subsonic servers (Navidrome, Gonic, Airsonic, etc.) with no telemetry or ads
